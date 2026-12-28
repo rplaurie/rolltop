@@ -1,16 +1,18 @@
 //! JSON over HTTPS. Nothing here logs, and errors never quote a request or an answer.
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use rolltop_wire::ApiError;
 use rolltop_wire::account::SessionToken;
+use rustls::ClientConfig;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use ureq::http::Uri;
-use ureq::tls::{RootCerts, TlsConfig, TlsProvider};
+use ureq::unversioned::resolver::DefaultResolver;
 use zeroize::Zeroizing;
 
-use crate::{Error, Result};
+use crate::{Error, Result, tls};
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For a whole request, from looking up the host to the end of the answer.
@@ -30,15 +32,17 @@ impl Transport {
     }
 
     fn with_timeout(server: &str, timeout: Duration) -> Result<Self> {
+        Self::with_tls(server, timeout, tls::config())
+    }
+
+    pub(crate) fn with_tls(
+        server: &str,
+        timeout: Duration,
+        tls: Arc<ClientConfig>,
+    ) -> Result<Self> {
         let encrypted = is_encrypted(server).ok_or(Error::InvalidServer)?;
-        let agent = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .https_only(encrypted)
-            .tls_config(
-                TlsConfig::builder()
-                    .provider(TlsProvider::NativeTls)
-                    .root_certs(RootCerts::PlatformVerifier)
-                    .build(),
-            )
             // The API never redirects, and a session token must not follow one.
             .max_redirects(0)
             .max_redirects_will_error(false)
@@ -46,10 +50,9 @@ impl Transport {
             .timeout_connect(Some(CONNECT_TIMEOUT))
             .timeout_global(Some(timeout))
             .user_agent(concat!("Rolltop/", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
+            .build();
         Ok(Self {
-            agent,
+            agent: ureq::Agent::with_parts(config, tls::connector(tls), DefaultResolver::default()),
             server: server.trim_end_matches('/').to_owned(),
         })
     }

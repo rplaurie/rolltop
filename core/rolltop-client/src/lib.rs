@@ -20,6 +20,7 @@
 //! it before the account exists. That is why sign-up has two steps.
 
 mod password;
+mod tls;
 mod transport;
 
 use std::sync::atomic::{AtomicBool, Ordering};

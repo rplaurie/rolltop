@@ -36,3 +36,13 @@ opt-level = 3
 
 [profile.dev.package.blake2]
 opt-level = 3
+
+# Both make the app smaller, by 1.5 MB together.
+[profile.release]
+codegen-units = 1
+lto = "fat"
+
+# This also makes AWS-LC leave out its big tables. Checking a server's signature still
+# takes less than a millisecond.
+[profile.release.package.aws-lc-sys]
+opt-level = "s"
