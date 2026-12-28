@@ -25,9 +25,11 @@
 //! # Live connections
 //!
 //! The WebSockets hibernate: while nothing happens, the object isn't in memory and costs
-//! nothing. Each is tagged with its session, and a session has at most one.
+//! nothing. Each is tagged with its session, and a session has at most one. It remembers
+//! when it was opened, so that an old one can be closed; see [`LONGEST_CONNECTION`].
 //!
 //! To add an event, add it to [`Event`] and call [`Mailbox::broadcast`] from a command.
+//! One that comes from a Mac of the account itself can use [`Command::TellOthers`].
 
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::{
@@ -54,6 +56,11 @@ const MAX_WAITING_FROM_ONE: Load = Load {
     letters: 100,
     bytes: 20_000_000,
 };
+
+/// In seconds. A connection older than this is closed after the next event, and the Mac
+/// opens a new one if it still has a session. That ends the connections that
+/// [`Mailboxes::disconnect`] couldn't.
+const LONGEST_CONNECTION: i64 = 24 * 60 * 60;
 
 #[derive(Clone, Copy, Debug, Deserialize)]
 struct Load {
@@ -113,6 +120,11 @@ enum Command {
     Disconnect {
         ended: Ended,
     },
+    TellOthers {
+        event: Event,
+        /// The session that the event comes from, by the hash of its token.
+        from: [u8; 32],
+    },
 }
 
 /// What became of a letter.
@@ -131,6 +143,7 @@ pub enum Delivery {
 // ---- The Worker's side ----
 
 /// How the Worker reaches the accounts' mailboxes.
+#[derive(Clone)]
 pub struct Mailboxes(ObjectNamespace);
 
 impl Mailboxes {
@@ -173,10 +186,17 @@ impl Mailboxes {
     }
 
     /// Closes the live connections of ended sessions. If that fails, one can stay open
-    /// until the Mac or the network ends it. It then still says that a letter has arrived,
-    /// but the letter can't be fetched without a session.
+    /// until the first event after [`LONGEST_CONNECTION`]. It then still says that
+    /// something has happened, but nothing can be fetched without a session.
     pub async fn disconnect(&self, account: &AccountId, ended: Ended) {
         self.tell(account, Command::Disconnect { ended }).await;
+    }
+
+    /// Sends an event to the account's connected Macs, except the one it comes from. If
+    /// that fails, they hear of it with the next event, or when they connect again.
+    pub async fn tell_others(&self, account: &AccountId, event: Event, from: [u8; 32]) {
+        self.tell(account, Command::TellOthers { event, from })
+            .await;
     }
 
     /// Opens a live connection for a session. The answer is for the client.
@@ -316,6 +336,9 @@ impl DurableObject for Mailbox {
                 Response::from_json(&storage.transaction_sync(|| self.adopt(&listed))?)
             }
             Command::Disconnect { ended } => Response::from_json(&self.disconnect(&ended)),
+            Command::TellOthers { event, from } => {
+                Response::from_json(&self.broadcast(&event, Some(&tag(&from))))
+            }
         }
     }
 
@@ -356,7 +379,7 @@ impl Mailbox {
         // Also for a repeated letter, in case this failed the first time.
         self.schedule_alarm().await?;
         if delivery == Delivery::Queued {
-            self.broadcast(&Event::LetterWaiting);
+            self.broadcast(&Event::LetterWaiting, None);
         }
         Ok(delivery)
     }
@@ -547,6 +570,7 @@ impl Mailbox {
         let pair = WebSocketPair::new()?;
         self.state
             .accept_websocket_with_tags(&pair.server, &[session]);
+        pair.server.serialize_attachment(now())?;
         Response::from_websocket(pair.client)
     }
 
@@ -562,17 +586,29 @@ impl Mailbox {
         }
     }
 
-    /// Sends an event to all of the account's connected Macs. One that has just gone away
-    /// finds out when it connects again.
-    fn broadcast(&self, event: &Event) {
+    /// Sends an event to all of the account's connected Macs, except the one with the tag
+    /// `from`. One that has just gone away finds out when it connects again.
+    fn broadcast(&self, event: &Event, from: Option<&str>) {
         for socket in self.state.get_websockets() {
+            if from.is_some_and(|from| self.state.get_tags(&socket).iter().any(|t| t == from)) {
+                continue;
+            }
             let _ = socket.send(event);
+            let opened_at = socket.deserialize_attachment().ok().flatten();
+            if is_old(opened_at, now()) {
+                close(&socket, live::CLOSED_OLD, "connect again");
+            }
         }
     }
 
     fn sql(&self, query: &str, values: Vec<SqlStorageValue>) -> Result<SqlCursor> {
         self.state.storage().sql().exec(query, values)
     }
+}
+
+/// Whether a connection has been open for too long. Times are in Unix seconds.
+fn is_old(opened_at: Option<i64>, now: i64) -> bool {
+    opened_at.is_none_or(|opened_at| now - opened_at > LONGEST_CONNECTION)
 }
 
 /// Fails only for a socket that is already closed.
@@ -647,6 +683,14 @@ mod tests {
         // Even the largest letter fits in an empty mailbox.
         let largest = EnvelopeCiphertext::MAX_LEN as u64;
         assert!(load(0, 0).has_room_for(largest, MAX_WAITING_FROM_ONE));
+    }
+
+    #[test]
+    fn connections_get_old_after_a_day() {
+        let day = 24 * 60 * 60;
+        assert!(!is_old(Some(1000), 1000 + day));
+        assert!(is_old(Some(1000), 1001 + day));
+        assert!(is_old(None, 1000));
     }
 
     #[test]

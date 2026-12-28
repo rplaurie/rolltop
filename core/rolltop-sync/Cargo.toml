@@ -14,5 +14,6 @@ rolltop-wire.workspace = true
 thiserror = "2.0.27"
 
 [dev-dependencies]
+futures-executor = "0.3.34"
 rolltop-crypto.workspace = true
 tempfile = "3.27.0"

@@ -11,6 +11,7 @@ use common::*;
 use rolltop_crypto::{RECORD_OVERHEAD, RecordKey, open_record, seal_record};
 use rolltop_wire::ApiError;
 use rolltop_wire::account::Session;
+use rolltop_wire::live::Event;
 use rolltop_wire::vault::*;
 use serde_json::{Value, json};
 
@@ -542,4 +543,48 @@ fn records_are_not_logged() {
     ] {
         assert!(!log.to_uppercase().contains(&text.to_uppercase()));
     }
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn a_push_tells_the_other_macs() {
+    let account = sign_up(new_identity());
+    let session = &account.session;
+    let others = [(); 2].map(|()| sign_in(&account.identity, PASSWORD).unwrap().0.session);
+    let mut pusher = Socket::open(session).unwrap();
+    let mut sockets = others.each_ref().map(|s| Socket::open(s).unwrap());
+    let mut stranger = Socket::open(&new_session()).unwrap();
+
+    let first = record(1, 0, 1);
+    // The second push repeats the first, as after a lost answer.
+    for _ in 0..2 {
+        assert_eq!(push(session, std::slice::from_ref(&first)), [accepted(1)]);
+        for socket in &mut sockets {
+            // Not even how many, or whose push it was.
+            assert_eq!(socket.text(), r#"{"event":"records_changed"}"#);
+        }
+    }
+
+    // Nothing was stored, so there is no event. The next one is for the next push.
+    assert_eq!(push(session, &[record(1, 0, 1)]), [stale(1)]);
+    thread::sleep(Duration::from_millis(200));
+    // One accepted record is enough.
+    let both = [record(1, 0, 1), record(2, 0, 1)];
+    assert_eq!(push(session, &both), [stale(1), accepted(2)]);
+    for socket in &mut sockets {
+        assert_eq!(socket.event(), Event::RecordsChanged);
+        socket.assert_quiet();
+    }
+    pusher.assert_quiet();
+    stranger.assert_quiet();
+
+    // A Mac that doesn't have a live connection itself tells the others too.
+    drop(pusher);
+    push(session, &[record(3, 0, 1)]);
+    let [mut one, mut two] = sockets;
+    assert_eq!(one.event(), Event::RecordsChanged);
+    assert_eq!(two.event(), Event::RecordsChanged);
+    push(&others[0], &[record(4, 0, 1)]);
+    assert_eq!(two.event(), Event::RecordsChanged);
+    one.assert_quiet();
 }

@@ -7,7 +7,7 @@ The product doc and technical plan live on the project's kban board (Documents).
 ## Layout
 
 ```
-core/      Rust workspace: crypto, protocol, vault, sync, wire, client (accounts and sync), ffi (UniFFI)
+core/      Rust workspace: crypto, protocol, vault, sync, wire, client (accounts, sync and the live connection), ffi (UniFFI)
 app/       Swift package: SwiftUI app over the Rust core
 server/    Cloudflare Worker (workers-rs), Durable Objects, D1 migrations, download page
 licences/  licences of the fonts, emoji data and libraries Rolltop contains
@@ -35,7 +35,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
 | `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
-| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, and letters, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account and sync clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window. |
+| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account and sync clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
@@ -188,6 +188,8 @@ The name and password fields are marked for password managers. Without an Apple 
 `rolltop_sync::sync` pulls account records and pushes local changes. It saves progress in the vault, including the exact ciphertext of any unanswered push. On first sync, local and account notes are combined. The macOS app does not yet start sync automatically.
 
 When two Macs edit a note offline, the newer text stays in the note and the other becomes a conflict copy beside it. An edit survives a concurrent deletion. The [merge rules](core/rolltop-sync/src/lib.rs) cover clock differences, folder moves and server restores.
+
+`rolltop_client::Live` keeps a WebSocket open on which the server says that another Mac has pushed something, or that a letter has arrived. The message has no content; the Mac then syncs as usual. Swift uses it as `LiveConnection`. It connects again by itself after a lost connection, and each time reports that there may be news, since some may have been missed. [`rolltop_wire`](core/rolltop-wire/src/lib.rs) documents the protocol.
 
 `scripts/test-server.sh` exercises two vaults against a temporary local Worker. To run longer offline simulations, use `cd core && ROLLTOP_SYNC_SECONDS=120 cargo test -p rolltop-sync --test random_edits -- --nocapture`. Set `ROLLTOP_SYNC_SEED` to replay a failed scenario.
 

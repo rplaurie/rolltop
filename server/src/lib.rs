@@ -44,8 +44,8 @@ fn random_bytes<const N: usize>() -> [u8; N] {
 }
 
 #[event(fetch)]
-async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
-    Router::new()
+async fn fetch(req: Request, env: Env, context: Context) -> Result<Response> {
+    Router::with_data(context)
         .get("/health", |_, _| Response::from_json(&health()))
         .post_async(path::SIGN_UP_START, |req, ctx| {
             api::public(req, ctx, accounts::sign_up_start)
@@ -117,7 +117,7 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
 }
 
 /// The download page and its files, or the 404 page.
-async fn static_file(req: Request, ctx: RouteContext<()>) -> Result<Response> {
+async fn static_file(req: Request, ctx: RouteContext<Context>) -> Result<Response> {
     ctx.env.assets("ASSETS")?.fetch_request(req).await
 }
 

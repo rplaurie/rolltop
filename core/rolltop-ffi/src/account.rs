@@ -246,7 +246,7 @@ impl Person {
     }
 }
 
-fn token_of(session: &AccountSession) -> Result<SessionToken> {
+pub(crate) fn token_of(session: &AccountSession) -> Result<SessionToken> {
     SessionToken::from_text(&session.token).ok_or(AccountError::Malformed)
 }
 
@@ -270,7 +270,7 @@ pub fn new_password_min_chars() -> u32 {
 /// Creates and signs in to accounts.
 #[derive(uniffi::Object)]
 pub struct AccountClient {
-    client: Arc<core::Client>,
+    pub(crate) client: Arc<core::Client>,
 }
 
 #[uniffi::export]

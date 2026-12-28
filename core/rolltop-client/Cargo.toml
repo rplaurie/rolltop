@@ -10,12 +10,16 @@ publish.workspace = true
 [dependencies]
 rolltop-crypto.workspace = true
 rolltop-wire.workspace = true
+rand = "0.10.2"
+rustix = { version = "1.1.7", features = ["event"] }
 serde = "1.0.230"
 serde_json = "1.0.157"
 thiserror = "2.0.27"
 unicode-normalization = "0.1.26"
 # TLS 1.3 only (no `tls12`), with AWS-LC because it has the post-quantum key exchange.
 rustls = { version = "0.23.49", default-features = false, features = ["aws_lc_rs", "std"] }
+# The WebSocket of the live connection. Without its own TLS and sockets: src/live/ has them.
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 # Asks macOS whether to trust a certificate.
 rustls-platform-verifier = "0.7.1"
 # Without its own TLS: src/tls.rs connects the two. That uses ureq's `unversioned` API,
@@ -24,6 +28,7 @@ ureq = { version = "3.6.1", default-features = false }
 zeroize = "1.9.2"
 
 [dev-dependencies]
+futures-executor = "0.3.34"
 rcgen = { version = "0.14.12", default-features = false, features = ["aws_lc_rs", "crypto"] }
 # For a test server that is stuck on TLS 1.2.
 rustls = { version = "0.23.49", default-features = false, features = ["tls12"] }

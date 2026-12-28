@@ -109,6 +109,12 @@ cargo run --quiet --manifest-path "$server/Cargo.toml" --locked --example new-se
   exit 1
 }
 
+# For the tests that start and stop a server of their own.
+make_project restarts
+cp "$temp/full/.dev.vars" "$temp/restarts/"
+mkdir -p "$temp/restarts/.cloudflare/state/v3"
+cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/restarts/.cloudflare/state/v3/"
+
 start_server full
 start_server without-secrets
 url="$(address_of full "${pids[0]}")"
@@ -117,14 +123,15 @@ url_without_secrets="$(address_of without-secrets "${pids[1]}")"
 export ROLLTOP_TEST_SERVER="$url"
 export ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets"
 export ROLLTOP_TEST_DATABASE="$database"
+export ROLLTOP_TEST_PROJECT="$temp/restarts"
 export ROLLTOP_TEST_LOG="$temp/full.log"
 run_tests() {
   if (($#)); then
     "$@"
   else
     cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault --test letters -- --ignored &&
-      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts -- --ignored &&
-      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-sync --test server -- --ignored
+      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts --test live -- --ignored &&
+      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-sync --test server --test live -- --ignored
   fi
 }
 if ! run_tests "$@"; then

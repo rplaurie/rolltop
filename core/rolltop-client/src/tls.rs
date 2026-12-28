@@ -25,8 +25,10 @@ pub(crate) fn config() -> Arc<ClientConfig> {
     config_trusting([])
 }
 
-/// Like [`config`], but `roots` are trusted too.
-fn config_trusting(roots: impl IntoIterator<Item = CertificateDer<'static>>) -> Arc<ClientConfig> {
+/// Like [`config`], but `roots` are trusted too. For tests.
+pub(crate) fn config_trusting(
+    roots: impl IntoIterator<Item = CertificateDer<'static>>,
+) -> Arc<ClientConfig> {
     let provider = Arc::new(aws_lc_rs::default_provider());
     let verifier = Verifier::new_with_extra_roots(roots, provider.clone())
         .expect("the extra roots are certificates");
@@ -124,7 +126,7 @@ impl std::fmt::Debug for TlsTransport {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io;
     use std::net::TcpListener;
     use std::thread;
@@ -145,13 +147,13 @@ mod tests {
 
     /// A server for one connection to `localhost`, with a new certificate that nothing on
     /// this Mac trusts.
-    struct Server {
+    pub(crate) struct Server {
         name_in_certificate: &'static str,
-        version: &'static SupportedProtocolVersion,
+        pub(crate) version: &'static SupportedProtocolVersion,
         post_quantum: bool,
     }
 
-    const LIKE_CLOUDFLARE: Server = Server {
+    pub(crate) const LIKE_CLOUDFLARE: Server = Server {
         name_in_certificate: "localhost",
         version: &TLS13,
         post_quantum: true,
@@ -165,9 +167,8 @@ mod tests {
     }
 
     impl Server {
-        /// Sends it a request like the app does, from a client that also trusts the
-        /// server's certificate if `trusted`.
-        fn request(self, trusted: bool) -> Outcome {
+        /// Its certificate and configuration.
+        pub(crate) fn config(self) -> (CertificateDer<'static>, ServerConfig) {
             let key = KeyPair::generate().unwrap();
             let mut params = CertificateParams::new([self.name_in_certificate.to_owned()]).unwrap();
             params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];
@@ -190,6 +191,13 @@ mod tests {
                     PrivateKeyDer::Pkcs8(key.serialize_der().into()),
                 )
                 .unwrap();
+            (certificate, config)
+        }
+
+        /// Sends it a request like the app does, from a client that also trusts the
+        /// server's certificate if `trusted`.
+        fn request(self, trusted: bool) -> Outcome {
+            let (certificate, config) = self.config();
             let listener = TcpListener::bind("127.0.0.1:0").unwrap();
             let port = listener.local_addr().unwrap().port();
             let server = thread::spawn(move || answer_one(&listener, config));

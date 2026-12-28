@@ -2322,14 +2322,18 @@ dependencies = [
 name = "rolltop-client"
 version = "0.1.0"
 dependencies = [
+ "futures-executor",
+ "rand 0.10.5",
  "rcgen",
  "rolltop-crypto",
  "rolltop-wire",
+ "rustix",
  "rustls",
  "rustls-platform-verifier",
  "serde",
  "serde_json",
  "thiserror",
+ "tungstenite",
  "unicode-normalization",
  "ureq",
  "zeroize",
@@ -2383,6 +2387,7 @@ dependencies = [
 name = "rolltop-sync"
 version = "0.1.0"
 dependencies = [
+ "futures-executor",
  "rolltop-client",
  "rolltop-crypto",
  "rolltop-vault",
@@ -3083,6 +3088,22 @@ name = "toml_writer"
 version = "1.2.0+spec-1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "009dbb7700f11c55ef83aebbe4c0e9cf1f1ac0844bd8d6f00dc38f302026e13a"
+
+[[package]]
+name = "tungstenite"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e48ac77174b19c110a50ab2128b24215ac9cb40e0e12e093fb602d175c569d22"
+dependencies = [
+ "bytes",
+ "data-encoding",
+ "http",
+ "httparse",
+ "log",
+ "rand 0.10.5",
+ "sha1",
+ "thiserror",
+]
 
 [[package]]
 name = "typenum"

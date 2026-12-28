@@ -305,6 +305,11 @@
 //! new one closes the old with [`live::CLOSED_REPLACED`]. When the session ends, it closes
 //! with [`live::CLOSED_SESSION_ENDED`]. After anything else the client connects again,
 //! waiting longer each time. The client sends nothing but [`live::PING`].
+//!
+//! A connection can outlast its session if the server couldn't close it. It then hears that
+//! something has happened, but can't ask what. So that this doesn't go on for ever, the
+//! server closes a connection that has been open for a day with [`live::CLOSED_OLD`], after
+//! the next event.
 
 pub mod account;
 mod bytes;

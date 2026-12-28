@@ -5,7 +5,6 @@
 //! bytes. Device lists have the real format, with a random signature.
 
 use std::collections::BTreeSet;
-use std::net::TcpStream;
 use std::sync::Barrier;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -21,9 +20,7 @@ use rolltop_wire::live::{self, Event};
 use rolltop_wire::opaque::OsRng;
 use rolltop_wire::{ApiError, Identity};
 use serde_json::{Value, json};
-use tungstenite::client::IntoClientRequest;
-use tungstenite::stream::MaybeTlsStream;
-use tungstenite::{Message, WebSocket};
+use tungstenite::Message;
 
 mod common;
 
@@ -355,56 +352,6 @@ fn at_once<T: Send>(action: impl Fn(usize) -> T + Sync) -> Vec<T> {
             .collect();
         threads.into_iter().map(|t| t.join().unwrap()).collect()
     })
-}
-
-/// A Mac's live connection.
-struct Socket(WebSocket<MaybeTlsStream<TcpStream>>);
-
-impl Socket {
-    fn open(session: &Session) -> Result<Self, u16> {
-        let url = server().replace("http:", "ws:") + live::PATH;
-        let mut request = url.into_client_request().unwrap();
-        let token = format!("Bearer {}", session.token.to_text());
-        let headers = request.headers_mut();
-        headers.insert("Authorization", token.parse().unwrap());
-        match tungstenite::connect(request) {
-            Ok((socket, _)) => {
-                if let MaybeTlsStream::Plain(stream) = socket.get_ref() {
-                    stream
-                        .set_read_timeout(Some(Duration::from_secs(10)))
-                        .unwrap();
-                }
-                Ok(Self(socket))
-            }
-            Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
-            Err(error) => panic!("{error}"),
-        }
-    }
-
-    /// The next text message.
-    fn text(&mut self) -> String {
-        match self.0.read().unwrap() {
-            Message::Text(text) => text.to_string(),
-            other => panic!("{other:?}"),
-        }
-    }
-
-    fn event(&mut self) -> Event {
-        serde_json::from_str(&self.text()).unwrap()
-    }
-
-    /// Checks that nothing has been sent: the answer to a ping comes first.
-    fn assert_quiet(&mut self) {
-        self.0.send(Message::text(live::PING)).unwrap();
-        assert_eq!(self.text(), live::PONG);
-    }
-
-    fn close_code(&mut self) -> u16 {
-        match self.0.read().unwrap() {
-            Message::Close(Some(frame)) => frame.code.into(),
-            other => panic!("{other:?}"),
-        }
-    }
 }
 
 // ---- Devices ----

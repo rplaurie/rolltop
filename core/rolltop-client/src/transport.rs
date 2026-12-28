@@ -68,6 +68,10 @@ impl Transport {
         })
     }
 
+    pub(crate) fn server(&self) -> &str {
+        &self.server
+    }
+
     pub fn post<A: DeserializeOwned>(
         &self,
         path: &str,

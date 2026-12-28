@@ -1,7 +1,8 @@
 //! The app's side of accounts, and the requests for syncing. [`Client`] has a method for
-//! each flow that the `rolltop_wire` documentation describes.
+//! each flow that the `rolltop_wire` documentation describes. [`Live`] hears from the
+//! server when there is something to sync.
 //!
-//! Every method blocks: it waits for the network, and one that takes a password also
+//! Every other method blocks: it waits for the network, and one that takes a password also
 //! runs Argon2id, about half a second and 256 MiB each time. `rolltop-ffi` runs them on
 //! threads of their own.
 //!
@@ -19,6 +20,7 @@
 //! called again. The server has no way to replace a recovery key, so the user must have
 //! it before the account exists. That is why sign-up has two steps.
 
+mod live;
 mod password;
 mod sync;
 mod tls;
@@ -36,6 +38,7 @@ use rolltop_wire::opaque::*;
 use rolltop_wire::{ApiError, Identity, RuleError};
 use zeroize::Zeroizing;
 
+pub use live::{Live, LiveUpdate, News};
 pub use password::{NEW_PASSWORD_MIN_CHARS, NewPassword, Password};
 use transport::Transport;
 

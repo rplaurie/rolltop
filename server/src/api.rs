@@ -11,9 +11,10 @@
 use futures_util::StreamExt;
 use rolltop_wire::ApiError;
 use rolltop_wire::account::SessionToken;
+use rolltop_wire::live::Event;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
-use worker::{Env, Request, Response, RouteContext, console_error};
+use worker::{Context, Request, Response, RouteContext, console_error};
 
 use crate::db::{CurrentSession, Db};
 use crate::mailbox::{Ended, Mailboxes};
@@ -57,10 +58,13 @@ pub struct Server {
     pub mailboxes: Mailboxes,
     /// Where the request came from, for rate limits.
     pub network: Network,
+    /// For work that goes on after the answer.
+    context: Context,
 }
 
 impl Server {
-    fn new(env: &Env, request: &Request) -> ApiResult<Self> {
+    fn new(route: RouteContext<Context>, request: &Request) -> ApiResult<Self> {
+        let env = &route.env;
         let secrets = Secrets::load(|name| env.secret(name).ok().map(|value| value.to_string()))
             .map_err(|name| {
                 console_error!("accounts are off: the secret {name} is missing or malformed");
@@ -74,19 +78,29 @@ impl Server {
             db,
             mailboxes,
             network,
+            context: route.data,
         })
+    }
+
+    /// Tells the account's other connected Macs that something has happened. The answer
+    /// to the request doesn't wait for this, and doesn't depend on it.
+    pub fn tell_other_macs(&self, session: &CurrentSession, event: Event) {
+        let (mailboxes, account, from) =
+            (self.mailboxes.clone(), session.account(), session.hash());
+        self.context
+            .wait_until(async move { mailboxes.tell_others(&account, event, from).await });
     }
 }
 
 /// Runs a route that needs no session.
 pub async fn public<B: DeserializeOwned, A: Serialize>(
     mut request: Request,
-    context: RouteContext<()>,
+    context: RouteContext<Context>,
     route: impl AsyncFn(&Server, B) -> ApiResult<A>,
 ) -> worker::Result<Response> {
     let path = request.path();
     let result = async {
-        let server = Server::new(&context.env, &request)?;
+        let server = Server::new(context, &request)?;
         let body = read_body(&mut request, MAX_BODY).await?;
         route(&server, body).await
     };
@@ -97,7 +111,7 @@ pub async fn public<B: DeserializeOwned, A: Serialize>(
 /// the body is.
 pub async fn with_session<B: DeserializeOwned, A: Serialize>(
     request: Request,
-    context: RouteContext<()>,
+    context: RouteContext<Context>,
     route: impl AsyncFn(&Server, CurrentSession, B) -> ApiResult<A>,
 ) -> worker::Result<Response> {
     with_session_and_limit(request, context, MAX_BODY, route).await
@@ -106,13 +120,13 @@ pub async fn with_session<B: DeserializeOwned, A: Serialize>(
 /// Like [`with_session`], for a route whose request body can be up to `max_body` bytes.
 pub async fn with_session_and_limit<B: DeserializeOwned, A: Serialize>(
     mut request: Request,
-    context: RouteContext<()>,
+    context: RouteContext<Context>,
     max_body: usize,
     route: impl AsyncFn(&Server, CurrentSession, B) -> ApiResult<A>,
 ) -> worker::Result<Response> {
     let path = request.path();
     let result = async {
-        let server = Server::new(&context.env, &request)?;
+        let server = Server::new(context, &request)?;
         let session = current_session(&server, &request).await?;
         let body = read_body(&mut request, max_body).await?;
         route(&server, session, body).await
@@ -123,10 +137,10 @@ pub async fn with_session_and_limit<B: DeserializeOwned, A: Serialize>(
 /// Opens a session's live connection: a WebSocket that ends in the account's mailbox.
 pub async fn live_connection(
     request: Request,
-    context: RouteContext<()>,
+    context: RouteContext<Context>,
 ) -> worker::Result<Response> {
     let result = async {
-        let server = Server::new(&context.env, &request)?;
+        let server = Server::new(context, &request)?;
         let session = current_session(&server, &request).await?;
         let upgrade = request.headers().get("Upgrade")?;
         if !upgrade.is_some_and(|value| value.eq_ignore_ascii_case("websocket")) {

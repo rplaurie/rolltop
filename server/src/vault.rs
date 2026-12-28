@@ -5,6 +5,7 @@
 //! request works on.
 
 use rolltop_wire::ApiError;
+use rolltop_wire::live::Event;
 use rolltop_wire::vault::{
     Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PULL_RECORDS, PullRequest, PullResponse,
     PushRecord, PushRequest, PushResponse, PushResult, Record, RecordId, Storage,
@@ -83,12 +84,16 @@ pub async fn push(
             .collect()
     }
     .into_iter();
-    let results = (seqs.into_iter())
+    let results: Vec<_> = (seqs.into_iter())
         .map(|seq| match seq {
             Some(seq) => PushResult::Accepted { seq },
             None => reasons.next().expect("one reason per refused record"),
         })
         .collect();
+    // Also for a repeated push: the first may have ended before it got here.
+    if (results.iter()).any(|result| matches!(result, PushResult::Accepted { .. })) {
+        server.tell_other_macs(&session, Event::RecordsChanged);
+    }
     Ok(PushResponse {
         results,
         storage: Storage {

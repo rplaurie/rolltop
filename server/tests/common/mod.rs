@@ -5,16 +5,22 @@
 #![allow(dead_code)]
 
 use std::cell::RefCell;
+use std::net::TcpStream;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, MutexGuard};
+use std::time::Duration;
 
 use rolltop_crypto::{AccountMasterKey, RecordKey, RecoveryKey, open_record, seal_record};
 use rolltop_wire::account::*;
+use rolltop_wire::live::{self, Event};
 use rolltop_wire::opaque::*;
 use rolltop_wire::{Address, ApiError, Identity, Name};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
+use tungstenite::WebSocket;
+use tungstenite::client::IntoClientRequest;
+use tungstenite::stream::MaybeTlsStream;
 
 pub const PASSWORD: &str = "correct horse battery staple";
 
@@ -351,6 +357,58 @@ pub fn start_reset(
         registration_request: Message(start.message),
     };
     (start.state, post(path::RESET_PASSWORD_START, &request))
+}
+
+// ---- The live connection ----
+
+/// A Mac's live connection.
+pub struct Socket(pub WebSocket<MaybeTlsStream<TcpStream>>);
+
+impl Socket {
+    pub fn open(session: &Session) -> Result<Self, u16> {
+        let url = server().replace("http:", "ws:") + live::PATH;
+        let mut request = url.into_client_request().unwrap();
+        let token = format!("Bearer {}", session.token.to_text());
+        let headers = request.headers_mut();
+        headers.insert("Authorization", token.parse().unwrap());
+        match tungstenite::connect(request) {
+            Ok((socket, _)) => {
+                if let MaybeTlsStream::Plain(stream) = socket.get_ref() {
+                    stream
+                        .set_read_timeout(Some(Duration::from_secs(10)))
+                        .unwrap();
+                }
+                Ok(Self(socket))
+            }
+            Err(tungstenite::Error::Http(response)) => Err(response.status().as_u16()),
+            Err(error) => panic!("{error}"),
+        }
+    }
+
+    /// The next text message.
+    pub fn text(&mut self) -> String {
+        match self.0.read().unwrap() {
+            tungstenite::Message::Text(text) => text.to_string(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    pub fn event(&mut self) -> Event {
+        serde_json::from_str(&self.text()).unwrap()
+    }
+
+    /// Checks that nothing has been sent: the answer to a ping comes first.
+    pub fn assert_quiet(&mut self) {
+        self.0.send(tungstenite::Message::text(live::PING)).unwrap();
+        assert_eq!(self.text(), live::PONG);
+    }
+
+    pub fn close_code(&mut self) -> u16 {
+        match self.0.read().unwrap() {
+            tungstenite::Message::Close(Some(frame)) => frame.code.into(),
+            other => panic!("{other:?}"),
+        }
+    }
 }
 
 // ---- Rate limits ----
