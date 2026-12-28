@@ -222,6 +222,10 @@ impl Time {
     pub fn pass(&self, millis: u64) {
         self.0.fetch_add(millis, Ordering::Relaxed);
     }
+
+    pub fn now(&self) -> SystemTime {
+        clock(self, 0)
+    }
 }
 
 /// Everything a user can see of a note or folder.
@@ -316,6 +320,8 @@ impl Mac {
             all.deleted.extend(changes.deleted);
             all.conflicts.extend(changes.conflicts);
             all.lost_names.extend(changes.lost_names);
+            all.letters.extend(changes.letters);
+            all.contacts.extend(changes.contacts);
         });
         (report.unwrap(), all.into_inner())
     }

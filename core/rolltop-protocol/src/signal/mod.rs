@@ -23,10 +23,11 @@ pub(crate) use self::signing::{SigningKey, verify};
 use self::batch::{Batch, Cause, Device, Stores};
 use self::trust::Standing;
 use crate::{
-    AccountIdentity, AccountKey, AccountKeyChange, DeviceAddress, DeviceIdentity, DeviceListUpdate,
-    DevicePrekeys, Envelope, EnvelopeKind, IdentityChange, IdentityKey, LetterSessions,
-    ListedDevice, OneTimePrekeys, Peer, Prekey, PrekeyBundle, ProtocolError, Received,
-    ReceivedLetter, RecordName, Result, SessionStorage, SignedDeviceList, SignedPrekey,
+    AccountIdentity, AccountKey, AccountKeyChange, Changes, DeviceAddress, DeviceIdentity,
+    DeviceListUpdate, DevicePrekeys, Envelope, EnvelopeKind, IdentityChange, IdentityKey,
+    LetterSessions, ListedDevice, OneTimePrekeys, Peer, Prekey, PrekeyBundle, ProtocolError,
+    Received, ReceivedLetter, RecordChange, RecordName, Result, SessionStorage, SignedDeviceList,
+    SignedPrekey,
 };
 
 /// libsignal's default KEM for the handshake. See the crate documentation.
@@ -70,6 +71,45 @@ impl LetterSessions for SignalSessions {
             identity_key: key_pair.identity_key().into(),
             registration_id: device.registration_id,
         })
+    }
+
+    fn this_device(
+        &self,
+        storage: &dyn SessionStorage,
+    ) -> Result<Option<(DeviceAddress, DeviceIdentity)>> {
+        let batch = Batch::new(storage);
+        let device = match batch.device() {
+            Err(ProtocolError::NoDevice) => return Ok(None),
+            device => device?,
+        };
+        let key_pair = batch
+            .identity_key_pair()
+            .map_err(|e| state_error(&batch, e))?;
+        let identity = DeviceIdentity {
+            identity_key: key_pair.identity_key().into(),
+            registration_id: device.registration_id,
+        };
+        Ok(Some((own_address(&device)?, identity)))
+    }
+
+    fn forget_device(&self, storage: &mut dyn SessionStorage) -> Result<()> {
+        delete_records(storage, RecordName::is_of_this_device)
+    }
+
+    fn device_list(
+        &self,
+        storage: &dyn SessionStorage,
+        account: &str,
+    ) -> Result<Option<SignedDeviceList>> {
+        Batch::new(storage).device_list(account)
+    }
+
+    fn account_key(
+        &self,
+        storage: &dyn SessionStorage,
+        account: &str,
+    ) -> Result<Option<AccountKey>> {
+        Batch::new(storage).account_key(account)
     }
 
     fn create_prekeys(
@@ -117,6 +157,13 @@ impl LetterSessions for SignalSessions {
         let changes = batch.into_changes(None);
         storage.commit(changes).map_err(ProtocolError::Storage)?;
         Ok(prekeys)
+    }
+
+    fn delete_prekeys_before(&self, storage: &mut dyn SessionStorage, id: u32) -> Result<()> {
+        // Every kind takes its ids from the same counter, so lower means older.
+        delete_records(storage, |name| {
+            name.reusable_prekey_id().is_some_and(|old| old < id)
+        })
     }
 
     fn create_one_time_prekeys(
@@ -423,6 +470,26 @@ impl From<&libsignal_protocol::IdentityKey> for IdentityKey {
     fn from(key: &libsignal_protocol::IdentityKey) -> Self {
         Self(key.serialize().into_vec())
     }
+}
+
+fn delete_records(
+    storage: &mut dyn SessionStorage,
+    is_unwanted: impl Fn(&RecordName) -> bool,
+) -> Result<()> {
+    let mut names = storage.names().map_err(ProtocolError::Storage)?;
+    names.retain(is_unwanted);
+    if names.is_empty() {
+        return Ok(());
+    }
+    let records = names.into_iter().map(|name| RecordChange {
+        name,
+        contents: None,
+    });
+    let changes = Changes {
+        records: records.collect(),
+        letter: None,
+    };
+    storage.commit(changes).map_err(ProtocolError::Storage)
 }
 
 /// The operating system's random number generator.

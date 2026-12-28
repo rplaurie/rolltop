@@ -1,6 +1,6 @@
-//! The app's side of accounts, and the requests for syncing. [`Client`] has a method for
-//! each flow that the `rolltop_wire` documentation describes. [`Live`] hears from the
-//! server when there is something to sync.
+//! The app's side of accounts, and the requests for syncing and letters. [`Client`] has a
+//! method for each flow that the `rolltop_wire` documentation describes. [`Live`] hears from
+//! the server when there is something to sync or to receive.
 //!
 //! Every other method blocks: it waits for the network, and one that takes a password also
 //! runs Argon2id, about half a second and 256 MiB each time. `rolltop-ffi` runs them on
@@ -20,6 +20,7 @@
 //! called again. The server has no way to replace a recovery key, so the user must have
 //! it before the account exists. That is why sign-up has two steps.
 
+mod letters;
 mod live;
 mod password;
 mod sync;
@@ -115,6 +116,8 @@ pub struct SignedIn {
     pub session: Session,
     /// The key of the account's notes. The notes on this Mac must move to it.
     pub vault_key: VaultKey,
+    /// Opens the account's letter identity. Don't keep it on disk.
+    pub master_key: AccountMasterKey,
 }
 
 /// Talks to the server.
@@ -174,7 +177,21 @@ impl Client {
         Ok(SignedIn {
             vault_key: master_key.unwrap_vault_key(answer.wrapped_vault_key.as_bytes())?,
             session: answer.session,
+            master_key,
         })
+    }
+
+    /// Asks the server for the account's master key, for a Mac that is signed in and doesn't
+    /// have it at hand. Returns whose it is, too. A wrong password is `InvalidCredentials`.
+    pub fn master_key(
+        &self,
+        identity: &Identity,
+        password: &Password,
+    ) -> Result<(AccountId, AccountMasterKey)> {
+        let (answer, master_key) = self.open_account(identity, password)?;
+        // This signed in once more. Nobody needs that session, and leaving it does no harm.
+        let _ = self.sign_out(&answer.session.token);
+        Ok((answer.session.account_id, master_key))
     }
 
     /// Ends the session. It is no error if the server had already ended it.
@@ -260,6 +277,7 @@ impl Client {
             Ok(answer) => Ok(SignedIn {
                 vault_key: master_key.unwrap_vault_key(answer.wrapped_vault_key.as_bytes())?,
                 session: answer.session,
+                master_key,
             }),
             Err(error) => self.after_new_password(error, identity, new),
         }
@@ -336,6 +354,11 @@ impl PendingSignUp {
     /// The 24 words the user has to keep.
     pub fn recovery_phrase(&self) -> Zeroizing<String> {
         self.recovery_key.phrase()
+    }
+
+    /// The new account's master key. See [`SignedIn::master_key`].
+    pub fn master_key(&self) -> &AccountMasterKey {
+        &self.master_key
     }
 
     /// Creates the account and signs in. Tries for a while if the connection fails.

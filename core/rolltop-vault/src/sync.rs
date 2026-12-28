@@ -34,7 +34,8 @@ use uuid::Uuid;
 use crate::history::{History, Includes, Rev};
 use crate::merge::{Side, merge};
 use crate::{
-    Kind, Millis, Node, Note, Payload, Result, Vault, VaultError, seal_payload, version_to_sql,
+    Kind, Millis, Note, Payload, RecordKind, Result, Vault, VaultError, seal_payload,
+    version_to_sql,
 };
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS sync_records (
@@ -70,11 +71,18 @@ pub struct Changes {
     pub deleted: Vec<Uuid>,
     pub conflicts: Vec<Conflict>,
     pub lost_names: Vec<LostName>,
+    /// Letters that are new, look different or are gone.
+    pub letters: Vec<Uuid>,
+    /// The same for contacts.
+    pub contacts: Vec<Uuid>,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.changed.is_empty() && self.deleted.is_empty()
+        self.changed.is_empty()
+            && self.deleted.is_empty()
+            && self.letters.is_empty()
+            && self.contacts.is_empty()
     }
 }
 
@@ -119,7 +127,7 @@ pub struct FinishedPush {
 pub struct SyncStatus {
     /// How many changes the server doesn't have yet, including those in `too_large`.
     pub waiting: u32,
-    /// Notes and folders that are too large for the server. A note within
+    /// Notes, folders and letters that are too large for the server. A note within
     /// [`crate::MAX_NOTE_BYTES`] can be, if most of it is line breaks, quotes and
     /// backslashes.
     pub too_large: Vec<Uuid>,
@@ -130,9 +138,9 @@ pub struct SyncStatus {
 
 /// The plaintext of a deletion marker. Only a Mac with the vault key can make one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct Marker {
-    /// What was deleted. A note or folder doesn't have this field.
-    deleted: Kind,
+pub(crate) struct Marker {
+    /// What was deleted. A record that isn't deleted doesn't have this field.
+    deleted: RecordKind,
     /// Where it was and when it was made, in case it comes back.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     parent_id: Option<Uuid>,
@@ -140,6 +148,17 @@ struct Marker {
     created_at: Option<Millis>,
     #[serde(default, skip_serializing_if = "History::is_empty")]
     history: History,
+}
+
+impl Marker {
+    pub fn new(deleted: RecordKind, parent_id: Option<Uuid>, created_at: Option<Millis>) -> Self {
+        Self {
+            deleted,
+            parent_id,
+            created_at,
+            history: History::default(),
+        }
+    }
 }
 
 enum Contents {
@@ -156,7 +175,7 @@ struct Opened {
 impl Opened {
     fn new(key: &RecordKey, id: Uuid, sealed: &Sealed) -> Result<Self, CryptoError> {
         let plain = open_record(key, id.as_bytes(), sealed.version, &sealed.bytes)?;
-        let contents = match serde_json::from_slice(&plain) {
+        let contents = match Payload::parse(&plain) {
             Ok(payload) => Contents::Live(payload),
             Err(_) => Contents::Deleted(
                 serde_json::from_slice(&plain).map_err(|_| CryptoError::Malformed)?,
@@ -185,7 +204,7 @@ impl Opened {
 
 /// One version of a record, as it is stored and sent.
 #[derive(Clone, PartialEq, Eq)]
-struct Sealed {
+pub(crate) struct Sealed {
     version: u64,
     bytes: Vec<u8>,
 }
@@ -253,6 +272,8 @@ impl SyncRow {
             && self.base_version == 0
             && self.sent.is_none()
             && self.held.is_none()
+            // Of a letter that was deleted before the first sync.
+            && self.marker.is_none()
     }
 
     /// Stores the row, or removes it if it says nothing.
@@ -290,7 +311,7 @@ impl SyncRow {
 }
 
 /// This Mac's own version of a record: the stored note or folder, or its marker.
-fn own_version(conn: &Connection, id: Uuid) -> Result<Option<Sealed>> {
+pub(crate) fn own_version(conn: &Connection, id: Uuid) -> Result<Option<Sealed>> {
     let sealed = |row: &Row<'_>| {
         Ok(Sealed {
             version: version_from_sql(row.get(0)?),
@@ -356,26 +377,29 @@ pub(crate) fn before_change(
     }))
 }
 
-/// Call this before deleting the note or folder `id`. Leaves a marker if a server knows
-/// it.
+/// Call this before deleting version `version` of the record `id`. Leaves the marker if a
+/// server knows the record, and always for a letter: another of the user's Macs may have got
+/// the same letter, and will send it to the account.
 pub(crate) fn before_delete(
     tx: &Transaction<'_>,
     key: &RecordKey,
     id: Uuid,
-    node: &Node,
+    version: u64,
+    marker: Marker,
 ) -> Result<()> {
-    let Some(history) = before_change(tx, key, id)? else {
+    let history = before_change(tx, key, id)?;
+    if history.is_none() && marker.deleted != RecordKind::Letter {
         return Ok(());
-    };
+    }
     let marker = Marker {
-        deleted: node.kind,
-        parent_id: node.stored_parent,
-        created_at: node.created_at,
-        history,
+        history: history.unwrap_or_default(),
+        ..marker
     };
-    let version = node.version + 1;
+    let version = version + 1;
     tx.execute(
-        "UPDATE sync_records SET marker_version = ?2, marker = ?3 WHERE id = ?1",
+        "INSERT INTO sync_records (id, marker_version, marker) VALUES (?1, ?2, ?3)
+         ON CONFLICT (id) DO UPDATE
+           SET marker_version = excluded.marker_version, marker = excluded.marker",
         params![
             id.as_bytes(),
             version_to_sql(version),
@@ -477,9 +501,13 @@ impl Vault {
     /// If the vault last synced with another account, or never did, this forgets
     /// everything about that account's server, but no notes or folders.
     pub fn start_sync(&mut self, account: &AccountId) -> Result<Changes> {
-        if self.sync_account()?.as_ref() != Some(account) {
+        let last = self.sync_account()?;
+        if last.as_ref() != Some(account) {
             let tx = self.conn.transaction()?;
-            forget_all(&tx)?;
+            // Before the first sync, all there can be is markers of deleted letters.
+            if last.is_some() {
+                forget_all(&tx)?;
+            }
             tx.execute(
                 "INSERT INTO meta (name, value) VALUES ('sync_account', ?1)",
                 params![account.as_bytes()],
@@ -602,24 +630,27 @@ impl Vault {
         for (id, touched) in touched {
             self.unreadable.remove(&id);
             let existed = self.nodes.contains_key(&id);
-            match touched.now {
-                Some((payload, version)) => {
-                    self.index.insert(id, &payload.title, &payload.body);
-                    self.nodes.insert(id, Node::new(&payload, version));
+            let mail_before = self.mail.kind(id);
+            self.hide(id);
+            let kind = touched.now.as_ref().map(|(payload, _)| payload.kind);
+            if let Some((payload, version)) = &touched.now {
+                self.show(id, payload, *version);
+            }
+            let changes = &mut page.changes;
+            match kind.or(mail_before) {
+                Some(RecordKind::Letter) if touched.looks_different => changes.letters.push(id),
+                Some(RecordKind::Contact) if touched.looks_different => changes.contacts.push(id),
+                Some(RecordKind::Letter | RecordKind::Contact) => {}
+                Some(RecordKind::Note | RecordKind::Folder) => {
                     if touched.looks_different {
-                        page.changes.changed.push(id);
+                        changes.changed.push(id);
                     }
                     if touched.is_rewritten && existed {
-                        page.changes.rewritten.push(id);
+                        changes.rewritten.push(id);
                     }
                 }
-                None => {
-                    self.index.remove(id);
-                    self.nodes.remove(&id);
-                    if existed {
-                        page.changes.deleted.push(id);
-                    }
-                }
+                None if existed => changes.deleted.push(id),
+                None => {}
             }
         }
         self.repair_tree();
@@ -679,7 +710,7 @@ impl Vault {
             [],
             |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
-        if held > 0 && read == 0 {
+        if held > 0 && read == 0 && !opens_any_held(&tx, &key)? {
             return Err(VaultError::WrongKey);
         }
 
@@ -844,7 +875,7 @@ impl Vault {
         let Some(Contents::Deleted(marker)) = marker.map(|opened| opened.contents) else {
             return Err(VaultError::NotFound(id));
         };
-        if marker.deleted != Kind::Note {
+        if marker.deleted != RecordKind::Note {
             return Err(VaultError::NotANote(id));
         }
         let payload = Payload {
@@ -857,6 +888,21 @@ impl Vault {
         self.repair_tree();
         self.note_with_text(id, title, body)
     }
+}
+
+/// Whether the key fits, although this Mac can't read any of the server's records: they are
+/// all of kinds from a newer version of the app.
+fn opens_any_held(conn: &Connection, key: &RecordKey) -> Result<bool> {
+    let mut query =
+        conn.prepare("SELECT id, held_version, held FROM sync_records WHERE held IS NOT NULL")?;
+    let mut rows = query.query([])?;
+    while let Some(row) = rows.next()? {
+        let (id, held): ([u8; 16], Vec<u8>) = (row.get(0)?, row.get(2)?);
+        if open_record(key, &id, version_from_sql(row.get(1)?), &held).is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 /// A change that the server doesn't have, isn't on its way there and may be pushed.
@@ -1043,12 +1089,32 @@ impl Incoming<'_> {
                 return row.save(self.tx, id);
             }
             (Contents::Live(ours_live), Contents::Deleted(_)) => {
-                if base.is_some_and(|base| base.same_contents(ours_live)) {
+                // Nothing is lost with a letter, because it can't have been edited.
+                if ours_live.kind == RecordKind::Letter
+                    || base.is_some_and(|base| base.same_contents(ours_live))
+                {
                     return self.adopt(id, row, Some(&ours), theirs, sealed);
                 }
                 ours_live.clone()
             }
-            (Contents::Deleted(_), Contents::Live(theirs_live)) => theirs_live.clone(),
+            (Contents::Deleted(marker), Contents::Live(theirs_live)) => {
+                if theirs_live.kind == RecordKind::Letter {
+                    row.marker = Some(if own.version > version {
+                        own
+                    } else {
+                        Sealed {
+                            version: version + 1,
+                            bytes: seal_payload(&self.key, id, version + 1, marker),
+                        }
+                    });
+                    row.server_version = version;
+                    row.base_version = version;
+                    row.base = Some(sealed.bytes);
+                    row.sent = None;
+                    return row.save(self.tx, id);
+                }
+                theirs_live.clone()
+            }
             (Contents::Live(ours_live), Contents::Live(theirs_live)) => {
                 let merged = merge(base, ours_live, theirs_live, self.now);
                 needs_copy = merged.needs_copy.map(|side| match side {
@@ -1204,7 +1270,7 @@ impl Incoming<'_> {
         };
         let looks_different = old.is_none_or(|old| visible(old) != visible(&payload));
         let is_rewritten =
-            payload.kind == Kind::Note && old.is_none_or(|old| !old.same_text(&payload));
+            payload.kind == RecordKind::Note && old.is_none_or(|old| !old.same_text(&payload));
         let before = self.touched.get(&id);
         let touched = Touched {
             looks_different: looks_different || before.is_some_and(|b| b.looks_different),

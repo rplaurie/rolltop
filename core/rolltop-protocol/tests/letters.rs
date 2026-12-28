@@ -373,6 +373,10 @@ struct Crashing<'a> {
 }
 
 impl SessionStorage for Crashing<'_> {
+    fn names(&self) -> Result<Vec<RecordName>, StorageError> {
+        self.storage.names()
+    }
+
     fn load(&self, name: &RecordName) -> Result<Option<Secret>, StorageError> {
         self.storage.load(name)
     }
@@ -434,6 +438,10 @@ fn a_crash_after_receiving_does_not_save_the_letter_twice() {
 struct Counting(MemoryStorage, Vec<(bool, bool)>);
 
 impl SessionStorage for Counting {
+    fn names(&self) -> Result<Vec<RecordName>, StorageError> {
+        self.0.names()
+    }
+
     fn load(&self, name: &RecordName) -> Result<Option<Secret>, StorageError> {
         self.0.load(name)
     }
@@ -609,4 +617,55 @@ fn a_letter_does_not_show_in_debug_output() {
     let debug = format!("{letter:?}");
     assert!(debug.contains("6 bytes"), "{debug}");
     assert!(!debug.contains("115"), "{debug}");
+}
+
+#[test]
+fn a_forgotten_device_leaves_only_who_is_trusted() {
+    let (mut ada, ben) = connected();
+    let (address, identity) = SignalSessions.this_device(&ada.storage).unwrap().unwrap();
+    assert_eq!((&address, &identity), (&ada.address, &ada.identity));
+    let key = SignalSessions.account_key(&ada.storage, "ben").unwrap();
+    assert_eq!(key, Some(ben.account.identity.public_key()));
+
+    SignalSessions.forget_device(&mut ada.storage).unwrap();
+
+    assert_eq!(SignalSessions.this_device(&ada.storage).unwrap(), None);
+    let list = SignalSessions.device_list(&ada.storage, "ben").unwrap();
+    assert_eq!(list, Some(ben.account.list()));
+    let kept = ["account-key/", "device-list/", "peer-identity/"];
+    let names = ada.records("");
+    assert!(names.iter().all(|n| kept.iter().any(|k| n.starts_with(k))));
+    // The device can be set up again.
+    SignalSessions
+        .create_device(&mut ada.storage, &ada.address, &ada.account.identity)
+        .unwrap();
+}
+
+#[test]
+fn old_prekeys_work_until_they_are_deleted() {
+    let mut ben = Mac::new("ben", 1, 0);
+    let mut writers = ["ada", "cat"].map(|account| Mac::new(account, 1, 0));
+    let old = writers.each_mut().map(|writer| {
+        writer.start_session(&mut ben).unwrap();
+        writer.encrypt(&ben, "to an old prekey").unwrap()
+    });
+    let new = SignalSessions.create_prekeys(&mut ben.storage, 0).unwrap();
+    ben.decrypt(&old[0]).unwrap();
+    assert_eq!(ben.records("last-resort-use/").len(), 1);
+
+    let id = new.signed_prekey.id;
+    SignalSessions
+        .delete_prekeys_before(&mut ben.storage, id)
+        .unwrap();
+
+    let error = ben.decrypt(&old[1]).unwrap_err();
+    assert!(matches!(error, ProtocolError::PrekeyGone), "{error}");
+    assert_eq!(ben.records("signed-prekey/").len(), 1);
+    assert_eq!(ben.records("last-resort-kem-prekey/").len(), 1);
+    assert!(ben.records("last-resort-use/").is_empty());
+    ben.published = new;
+    let mut dan = Mac::new("dan", 1, 0);
+    dan.start_session(&mut ben).unwrap();
+    let letter = dan.encrypt(&ben, "to the new one").unwrap();
+    assert_eq!(ben.decrypt(&letter).unwrap(), "to the new one");
 }

@@ -3,8 +3,7 @@ name = "rolltop-protocol"
 description = "Letter sessions (libsignal behind a trait)."
 version.workspace = true
 edition.workspace = true
-# libsignal's minimum, higher than the workspace's.
-rust-version = "1.93.1"
+rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 

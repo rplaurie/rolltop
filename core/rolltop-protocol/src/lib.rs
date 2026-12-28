@@ -139,6 +139,31 @@ pub trait LetterSessions {
         account: &AccountIdentity,
     ) -> Result<DeviceIdentity>;
 
+    /// This device, or `None` if [`create_device`](Self::create_device) hasn't been called.
+    fn this_device(
+        &self,
+        storage: &dyn SessionStorage,
+    ) -> Result<Option<(DeviceAddress, DeviceIdentity)>>;
+
+    /// Deletes this device's keys and sessions, after its account has removed it. Letters to
+    /// it can't be read from then on. Which account keys, device lists and identity keys the
+    /// user trusts is kept.
+    fn forget_device(&self, storage: &mut dyn SessionStorage) -> Result<()>;
+
+    /// The newest device list accepted for `account`, or `None` if there is none.
+    fn device_list(
+        &self,
+        storage: &dyn SessionStorage,
+        account: &str,
+    ) -> Result<Option<SignedDeviceList>>;
+
+    /// The key that is trusted for `account`, or `None` if nothing is known about it.
+    fn account_key(
+        &self,
+        storage: &dyn SessionStorage,
+        account: &str,
+    ) -> Result<Option<AccountKey>>;
+
     /// Signs the next version of this account's device list, with this device added. It is
     /// based on the newest list that [`update_devices`](Self::update_devices) was given,
     /// or is the account's first. Returns that newest list if this device is already on it.
@@ -202,6 +227,12 @@ pub trait LetterSessions {
         storage: &mut dyn SessionStorage,
         one_time: u16,
     ) -> Result<DevicePrekeys>;
+
+    /// Deletes the signed and last-resort prekeys that were made before the signed prekey
+    /// `id`, so that whoever steals this device's keys can't read old handshakes. Letters
+    /// that still use them can't be read either. So call this only when the server has
+    /// handed out `id` or a later one for longer than a letter can wait there.
+    fn delete_prekeys_before(&self, storage: &mut dyn SessionStorage, id: u32) -> Result<()>;
 
     /// Makes `count` more one-time prekeys of each kind, for when the server runs low.
     fn create_one_time_prekeys(

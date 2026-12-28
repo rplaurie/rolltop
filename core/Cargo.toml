@@ -6,6 +6,7 @@ members = [
     "rolltop-protocol",
     "rolltop-vault",
     "rolltop-sync",
+    "rolltop-letters",
     "rolltop-wire",
     "rolltop-ffi",
     "uniffi-bindgen",
@@ -14,7 +15,8 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# The minimum of libsignal, which is part of the app.
+rust-version = "1.93.1"
 license = "AGPL-3.0-only"
 publish = false
 # The public address of the source code. Fill it in once the repository is published;
@@ -27,6 +29,7 @@ rolltop-crypto = { path = "rolltop-crypto" }
 rolltop-protocol = { path = "rolltop-protocol" }
 rolltop-vault = { path = "rolltop-vault" }
 rolltop-sync = { path = "rolltop-sync" }
+rolltop-letters = { path = "rolltop-letters" }
 rolltop-wire = { path = "rolltop-wire" }
 uniffi = "0.33"
 

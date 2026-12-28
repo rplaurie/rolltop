@@ -2359,6 +2359,7 @@ dependencies = [
  "futures-executor",
  "rolltop-client",
  "rolltop-crypto",
+ "rolltop-letters",
  "rolltop-sync",
  "rolltop-vault",
  "rolltop-wire",
@@ -2367,6 +2368,23 @@ dependencies = [
  "thiserror",
  "uniffi",
  "uuid",
+ "zeroize",
+]
+
+[[package]]
+name = "rolltop-letters"
+version = "0.1.0"
+dependencies = [
+ "rolltop-client",
+ "rolltop-crypto",
+ "rolltop-protocol",
+ "rolltop-sync",
+ "rolltop-vault",
+ "rolltop-wire",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror",
  "zeroize",
 ]
 
@@ -2411,6 +2429,7 @@ dependencies = [
  "tempfile",
  "thiserror",
  "uuid",
+ "zeroize",
 ]
 
 [[package]]

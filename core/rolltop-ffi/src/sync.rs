@@ -110,9 +110,9 @@ pub trait SyncObserver: Send + Sync {
 }
 
 /// The vault, until the observer wants to stop.
-struct ObservedVault {
-    vault: Arc<Vault>,
-    observer: Arc<dyn SyncObserver>,
+pub(crate) struct ObservedVault {
+    pub vault: Arc<Vault>,
+    pub observer: Arc<dyn SyncObserver>,
 }
 
 impl core::SharedVault for ObservedVault {

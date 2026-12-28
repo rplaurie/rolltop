@@ -24,6 +24,9 @@ pub trait SessionStorage {
     /// The contents of a record, or `None` if there is no such record.
     fn load(&self, name: &RecordName) -> Result<Option<Secret>, StorageError>;
 
+    /// The names of all records, in any order.
+    fn names(&self) -> Result<Vec<RecordName>, StorageError>;
+
     /// Saves all the changes, letter included, or none of them. Must not return `Ok`
     /// before they would survive a crash.
     fn commit(&mut self, changes: Changes) -> Result<(), StorageError>;
@@ -53,6 +56,37 @@ pub struct RecordName(String);
 impl RecordName {
     pub fn as_str(&self) -> &str {
         &self.0
+    }
+
+    /// A name that storage kept as text, for [`SessionStorage::names`].
+    pub fn from_stored(name: String) -> Self {
+        Self(name)
+    }
+
+    /// Whether the record belongs to this device's own keys. The others say whom the user
+    /// trusts, which stays true when the device is set up again.
+    pub(crate) fn is_of_this_device(&self) -> bool {
+        const PREFIXES: [&str; 6] = [
+            "one-time-prekey/",
+            "signed-prekey/",
+            "one-time-kem-prekey/",
+            "last-resort-kem-prekey/",
+            "last-resort-use/",
+            "session/",
+        ];
+        matches!(self.as_str(), "device" | "identity-key-pair")
+            || PREFIXES.iter().any(|prefix| self.0.starts_with(prefix))
+    }
+
+    /// The id of the prekey, if this is the record of a signed or last-resort one or of a
+    /// use of the latter.
+    pub(crate) fn reusable_prekey_id(&self) -> Option<u32> {
+        let (kind, rest) = self.0.split_once('/')?;
+        matches!(
+            kind,
+            "signed-prekey" | "last-resort-kem-prekey" | "last-resort-use"
+        )
+        .then(|| rest.split('/').next()?.parse().ok())?
     }
 
     pub(crate) fn device() -> Self {
@@ -126,6 +160,10 @@ pub struct MemoryStorage {
 impl SessionStorage for MemoryStorage {
     fn load(&self, name: &RecordName) -> Result<Option<Secret>, StorageError> {
         Ok(self.records.get(name).cloned())
+    }
+
+    fn names(&self) -> Result<Vec<RecordName>, StorageError> {
+        Ok(self.records.keys().cloned().collect())
     }
 
     fn commit(&mut self, changes: Changes) -> Result<(), StorageError> {

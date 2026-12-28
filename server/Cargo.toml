@@ -3,7 +3,8 @@ name = "rolltop-server"
 description = "Rolltop backend: Cloudflare Worker, Durable Objects and D1."
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.85"
+# That of rolltop-wire.
+rust-version = "1.93.1"
 license = "AGPL-3.0-only"
 publish = false
 

@@ -88,6 +88,12 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     func unreadableRecords() -> [UUID] { vault.unreadableRecords() }
     func changeKey(newKey: Data) throws { try vault.changeKey(newKey: newKey) }
     func close() { vault.close() }
+    func letters(mailbox: LetterMailbox) throws -> [LetterEntry] { try vault.letters(mailbox: mailbox) }
+    func letter(id: UUID) throws -> Letter { try vault.letter(id: id) }
+    func markLetterRead(id: UUID) throws { try vault.markLetterRead(id: id) }
+    func deleteLetter(id: UUID) throws { try vault.deleteLetter(id: id) }
+    func unreadLetters() throws -> UInt32 { try vault.unreadLetters() }
+    func contacts() throws -> [Contact] { try vault.contacts() }
 
     private func dated(_ entry: Entry) -> Entry {
         var entry = entry

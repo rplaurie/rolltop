@@ -1,0 +1,303 @@
+//! Letters as Swift uses them, against the Worker in `cf dev`: two accounts, one of them on
+//! two Macs. Run it with `scripts/test-server.sh`. `rolltop-letters/tests/` has the rest.
+
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
+
+use futures_executor::block_on;
+use rolltop_ffi::*;
+use tempfile::TempDir;
+
+const ADDRESS: &str = "12 St James's Square, London";
+const PASSWORD: &str = "correct horse battery staple";
+
+#[derive(Default)]
+struct Observer {
+    changes: AtomicU32,
+}
+
+impl SyncObserver for Observer {
+    fn vault_changed(&self) {
+        self.changes.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn should_stop(&self) -> bool {
+        false
+    }
+}
+
+/// The app on one Mac.
+struct Mac {
+    client: Arc<AccountClient>,
+    session: AccountSession,
+    vault: Arc<Vault>,
+    letters: Arc<Letters>,
+    dir: TempDir,
+}
+
+fn client() -> Arc<AccountClient> {
+    let server = std::env::var("ROLLTOP_TEST_SERVER").expect("run scripts/test-server.sh");
+    AccountClient::with_server(server).unwrap()
+}
+
+fn sign_in(client: &AccountClient, name: &str) -> SignedIn {
+    block_on(client.sign_in(name.into(), ADDRESS.into(), PASSWORD.into())).unwrap()
+}
+
+impl Mac {
+    fn new(client: Arc<AccountClient>, session: AccountSession, key: Vec<u8>) -> Self {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("vault").to_string_lossy().into_owned();
+        let vault = Vault::open(path, key).unwrap();
+        let letters = Letters::new(client.clone(), vault.clone(), session.clone()).unwrap();
+        Self {
+            client,
+            session,
+            vault,
+            letters,
+            dir,
+        }
+    }
+
+    fn signed_up(name: &str, key: u8) -> Self {
+        let client = client();
+        let key = vec![key; 32];
+        let pending =
+            client.prepare_sign_up(name.into(), ADDRESS.into(), PASSWORD.into(), key.clone());
+        let session = block_on(block_on(pending).unwrap().finish()).unwrap();
+        Self::new(client, session, key)
+    }
+
+    fn signed_in(name: &str) -> Self {
+        let client = client();
+        let signed_in = sign_in(&client, name);
+        Self::new(client, signed_in.session, signed_in.vault_key)
+    }
+
+    fn try_exchange(&self) -> LettersReport {
+        let observer = Arc::new(Observer::default());
+        let report = block_on(self.letters.clone().exchange(observer.clone()));
+        let is_changed = !(report.received.is_empty() && report.sent.is_empty());
+        assert_eq!(
+            observer.changes.load(Ordering::Relaxed),
+            u32::from(is_changed)
+        );
+        report
+    }
+
+    #[track_caller]
+    fn exchange(&self) -> LettersReport {
+        let report = self.try_exchange();
+        assert_eq!(report.error, None);
+        let left = report.unverified + report.key_changed + report.unreadable + report.too_new;
+        assert_eq!(left, 0);
+        report
+    }
+
+    fn sync(&self) {
+        let observer = Arc::new(Observer::default());
+        let sync = (self.client).sync(self.vault.clone(), self.session.clone(), observer);
+        let report = block_on(sync).unwrap();
+        assert_eq!((report.status.waiting, report.status.unreadable), (0, 0));
+    }
+
+    fn write(&self, to: LetterRecipient, title: &str) {
+        self.letters
+            .write(to, title.into(), format!("# {title}\n\ntext"))
+            .unwrap();
+    }
+
+    /// Titles, newest first, with whether each is read.
+    fn list(&self, mailbox: LetterMailbox) -> Vec<(String, bool)> {
+        let letters = self.vault.letters(mailbox).unwrap().into_iter();
+        letters
+            .map(|letter| (letter.title, letter.is_read))
+            .collect()
+    }
+
+    fn inbox(&self) -> Vec<(String, bool)> {
+        self.list(LetterMailbox::Inbox)
+    }
+}
+
+fn person(name: &str) -> LetterRecipient {
+    LetterRecipient::Person {
+        name: name.into(),
+        address: ADDRESS.into(),
+    }
+}
+
+fn read(title: &str) -> (String, bool) {
+    (title.into(), true)
+}
+
+fn unread(title: &str) -> (String, bool) {
+    (title.into(), false)
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn two_people_write_to_each_other() {
+    let ada = Mac::signed_up("Letters Ada", 1);
+    let ben = Mac::signed_up("Letters Ben", 2);
+    let ben2 = Mac::signed_in("Letters Ben");
+
+    // Ben hasn't turned on letters yet, and nobody can tell.
+    ada.write(person("letters  BEN"), "Hello");
+    ada.exchange();
+    let waiting = &ada.letters.outbox().unwrap()[0];
+    assert_eq!(waiting.status, LetterStatus::NoSuchPerson);
+    for mac in [&ben, &ben2] {
+        mac.exchange();
+    }
+    assert_eq!(ben2.letters.macs().unwrap().len(), 2);
+    ada.letters.retry(waiting.id).unwrap();
+    assert_eq!(ada.exchange().sent.len(), 1);
+    assert_eq!(ada.letters.outbox().unwrap(), []);
+    assert_eq!(ada.list(LetterMailbox::Sent), [read("Hello")]);
+
+    // Each of Ben's Macs gets a copy, and they become one letter.
+    for mac in [&ben, &ben2] {
+        assert_eq!(mac.exchange().received.len(), 1);
+        assert_eq!(mac.exchange().received.len(), 0);
+    }
+    for mac in [&ben, &ben2, &ben] {
+        mac.sync();
+        assert_eq!(mac.inbox(), [unread("Hello")]);
+        assert_eq!(mac.vault.contacts().unwrap().len(), 1);
+    }
+    let entry = ben.vault.letters(LetterMailbox::Inbox).unwrap().remove(0);
+    assert_eq!(
+        (&*entry.name, entry.is_name_confirmed),
+        ("Letters Ada", false)
+    );
+    let age = entry.date.elapsed().unwrap_or_default();
+    assert!(age.as_secs() < 600, "the server's time, not {age:?} ago");
+
+    // Reading and answering on one Mac shows on the other.
+    let letter = ben.vault.letter(entry.id).unwrap();
+    assert_eq!(letter.body, "# Hello\n\ntext");
+    assert_eq!(ben.vault.unread_letters().unwrap(), 1);
+    ben.vault.mark_letter_read(entry.id).unwrap();
+    ben.write(LetterRecipient::Reply { letter: entry.id }, "Re: Hello");
+    ben.exchange();
+    ben.sync();
+    ben2.exchange();
+    ben2.sync();
+    assert_eq!(ben2.inbox(), [read("Hello")]);
+    assert_eq!(ben2.list(LetterMailbox::Sent), [read("Re: Hello")]);
+    ada.exchange();
+    assert_eq!(ada.inbox(), [unread("Re: Hello")]);
+    let contact = &ada.vault.contacts().unwrap()[0];
+    assert_eq!(
+        (&*contact.name, contact.is_name_confirmed),
+        ("Letters Ben", true),
+        "as Ben spells it"
+    );
+
+    // The other Mac writes, too, and Ada answers both.
+    let id = ben2.vault.contacts().unwrap()[0].id;
+    ben2.write(LetterRecipient::Contact { id }, "Second Mac");
+    ben2.exchange();
+    ada.exchange();
+    assert_eq!(ada.inbox().len(), 2);
+    ada.write(LetterRecipient::Contact { id: contact.id }, "To both");
+    ada.exchange();
+    for mac in [&ben, &ben2] {
+        mac.exchange();
+        assert!(mac.inbox().contains(&unread("To both")));
+    }
+
+    // Deleting is for one's own Macs only.
+    ben.vault.delete_letter(entry.id).unwrap();
+    ben.sync();
+    ben2.sync();
+    assert_eq!(ben2.inbox(), [unread("To both")]);
+    assert_eq!(ada.list(LetterMailbox::Sent).len(), 2);
+
+    // Ada writes to herself in vain, and to nobody.
+    let error = ada
+        .letters
+        .write(person("Letters Ada"), "".into(), "".into());
+    assert_eq!(error, Err(LettersError::ToYourself));
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn sessions_and_macs_come_and_go() {
+    let cleo = Mac::signed_up("Letters Cleo", 1);
+    let dora = Mac::signed_up("Letters Dora", 2);
+    let dora2 = Mac::signed_in("Letters Dora");
+    for mac in [&cleo, &dora, &dora2] {
+        mac.exchange();
+    }
+
+    // Letters wait while Dora is signed out. The same Mac goes on without the password.
+    block_on(dora2.client.sign_out(dora2.session.clone())).unwrap();
+    let error = dora2.try_exchange().error;
+    assert_eq!(error, Some(LettersError::SignedOut));
+    cleo.write(person("Letters Dora"), "While you were out");
+    cleo.exchange();
+    let new = sign_in(&client(), "Letters Dora");
+    // This client hasn't seen the password.
+    let letters = Letters::new(client(), dora2.vault.clone(), new.session.clone()).unwrap();
+    let dora2 = Mac {
+        client: client(),
+        session: new.session,
+        letters,
+        ..dora2
+    };
+    assert_eq!(dora2.exchange().received.len(), 1);
+    assert_eq!(dora2.letters.macs().unwrap().len(), 2);
+
+    // Another client on a new Mac has to ask for the password.
+    let new = sign_in(&client(), "Letters Dora");
+    let dora3 = Mac::new(client(), new.session, new.vault_key);
+    let error = dora3.try_exchange().error;
+    assert_eq!(error, Some(LettersError::NeedsPassword));
+    let turn_on = |password: &str| block_on(dora3.letters.clone().turn_on(password.into()));
+    assert_eq!(turn_on("wrong password"), Err(LettersError::WrongPassword));
+    turn_on(PASSWORD).unwrap();
+    dora3.exchange();
+    let macs = dora3.letters.macs().unwrap();
+    assert_eq!(macs.len(), 3);
+    let this = macs.iter().find(|mac| mac.is_this_mac).unwrap().number;
+
+    // Cleo's app notices the new Mac by itself.
+    let contact = cleo.vault.contacts().unwrap()[0].id;
+    cleo.write(LetterRecipient::Contact { id: contact }, "To three");
+    cleo.exchange();
+    for mac in [&dora, &dora2, &dora3] {
+        mac.exchange();
+        assert!(mac.inbox().contains(&unread("To three")));
+    }
+
+    // Another Mac takes it off the list. That signs it out.
+    let remove = |password: &str| {
+        let observer = Arc::new(Observer::default());
+        block_on((dora.letters.clone()).remove_mac(this, password.into(), observer))
+    };
+    assert_eq!(remove("wrong password"), Err(LettersError::WrongPassword));
+    remove(PASSWORD).unwrap();
+    assert_eq!(dora.letters.macs().unwrap().len(), 2);
+    let error = dora3.try_exchange().error;
+    assert_eq!(error, Some(LettersError::SignedOut));
+    cleo.write(LetterRecipient::Contact { id: contact }, "To two");
+    cleo.exchange();
+    dora2.exchange();
+    assert_eq!(dora2.inbox().len(), 3);
+
+    // Before signing out for good, a Mac takes itself off. It is still signed in then.
+    let this = dora2.letters.macs().unwrap();
+    let this = this.iter().find(|mac| mac.is_this_mac).unwrap().number;
+    let observer = Arc::new(Observer::default());
+    let removed = (dora2.letters.clone()).remove_mac(this, PASSWORD.into(), observer);
+    block_on(removed).unwrap();
+    assert_eq!(
+        dora2.try_exchange().error,
+        Some(LettersError::NeedsPassword)
+    );
+    dora2.sync();
+    block_on(dora2.client.sign_out(dora2.session.clone())).unwrap();
+    drop(dora3.dir);
+}

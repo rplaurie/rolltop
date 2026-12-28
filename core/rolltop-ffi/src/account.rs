@@ -9,8 +9,8 @@ use std::thread;
 
 use futures_channel::oneshot;
 use rolltop_client as core;
-use rolltop_crypto::{RecoveryKey, RecoveryKeyError};
-use rolltop_wire::account::{Session, SessionToken};
+use rolltop_crypto::{AccountMasterKey, RecoveryKey, RecoveryKeyError};
+use rolltop_wire::account::{AccountId, Session, SessionToken};
 use rolltop_wire::{Address, ApiError, Field, Identity, Name, RuleError};
 use zeroize::Zeroizing;
 
@@ -267,10 +267,33 @@ pub fn new_password_min_chars() -> u32 {
     small(core::NEW_PASSWORD_MIN_CHARS)
 }
 
+/// The master key of the account that was signed in to last, in memory only. It is here from
+/// when the password was typed until letters are turned on, which needs it once per Mac.
+/// Without it, the user would have to type the password again right away.
+#[derive(Default)]
+pub(crate) struct MasterKeySlot(Mutex<Option<(AccountId, AccountMasterKey)>>);
+
+impl MasterKeySlot {
+    pub fn set(&self, account: AccountId, key: AccountMasterKey) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = Some((account, key));
+    }
+
+    pub fn get(&self, account: &AccountId) -> Option<AccountMasterKey> {
+        let slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        let (owner, key) = slot.as_ref()?;
+        (owner == account).then(|| key.clone())
+    }
+
+    pub fn clear(&self) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
 /// Creates and signs in to accounts.
 #[derive(uniffi::Object)]
 pub struct AccountClient {
     pub(crate) client: Arc<core::Client>,
+    pub(crate) master_key: Arc<MasterKeySlot>,
 }
 
 #[uniffi::export]
@@ -286,6 +309,7 @@ impl AccountClient {
     pub fn with_server(url: String) -> Result<Arc<Self>> {
         Ok(Arc::new(Self {
             client: Arc::new(core::Client::new(&url)?),
+            master_key: Arc::default(),
         }))
     }
 
@@ -302,6 +326,7 @@ impl AccountClient {
         let password = Zeroizing::new(password);
         let vault_key = self::vault_key(vault_key).map_err(|_| AccountError::Malformed)?;
         let client = self.client.clone();
+        let master_key = self.master_key.clone();
         in_background(move || {
             let person = Person::new(&name, &address)?;
             let pending = client.prepare_sign_up(
@@ -311,6 +336,7 @@ impl AccountClient {
             )?;
             Ok(Arc::new(PendingSignUp {
                 client,
+                master_key,
                 person,
                 pending: Mutex::new(Some(Arc::new(pending))),
             }))
@@ -326,10 +352,13 @@ impl AccountClient {
     ) -> Result<SignedIn> {
         let password = Zeroizing::new(password);
         let client = self.client.clone();
+        let master_key = self.master_key.clone();
         in_background(move || {
             let person = Person::new(&name, &address)?;
             let result = client.sign_in(&person.identity, &core::Password::new(&password))?;
-            Ok(person.signed_in(&result))
+            let signed_in = person.signed_in(&result);
+            master_key.set(result.session.account_id, result.master_key);
+            Ok(signed_in)
         })
         .await
     }
@@ -337,6 +366,7 @@ impl AccountClient {
     /// Ends the session on the server. Forget the session whatever this returns: without
     /// its token, nobody can use it.
     pub async fn sign_out(&self, session: AccountSession) -> Result<()> {
+        self.master_key.clear();
         let client = self.client.clone();
         in_background(move || Ok(client.sign_out(&token_of(&session)?)?)).await
     }
@@ -378,12 +408,15 @@ impl AccountClient {
     ) -> Result<SignedIn> {
         let (recovery_key, new) = (Zeroizing::new(recovery_key), Zeroizing::new(new_password));
         let client = self.client.clone();
+        let master_key = self.master_key.clone();
         in_background(move || {
             let person = Person::new(&name, &address)?;
             let recovery_key = RecoveryKey::parse(&recovery_key)?;
             let new = core::NewPassword::new(&new)?;
             let result = client.reset_password(&person.identity, &recovery_key, &new)?;
-            Ok(person.signed_in(&result))
+            let signed_in = person.signed_in(&result);
+            master_key.set(result.session.account_id, result.master_key);
+            Ok(signed_in)
         })
         .await
     }
@@ -394,6 +427,7 @@ impl AccountClient {
 #[derive(uniffi::Object)]
 pub struct PendingSignUp {
     client: Arc<core::Client>,
+    master_key: Arc<MasterKeySlot>,
     person: Person,
     /// `None` once it is over.
     pending: Mutex<Option<Arc<core::PendingSignUp>>>,
@@ -422,7 +456,13 @@ impl PendingSignUp {
     pub async fn finish(&self) -> Result<AccountSession> {
         let pending = self.pending()?;
         let client = self.client.clone();
-        let result = in_background(move || Ok(pending.finish(&client)?)).await;
+        let master_key = self.master_key.clone();
+        let result = in_background(move || {
+            let session = pending.finish(&client)?;
+            master_key.set(session.account_id.clone(), pending.master_key().clone());
+            Ok(session)
+        })
+        .await;
         if matches!(result, Ok(_) | Err(AccountError::TakenMeanwhile)) {
             self.cancel();
         }

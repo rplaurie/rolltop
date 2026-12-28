@@ -747,7 +747,7 @@ fn a_crash_during_a_key_change_leaves_the_old_key() {
 
     // Crash with every record rewritten but not committed.
     let tx = vault.conn.transaction().unwrap();
-    assert!(reseal_all(&tx, &key(), &new_key()).unwrap().is_empty());
+    assert!(reseal_all(&tx, &key(), &new_key()).unwrap().0.is_empty());
     assert!(
         std::fs::metadata(&wal).unwrap().len() > 0,
         "part of the unfinished change must be on disk"
@@ -871,4 +871,288 @@ fn first_sync_of_a_v1_vault_sends_the_original_ciphertext() {
 
     let mut reopened = Vault::open(&path, key()).unwrap();
     assert_eq!(reopened.unanswered_push(&account).unwrap(), Some(push));
+}
+
+// ---- Letters, contacts and what stays on this Mac ----
+
+use crate::local::{Area, Change, Commit, Secret};
+use crate::mail::{Letter, Mailbox, NewContact, NewLetter};
+use rolltop_wire::account::AccountId;
+use rolltop_wire::letters::PublicKey;
+
+fn letter(source: &str) -> NewLetter {
+    NewLetter {
+        mailbox: Mailbox::Inbox,
+        account: AccountId::from_bytes([2; 16]),
+        name: "Ada Lovelace".into(),
+        title: "Hello".into(),
+        body: "# Hello\n\nzebrabody".into(),
+        date: at(1000),
+        from_removed_device: false,
+        source: source.into(),
+    }
+}
+
+fn contact(account: u8, name: &str, is_name_confirmed: bool) -> NewContact {
+    NewContact {
+        account: AccountId::from_bytes([account; 16]),
+        name: name.into(),
+        is_name_confirmed,
+        key: PublicKey::new(vec![5; 33]).unwrap(),
+    }
+}
+
+fn item(area: Area, name: &str, contents: Option<&str>) -> Change {
+    Change {
+        area,
+        name: name.into(),
+        contents: contents.map(|contents| Secret::new(contents.into())),
+    }
+}
+
+fn save(vault: &mut Vault, letter: NewLetter) -> Option<Uuid> {
+    let commit = Commit {
+        letter: Some(letter),
+        ..Commit::default()
+    };
+    vault.commit(commit).unwrap().letter
+}
+
+/// All that a user has of letters, for comparing.
+fn mail(vault: &mut Vault) -> (Vec<Letter>, Vec<crate::mail::Contact>) {
+    let entries = [Mailbox::Inbox, Mailbox::Sent].map(|mailbox| vault.letters(mailbox));
+    let ids = entries.iter().flatten().map(|letter| letter.id);
+    let letters = ids.map(|id| vault.letter(id).unwrap()).collect();
+    (letters, vault.contacts())
+}
+
+#[test]
+fn a_letter_is_read_and_deleted_but_never_edited() {
+    let (_dir, path, mut vault) = new_vault();
+    let id = save(&mut vault, letter("a")).unwrap();
+    assert_eq!(save(&mut vault, letter("a")), None);
+    let other = save(&mut vault, letter("b")).unwrap();
+    assert_ne!(id, other);
+
+    let entry = vault.letter_entry(id).unwrap();
+    assert!(!entry.is_read && entry.date == at(1000));
+    assert_eq!(vault.unread_letters(), 2);
+    vault.mark_letter_read(id).unwrap();
+    vault.mark_letter_read(id).unwrap();
+    assert_eq!(vault.unread_letters(), 1);
+
+    // The methods for notes and folders don't see it.
+    assert!(vault.list_children(None).unwrap().is_empty());
+    assert!(vault.recent_notes(10).is_empty() && vault.search("zebrabody").is_empty());
+    for result in [
+        vault.update_note(id, "", "").err(),
+        vault.save_note(id, "", "", "x").err(),
+        vault.move_entry(id, None).err(),
+        vault.rename_folder(id, "").err(),
+        vault.delete(id).err(),
+        vault.create_note(Some(id), "", "").err(),
+    ] {
+        assert!(result.is_some());
+    }
+
+    let before = mail(&mut vault);
+    drop(vault);
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(mail(&mut vault), before);
+    assert_eq!(vault.letter(id).unwrap().body, "# Hello\n\nzebrabody");
+
+    vault.delete_letter(id).unwrap();
+    assert!(matches!(vault.letter(id), Err(VaultError::NotFound(_))));
+    // The same letter comes again.
+    assert_eq!(save(&mut vault, letter("a")), None);
+    drop(vault);
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(save(&mut vault, letter("a")), None);
+    assert_eq!(vault.letters(Mailbox::Inbox).len(), 1);
+}
+
+#[test]
+fn a_contact_gets_the_better_name() {
+    let (_dir, _path, mut vault) = new_vault();
+    let mut save = |new: NewContact| {
+        let commit = Commit {
+            contact: Some(new),
+            ..Commit::default()
+        };
+        let changed = vault.commit(commit).unwrap().contact.is_some();
+        (changed, vault.contacts().remove(0).name)
+    };
+    for (name, is_confirmed, changed, expected) in [
+        ("Somebody", false, true, "Somebody"),
+        ("Somebody Else", false, false, "Somebody"),
+        ("ada lovelace", true, true, "ada lovelace"),
+        ("Somebody", false, false, "ada lovelace"),
+        // Her own way of writing it.
+        ("Ada Lovelace", false, true, "Ada Lovelace"),
+        ("ada lovelace", true, false, "Ada Lovelace"),
+    ] {
+        let result = save(contact(2, name, is_confirmed));
+        assert_eq!(result, (changed, expected.to_owned()), "{name}");
+    }
+}
+
+#[test]
+fn a_commit_is_all_or_nothing() {
+    let (_dir, path, mut vault) = new_vault();
+    let commit = |source: &str| Commit {
+        items: vec![
+            item(Area::Sessions, "one", Some(source)),
+            item(Area::Sessions, "two", Some(source)),
+        ],
+        letter: Some(letter(source)),
+        contact: Some(contact(2, "Ada", false)),
+    };
+    vault.fail_after_commits(0);
+    vault.commit(commit("a")).unwrap_err();
+    assert!(vault.contacts().is_empty() && vault.letters(Mailbox::Inbox).is_empty());
+    drop(vault);
+
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert!(vault.local_items(Area::Sessions, "").unwrap().is_empty());
+    assert_eq!(mail(&mut vault), Default::default());
+    vault.commit(commit("a")).unwrap();
+    let delete = Commit {
+        items: vec![item(Area::Sessions, "one", None)],
+        ..Commit::default()
+    };
+    vault.commit(delete).unwrap();
+    assert!(vault.local_item(Area::Sessions, "one").unwrap().is_none());
+    assert!(vault.local_item(Area::Notes, "two").unwrap().is_none());
+    let two = vault.local_item(Area::Sessions, "two").unwrap().unwrap();
+    assert_eq!(two.as_slice(), b"a");
+}
+
+#[test]
+fn nothing_about_letters_is_readable_in_the_file() {
+    let (_dir, path, mut vault) = new_vault();
+    vault
+        .commit(Commit {
+            items: vec![item(Area::Sessions, "giraffename", Some("okapikey"))],
+            letter: Some(letter("a")),
+            contact: Some(contact(2, "Ada Lovelace", false)),
+        })
+        .unwrap();
+    drop(vault);
+    let bytes = std::fs::read(&path).unwrap();
+    for needle in [
+        "giraffename",
+        "okapikey",
+        "zebrabody",
+        "Lovelace",
+        "\x02\x02\x02\x02",
+    ] {
+        let found = bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
+        assert!(!found, "{needle}");
+    }
+}
+
+#[test]
+fn a_new_key_takes_letters_and_what_stays_on_this_mac_along() {
+    let (_dir, path, mut vault) = new_vault();
+    vault
+        .commit(Commit {
+            items: vec![
+                item(Area::Sessions, "session", Some("secret")),
+                item(Area::Outbox, "letter", Some("unsent")),
+            ],
+            letter: Some(letter("a")),
+            contact: Some(contact(2, "Ada Lovelace", false)),
+        })
+        .unwrap();
+    let account = AccountId::from_bytes([2; 16]);
+    let (letters, contacts) = mail(&mut vault);
+    let check = |vault: &mut Vault| {
+        for (area, name, contents) in [
+            (Area::Sessions, "session", "secret"),
+            (Area::Outbox, "letter", "unsent"),
+        ] {
+            let item = vault.local_item(area, name).unwrap().unwrap();
+            assert_eq!(item.as_slice(), contents.as_bytes());
+        }
+        assert_eq!(mail(vault).0, letters);
+        let contact = vault.contact_of(&account).unwrap();
+        assert_ne!(contact.id, contacts[0].id);
+        assert_eq!(vault.contacts(), std::slice::from_ref(&contact));
+        assert_eq!(contact.name, "Ada Lovelace");
+    };
+    vault.change_key(new_key()).unwrap();
+    check(&mut vault);
+    drop(vault);
+    let mut vault = Vault::open(&path, new_key()).unwrap();
+    check(&mut vault);
+    // The old key opens nothing that is left.
+    let rows: Vec<([u8; 16], Vec<u8>)> = vault
+        .conn
+        .prepare("SELECT id, ciphertext FROM local_items")
+        .unwrap()
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert_eq!(rows.len(), 2);
+    for (id, sealed) in rows {
+        assert!(open_record(&key(), &id, u64::MAX, &sealed).is_err());
+    }
+    // Back to the first key: the contact has its first id again.
+    vault.change_key(key()).unwrap();
+    assert_eq!(mail(&mut vault), (letters, contacts));
+}
+
+#[test]
+fn a_damaged_contact_does_not_stop_a_letter() {
+    let (_dir, path, mut vault) = new_vault();
+    let commit = |source: &str| Commit {
+        letter: Some(letter(source)),
+        contact: Some(contact(2, "Ada Lovelace", false)),
+        ..Commit::default()
+    };
+    let id = vault.commit(commit("a")).unwrap().contact.unwrap();
+    drop(vault);
+    tamper(&path, id, |sealed| sealed[30] ^= 1);
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.unreadable_records(), [id]);
+    vault.commit(commit("b")).unwrap();
+    assert!(vault.unreadable_records().is_empty());
+    assert_eq!(vault.contacts()[0].name, "Ada Lovelace");
+    drop(vault);
+    let vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.letters(Mailbox::Inbox).len(), 2);
+    assert_eq!(vault.contacts().len(), 1);
+}
+
+#[test]
+fn a_v2_vault_can_hold_letters() {
+    let (_dir, path, mut vault) = new_vault();
+    let note = vault
+        .create_note(None, "old", "from before letters")
+        .unwrap();
+    vault
+        .conn
+        .execute_batch(
+            "DROP TABLE local_items;
+             ALTER TABLE records RENAME TO new;
+             CREATE TABLE records (
+                 id BLOB PRIMARY KEY NOT NULL CHECK (length(id) = 16),
+                 kind TEXT NOT NULL CHECK (kind IN ('note', 'folder')),
+                 version INTEGER NOT NULL,
+                 ciphertext BLOB NOT NULL
+             ) WITHOUT ROWID;
+             INSERT INTO records SELECT * FROM new;
+             DROP TABLE new;
+             PRAGMA user_version = 2;",
+        )
+        .unwrap();
+    drop(vault);
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.get_note(note.id).unwrap(), note);
+    save(&mut vault, letter("a")).unwrap();
+    drop(vault);
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.get_note(note.id).unwrap(), note);
+    assert_eq!(vault.letters(Mailbox::Inbox).len(), 1);
 }

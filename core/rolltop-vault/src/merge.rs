@@ -1,7 +1,8 @@
 //! What becomes of a note or folder that two Macs changed at the same time. The crate
 //! documentation of `rolltop-sync` explains the rules.
 
-use crate::{Kind, Millis, Payload};
+use crate::mail::{merge_contacts, merge_letters};
+use crate::{Millis, Payload, RecordKind};
 
 /// How far ahead of this Mac's clock a date can be and still be believed.
 const CLOCK_TOLERANCE_MS: u64 = 5 * 60 * 1000;
@@ -21,6 +22,16 @@ pub(crate) struct Merged {
     pub lost_name: Option<String>,
 }
 
+impl Merged {
+    fn without_conflict(payload: Payload) -> Self {
+        Self {
+            payload,
+            needs_copy: None,
+            lost_name: None,
+        }
+    }
+}
+
 impl Payload {
     pub fn same_text(&self, other: &Self) -> bool {
         self.title == other.title && self.body == other.body
@@ -28,7 +39,11 @@ impl Payload {
 
     /// Whether a user would see no difference, apart from dates.
     pub fn same_contents(&self, other: &Self) -> bool {
-        self.kind == other.kind && self.parent_id == other.parent_id && self.same_text(other)
+        self.kind == other.kind
+            && self.parent_id == other.parent_id
+            && self.same_text(other)
+            && self.letter == other.letter
+            && self.contact == other.contact
     }
 }
 
@@ -44,9 +59,14 @@ pub(crate) fn merge(
         // No Mac does this. Keep a note's text anyway.
         return Merged {
             payload: theirs.clone(),
-            needs_copy: (ours.kind == Kind::Note).then_some(Side::Ours),
+            needs_copy: (ours.kind == RecordKind::Note).then_some(Side::Ours),
             lost_name: None,
         };
+    }
+    match ours.kind {
+        RecordKind::Letter => return Merged::without_conflict(merge_letters(ours, theirs)),
+        RecordKind::Contact => return Merged::without_conflict(merge_contacts(ours, theirs)),
+        RecordKind::Note | RecordKind::Folder => {}
     }
     let mut payload = theirs.clone();
     payload.created_at = theirs.created_at.or(ours.created_at);
@@ -61,7 +81,7 @@ pub(crate) fn merge(
         Side::Theirs
     } else if base.is_some_and(|base| base.same_text(theirs)) {
         Side::Ours
-    } else if ours.kind == Kind::Folder {
+    } else if ours.kind == RecordKind::Folder {
         lost_name = Some(ours.title.clone());
         Side::Theirs
     } else if is_newer(ours, theirs, base, now) {
@@ -100,6 +120,7 @@ mod tests {
     use uuid::Uuid;
 
     use super::*;
+    use crate::Kind;
 
     const NOW: u64 = 1_800_000_000_000;
 

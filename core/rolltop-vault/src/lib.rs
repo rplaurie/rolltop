@@ -1,9 +1,10 @@
 //! Local SQLite store of encrypted records.
 //!
-//! Each note and folder is one row `{id, kind, version, ciphertext}`. The
+//! Each note, folder, letter and contact is one row `{id, kind, version, ciphertext}`. The
 //! ciphertext is a [`rolltop_crypto::seal_record`] of a JSON payload holding the
 //! title, the parent folder and, for notes, the Markdown body and the created and
-//! edited dates. Nothing else about a record is stored in the clear.
+//! edited dates. Nothing else about a record is stored in the clear. [`mail`] describes
+//! letters and contacts.
 //!
 //! Opening a vault decrypts every record once to build the folder tree and the
 //! search index in memory. Note bodies are read from SQLite and decrypted on
@@ -13,9 +14,12 @@
 //! the key in the Keychain along with it.
 //!
 //! [`sync`] keeps track of what an account's server has, and takes in what other Macs
-//! changed. Without an account it stores nothing and changes nothing.
+//! changed. Without an account it stores nothing and changes nothing. What must stay on this
+//! Mac, such as the private keys for letters, is in a table of its own; see [`local`].
 
 mod history;
+pub mod local;
+pub mod mail;
 mod merge;
 mod search;
 pub mod sync;
@@ -33,6 +37,7 @@ pub use rolltop_crypto::{KEY_LEN, RecordKey as VaultKey};
 pub use uuid;
 
 use crate::history::History;
+use crate::mail::{ContactPart, LetterPart, Mail};
 use crate::search::SearchIndex;
 
 /// Most bytes of UTF-8 text a note may hold, title and body together (1 MiB).
@@ -40,7 +45,7 @@ use crate::search::SearchIndex;
 pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
 
 /// SQLite `user_version` of the current schema.
-const SCHEMA_VERSION: i64 = 2;
+const SCHEMA_VERSION: i64 = 3;
 /// Record id and version under which the key check value is sealed. Real records
 /// use random v4 ids, which are never nil.
 const KEY_CHECK_ID: Uuid = Uuid::nil();
@@ -90,19 +95,42 @@ pub enum Kind {
     Folder,
 }
 
-impl Kind {
+/// What a record is. A version of the app that doesn't know a kind keeps such a record from
+/// the server as it is, until an update can read it; see [`sync::SyncStatus::unreadable`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum RecordKind {
+    Note,
+    Folder,
+    Letter,
+    Contact,
+}
+
+impl From<Kind> for RecordKind {
+    fn from(kind: Kind) -> Self {
+        match kind {
+            Kind::Note => Self::Note,
+            Kind::Folder => Self::Folder,
+        }
+    }
+}
+
+impl RecordKind {
     fn as_str(self) -> &'static str {
         match self {
-            Kind::Note => "note",
-            Kind::Folder => "folder",
+            Self::Note => "note",
+            Self::Folder => "folder",
+            Self::Letter => "letter",
+            Self::Contact => "contact",
         }
     }
 
-    fn parse(s: &str) -> Option<Self> {
-        match s {
-            "note" => Some(Kind::Note),
-            "folder" => Some(Kind::Folder),
-            _ => None,
+    /// `None` for what isn't in the folder tree.
+    fn in_tree(self) -> Option<Kind> {
+        match self {
+            Self::Note => Some(Kind::Note),
+            Self::Folder => Some(Kind::Folder),
+            Self::Letter | Self::Contact => None,
         }
     }
 }
@@ -151,10 +179,10 @@ pub struct SavedNote {
     pub conflict_copy: Option<Uuid>,
 }
 
-/// The plaintext inside the ciphertext of a note or folder.
+/// The plaintext inside the ciphertext of a record that isn't deleted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Payload {
-    kind: Kind,
+    kind: RecordKind,
     parent_id: Option<Uuid>,
     title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
@@ -166,6 +194,12 @@ struct Payload {
     edited_at: Option<Millis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     conflict_of: Option<Uuid>,
+    /// Only a letter has this, and every letter.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    letter: Option<LetterPart>,
+    /// Only a contact has this, and every contact.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    contact: Option<ContactPart>,
     /// Empty until the record has been sent to a server.
     #[serde(default, skip_serializing_if = "History::is_empty")]
     history: History,
@@ -175,15 +209,25 @@ impl Payload {
     /// One without a body or dates.
     fn new(kind: Kind, parent_id: Option<Uuid>, title: &str) -> Self {
         Self {
-            kind,
+            kind: kind.into(),
             parent_id,
             title: title.to_owned(),
             body: String::new(),
             created_at: None,
             edited_at: None,
             conflict_of: None,
+            letter: None,
+            contact: None,
             history: History::default(),
         }
+    }
+
+    fn parse(plaintext: &[u8]) -> Result<Self, CryptoError> {
+        let payload: Self =
+            serde_json::from_slice(plaintext).map_err(|_| CryptoError::Malformed)?;
+        let is_complete = payload.letter.is_some() == (payload.kind == RecordKind::Letter)
+            && payload.contact.is_some() == (payload.kind == RecordKind::Contact);
+        is_complete.then_some(payload).ok_or(CryptoError::Malformed)
     }
 }
 
@@ -205,7 +249,7 @@ impl From<Millis> for SystemTime {
     }
 }
 
-/// In-memory metadata for one readable record.
+/// In-memory metadata for one readable note or folder.
 struct Node {
     kind: Kind,
     /// The parent as stored in the payload. Kept so rewriting a record doesn't
@@ -223,9 +267,9 @@ struct Node {
 
 impl Node {
     /// Shows the record in its stored parent. [`Vault::repair_tree`] checks that.
-    fn new(payload: &Payload, version: u64) -> Self {
+    fn new(kind: Kind, payload: &Payload, version: u64) -> Self {
         Self {
-            kind: payload.kind,
+            kind,
             stored_parent: payload.parent_id,
             parent: payload.parent_id,
             title: payload.title.clone(),
@@ -242,6 +286,7 @@ pub struct Vault {
     conn: Connection,
     key: RecordKey,
     nodes: HashMap<Uuid, Node>,
+    mail: Mail,
     /// Records whose ciphertext failed authentication when the vault opened or
     /// when read later.
     unreadable: HashSet<Uuid>,
@@ -250,6 +295,8 @@ pub struct Vault {
     clock: Box<dyn Fn() -> SystemTime + Send>,
     /// Makes the ids of new records. Tests replace it.
     new_id: Box<dyn FnMut() -> Uuid + Send>,
+    /// For tests: how many more commits of [`Vault::commit`] work.
+    commits_left: Option<u32>,
 }
 
 impl std::fmt::Debug for Vault {
@@ -295,10 +342,12 @@ impl Vault {
             conn,
             key,
             nodes: HashMap::new(),
+            mail: Mail::default(),
             unreadable: HashSet::new(),
             index: SearchIndex::default(),
             clock: Box::new(SystemTime::now),
             new_id: Box::new(Uuid::new_v4),
+            commits_left: None,
         };
         vault.load()?;
         Ok(vault)
@@ -310,10 +359,19 @@ impl Vault {
             return Ok(());
         }
         let tx = conn.transaction()?;
+        // Up to version 2, the table allowed only notes and folders.
+        let has_records: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM sqlite_schema WHERE name = 'records')",
+            [],
+            |row| row.get(0),
+        )?;
+        if has_records {
+            tx.execute_batch("ALTER TABLE records RENAME TO old_records;")?;
+        }
         tx.execute_batch(
-            "CREATE TABLE IF NOT EXISTS records (
+            "CREATE TABLE records (
                  id BLOB PRIMARY KEY NOT NULL CHECK (length(id) = 16),
-                 kind TEXT NOT NULL CHECK (kind IN ('note', 'folder')),
+                 kind TEXT NOT NULL,
                  version INTEGER NOT NULL,
                  ciphertext BLOB NOT NULL
              ) WITHOUT ROWID;
@@ -322,7 +380,14 @@ impl Vault {
                  value BLOB NOT NULL
              ) WITHOUT ROWID;",
         )?;
+        if has_records {
+            tx.execute_batch(
+                "INSERT INTO records SELECT id, kind, version, ciphertext FROM old_records;
+                 DROP TABLE old_records;",
+            )?;
+        }
         tx.execute_batch(sync::SCHEMA)?;
+        tx.execute_batch(local::SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
@@ -362,6 +427,9 @@ impl Vault {
     /// interrupted, the vault still opens with the old key and only that one. Once it
     /// returns `Ok`, only the new key opens the vault, even after a power cut, and
     /// this `Vault` goes on working with it.
+    ///
+    /// What stays on this Mac ([`local`]) moves along in the same transaction, so letters go on
+    /// as before with the same device keys.
     ///
     /// A damaged record can't be moved. It is kept as it is and stays in
     /// [`Vault::unreadable_records`], so one damaged note doesn't block signing in.
@@ -412,28 +480,36 @@ impl Vault {
         // The caller drops the old key once this returns, so the commit must have
         // reached the disk by then. On macOS that takes F_FULLFSYNC: a plain fsync
         // can leave it in the drive's cache.
-        self.conn.pragma_update(None, "synchronous", "FULL")?;
-        self.conn.pragma_update(None, "fullfsync", true)?;
-        let changed = self.reseal_in_transaction(&new_key);
-        // Failing to go back to plain fsync only makes later saves slower.
-        let _ = self.conn.pragma_update(None, "fullfsync", false);
+        let changed = self.durably(|vault| vault.reseal_in_transaction(&new_key));
 
-        let unreadable = changed?;
+        let (unreadable, new_ids) = changed?;
         self.key = new_key;
+        self.mail.rename_contacts(&new_ids);
         for id in unreadable {
             self.mark_unreadable(id);
         }
         Ok(())
     }
 
-    /// Commits the whole vault under `new_key`. Returns the damaged records.
-    fn reseal_in_transaction(&mut self, new_key: &RecordKey) -> Result<Vec<Uuid>> {
+    /// Runs `work`, and makes sure that what it commits survives a power cut once this
+    /// returns.
+    fn durably<T>(&mut self, work: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        self.conn.pragma_update(None, "fullfsync", true)?;
+        let result = work(self);
+        // Failing to go back to plain fsync only makes later saves slower.
+        let _ = self.conn.pragma_update(None, "fullfsync", false);
+        result
+    }
+
+    /// Commits the whole vault under `new_key`.
+    fn reseal_in_transaction(&mut self, new_key: &RecordKey) -> Result<Resealed> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let unreadable = reseal_all(&tx, &self.key, new_key)?;
+        let resealed = reseal_all(&tx, &self.key, new_key)?;
         tx.commit()?;
-        Ok(unreadable)
+        Ok(resealed)
     }
 
     /// Decrypts every record into the in-memory tree and search index.
@@ -441,6 +517,7 @@ impl Vault {
         let mut stmt = self
             .conn
             .prepare("SELECT id, kind, version, ciphertext FROM records")?;
+        let mut loaded = Vec::new();
         let mut rows = stmt.query([])?;
         while let Some(row) = rows.next()? {
             let id_bytes: Vec<u8> = row.get(0)?;
@@ -451,10 +528,14 @@ impl Vault {
             let version: i64 = row.get(2)?;
             let sealed: Vec<u8> = row.get(3)?;
             match decrypt_payload(&self.key, id, &kind, version, &sealed) {
-                Ok((payload, version)) => {
-                    self.index.insert(id, &payload.title, &payload.body);
-                    self.nodes.insert(id, Node::new(&payload, version));
-                }
+                Ok((payload, version)) => match payload.kind.in_tree() {
+                    // A borrow of `self.conn` is still in use, so not `Vault::show`.
+                    Some(kind) => {
+                        self.index.insert(id, &payload.title, &payload.body);
+                        self.nodes.insert(id, Node::new(kind, &payload, version));
+                    }
+                    None => loaded.push((id, payload, version)),
+                },
                 Err(_) => {
                     self.unreadable.insert(id);
                 }
@@ -462,6 +543,9 @@ impl Vault {
         }
         drop(rows);
         drop(stmt);
+        for (id, payload, version) in loaded {
+            self.show(id, &payload, version);
+        }
         self.repair_tree();
         Ok(())
     }
@@ -548,7 +632,10 @@ impl Vault {
     }
 
     fn stored_payload(&self, id: Uuid) -> Result<Payload> {
-        let expected = self.node(id)?.version;
+        let expected = match self.mail.version(id) {
+            Some(version) => version,
+            None => self.node(id)?.version,
+        };
         let row: Option<(String, i64, Vec<u8>)> = self
             .conn
             .query_row(
@@ -566,9 +653,27 @@ impl Vault {
         }
     }
 
-    fn mark_unreadable(&mut self, id: Uuid) {
+    /// Puts a record into the in-memory state, in place of an earlier version. For a note or
+    /// folder that may be in a new place, [`Vault::repair_tree`] has to follow.
+    fn show(&mut self, id: Uuid, payload: &Payload, version: u64) {
+        self.unreadable.remove(&id);
+        match payload.kind.in_tree() {
+            Some(kind) => {
+                self.index.insert(id, &payload.title, &payload.body);
+                self.nodes.insert(id, Node::new(kind, payload, version));
+            }
+            None => self.mail.show(id, payload, version),
+        }
+    }
+
+    fn hide(&mut self, id: Uuid) {
         self.nodes.remove(&id);
         self.index.remove(id);
+        self.mail.hide(id);
+    }
+
+    fn mark_unreadable(&mut self, id: Uuid) {
+        self.hide(id);
         self.unreadable.insert(id);
         for node in self.nodes.values_mut() {
             if node.parent == Some(id) {
@@ -580,39 +685,12 @@ impl Vault {
     /// Seals `payload` as the next version of `id` (version 1 for a new record)
     /// and writes it, then updates the in-memory state. Sets the payload's history.
     fn write(&mut self, id: Uuid, mut payload: Payload) -> Result<u64> {
-        let previous = self.nodes.get(&id).map(|n| n.version);
+        let nodes = &self.nodes;
+        let previous = (self.mail.version(id)).or_else(|| nodes.get(&id).map(|n| n.version));
         let tx = self.conn.transaction()?;
-        payload.history = sync::before_change(&tx, &self.key, id)?.unwrap_or_default();
-        let version = match previous {
-            Some(version) => version,
-            None => sync::remove_marker(&tx, id)?,
-        } + 1;
-        let sealed = seal_payload(&self.key, id, version, &payload);
-        match previous {
-            None => {
-                tx.execute(
-                    "INSERT INTO records (id, kind, version, ciphertext) VALUES (?1, ?2, ?3, ?4)",
-                    params![
-                        id.as_bytes(),
-                        payload.kind.as_str(),
-                        version_to_sql(version),
-                        sealed
-                    ],
-                )?;
-            }
-            Some(prev) => {
-                let changed = tx.execute(
-                    "UPDATE records SET version = ?2, ciphertext = ?3 WHERE id = ?1 AND version = ?4",
-                    params![id.as_bytes(), version_to_sql(version), sealed, version_to_sql(prev)],
-                )?;
-                if changed != 1 {
-                    return Err(VaultError::Tampered(id));
-                }
-            }
-        }
+        let version = write_in(&tx, &self.key, id, previous, &mut payload)?;
         tx.commit()?;
-        self.index.insert(id, &payload.title, &payload.body);
-        self.nodes.insert(id, Node::new(&payload, version));
+        self.show(id, &payload, version);
         Ok(version)
     }
 
@@ -726,7 +804,7 @@ impl Vault {
         check_size(title, body)?;
         let mut conflict_copy = None;
         let note = match self.stored_payload(id) {
-            Ok(stored) if stored.kind != Kind::Note => return Err(VaultError::NotANote(id)),
+            Ok(stored) if stored.kind != RecordKind::Note => return Err(VaultError::NotANote(id)),
             Ok(stored) if stored.body != loaded_body && stored.body != body => {
                 if body == loaded_body {
                     self.note_with_text(id, &stored.title, &stored.body)?
@@ -834,14 +912,16 @@ impl Vault {
         {
             let mut stmt = tx.prepare("DELETE FROM records WHERE id = ?1")?;
             for d in &doomed {
-                sync::before_delete(&tx, &self.key, *d, &self.nodes[d])?;
+                let node = &self.nodes[d];
+                let marker =
+                    sync::Marker::new(node.kind.into(), node.stored_parent, node.created_at);
+                sync::before_delete(&tx, &self.key, *d, node.version, marker)?;
                 stmt.execute(params![d.as_bytes()])?;
             }
         }
         tx.commit()?;
         for d in doomed {
-            self.nodes.remove(&d);
-            self.index.remove(d);
+            self.hide(d);
         }
         Ok(())
     }
@@ -928,9 +1008,57 @@ fn sort_entries(entries: &mut [Entry]) {
     });
 }
 
-/// Seals the key check value and every record again with `new_key`, inside `tx`.
-/// Leaves records that `old_key` doesn't open as they are, and returns their ids.
-fn reseal_all(tx: &Transaction<'_>, old_key: &RecordKey, new_key: &RecordKey) -> Result<Vec<Uuid>> {
+/// Seals `payload` as the version after `previous` (`None` for a new record) and stores it.
+/// Sets the payload's history. Returns the version.
+fn write_in(
+    tx: &Transaction<'_>,
+    key: &RecordKey,
+    id: Uuid,
+    previous: Option<u64>,
+    payload: &mut Payload,
+) -> Result<u64> {
+    payload.history = sync::before_change(tx, key, id)?.unwrap_or_default();
+    let version = match previous {
+        Some(version) => version,
+        None => sync::remove_marker(tx, id)?,
+    } + 1;
+    let sealed = seal_payload(key, id, version, payload);
+    match previous {
+        None => {
+            tx.execute(
+                "INSERT INTO records (id, kind, version, ciphertext) VALUES (?1, ?2, ?3, ?4)",
+                params![
+                    id.as_bytes(),
+                    payload.kind.as_str(),
+                    version_to_sql(version),
+                    sealed
+                ],
+            )?;
+        }
+        Some(prev) => {
+            let changed = tx.execute(
+                "UPDATE records SET version = ?2, ciphertext = ?3 WHERE id = ?1 AND version = ?4",
+                params![
+                    id.as_bytes(),
+                    version_to_sql(version),
+                    sealed,
+                    version_to_sql(prev)
+                ],
+            )?;
+            if changed != 1 {
+                return Err(VaultError::Tampered(id));
+            }
+        }
+    }
+    Ok(version)
+}
+
+/// The damaged records, and the contacts whose id changed, with the old id first.
+type Resealed = (Vec<Uuid>, Vec<(Uuid, Uuid)>);
+
+/// Seals the key check value, every record and what stays on this Mac again with `new_key`,
+/// inside `tx`. Leaves records that `old_key` doesn't open as they are.
+fn reseal_all(tx: &Transaction<'_>, old_key: &RecordKey, new_key: &RecordKey) -> Result<Resealed> {
     // If the file's key was changed behind our back, every record would look
     // damaged. Stop instead.
     Vault::check_key(tx, old_key)?;
@@ -963,7 +1091,10 @@ fn reseal_all(tx: &Transaction<'_>, old_key: &RecordKey, new_key: &RecordKey) ->
             Err(_) => unreadable.push(Uuid::from_bytes(id)),
         }
     }
-    Ok(unreadable)
+    drop((select, update));
+    let new_ids = mail::reseal_contacts(tx, new_key)?;
+    local::reseal(tx, old_key, new_key)?;
+    Ok((unreadable, new_ids))
 }
 
 fn seal_payload(key: &RecordKey, id: Uuid, version: u64, payload: &impl Serialize) -> Vec<u8> {
@@ -982,8 +1113,8 @@ fn decrypt_payload(
 ) -> Result<(Payload, u64), CryptoError> {
     let version = u64::try_from(version).map_err(|_| CryptoError::Malformed)?;
     let plain = open_record(key, id.as_bytes(), version, sealed)?;
-    let payload: Payload = serde_json::from_slice(&plain).map_err(|_| CryptoError::Malformed)?;
-    if Kind::parse(kind) != Some(payload.kind) {
+    let payload = Payload::parse(&plain)?;
+    if kind != payload.kind.as_str() {
         return Err(CryptoError::Malformed);
     }
     Ok((payload, version))
