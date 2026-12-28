@@ -3,7 +3,7 @@
 //! libsignal saves state piece by piece while it works. [`Batch`] collects those writes
 //! so that they reach the storage in one commit, or not at all.
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 
 use async_trait::async_trait;
@@ -16,6 +16,7 @@ use libsignal_protocol::{
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
+use super::trust::Standing;
 use crate::{
     Changes, DeviceAddress, ProtocolError, ReceivedLetter, RecordChange, RecordName, Result,
     Secret, SessionStorage, StorageError,
@@ -38,6 +39,9 @@ pub(super) struct Batch<'a> {
     changes: RefCell<BTreeMap<RecordName, Option<Secret>>>,
     /// The reason behind an error returned to libsignal, which can't carry it.
     cause: RefCell<Option<Cause>>,
+    /// Set when a letter turns out to be from a removed device: when it was removed, in
+    /// seconds since 1970.
+    pub removed_since: Cell<Option<u64>>,
 }
 
 /// See [`Batch::error`].
@@ -45,6 +49,8 @@ pub(super) enum Cause {
     Storage(StorageError),
     /// The peer presented this identity key instead of the known one.
     IdentityRefused(IdentityKey),
+    /// The peer's identity key isn't on its account's signed device list.
+    Unverified,
     /// The handshake was already used with the same last-resort prekey.
     Replay,
 }
@@ -55,6 +61,7 @@ impl<'a> Batch<'a> {
             storage,
             changes: RefCell::default(),
             cause: RefCell::default(),
+            removed_since: Cell::default(),
         }
     }
 
@@ -112,6 +119,14 @@ impl<'a> Batch<'a> {
         SignalProtocolError::InvalidMessage(CiphertextMessageType::PreKey, message.into())
     }
 
+    /// Passes an error of ours through libsignal.
+    fn pass(&self, error: ProtocolError) -> SignalProtocolError {
+        match error {
+            ProtocolError::Storage(e) => self.fail(Cause::Storage(e), "storage failed"),
+            e => damaged(e),
+        }
+    }
+
     pub fn identity_key_pair(&self) -> SignalResult<IdentityKeyPair> {
         let record = self
             .read(&RecordName::identity_key_pair())?
@@ -163,11 +178,8 @@ impl IdentityKeyStore for Stores<'_> {
     }
 
     async fn get_local_registration_id(&self) -> SignalResult<u32> {
-        match self.0.device() {
-            Ok(device) => Ok(device.registration_id),
-            Err(ProtocolError::Storage(e)) => Err(self.0.fail(Cause::Storage(e), "storage failed")),
-            Err(e) => Err(damaged(e)),
-        }
+        let device = self.0.device().map_err(|e| self.0.pass(e))?;
+        Ok(device.registration_id)
     }
 
     /// Only called with an identity that `is_trusted_identity` has allowed.
@@ -186,18 +198,33 @@ impl IdentityKeyStore for Stores<'_> {
         Ok(IdentityChange::NewOrUnchanged)
     }
 
-    /// Trusts the first key a device presents, and after that only the same key, in
-    /// both directions.
+    /// Every session goes through here before anything is encrypted or decrypted for the
+    /// caller. The first key a device presents has to be on its account's signed list, and
+    /// after that only the same key is accepted. To send, the key must still be listed.
     async fn is_trusted_identity(
         &self,
         address: &ProtocolAddress,
         identity: &IdentityKey,
-        _direction: Direction,
+        direction: Direction,
     ) -> SignalResult<bool> {
-        let known = self.0.peer_identity(&device_address(address)?)?;
-        let trusted = known.is_none_or(|known| known == *identity);
+        let address = device_address(address)?;
+        let known = self.0.peer_identity(&address)?;
+        let refused = if known.is_some_and(|known| known != *identity) {
+            Some(Cause::IdentityRefused(*identity))
+        } else {
+            let standing = self.0.standing(&address, &identity.into());
+            match (standing.map_err(|e| self.0.pass(e))?, direction) {
+                (Standing::Listed, _) => None,
+                (Standing::Removed { since }, Direction::Receiving) => {
+                    self.0.removed_since.set(Some(since));
+                    None
+                }
+                (Standing::Removed { .. } | Standing::Unknown, _) => Some(Cause::Unverified),
+            }
+        };
+        let trusted = refused.is_none();
         if !trusted {
-            *self.0.cause.borrow_mut() = Some(Cause::IdentityRefused(*identity));
+            *self.0.cause.borrow_mut() = refused;
         }
         Ok(trusted)
     }

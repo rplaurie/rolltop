@@ -1,10 +1,12 @@
 //! [`LetterSessions`] with Signal's libsignal.
 
 mod batch;
+mod signing;
+mod trust;
 
 use std::pin::pin;
 use std::task::{Context, Poll, Waker};
-use std::time::SystemTime;
+use std::time::{Duration, SystemTime};
 
 use libsignal_protocol::{
     CiphertextMessage, CiphertextMessageType, DeviceId, GenericSignedPreKey, IdentityKeyPair,
@@ -16,11 +18,15 @@ use libsignal_protocol::{
 use rand::rngs::OsRng;
 use rand::{CryptoRng, Rng, TryRngCore};
 
+pub(crate) use self::signing::{SigningKey, verify};
+
 use self::batch::{Batch, Cause, Device, Stores};
+use self::trust::Standing;
 use crate::{
-    DeviceAddress, DeviceIdentity, DevicePrekeys, Envelope, EnvelopeKind, IdentityChange,
-    IdentityKey, LetterSessions, OneTimePrekeys, Peer, Prekey, PrekeyBundle, ProtocolError,
-    Received, ReceivedLetter, RecordName, Result, SessionStorage, SignedPrekey,
+    AccountIdentity, AccountKey, AccountKeyChange, DeviceAddress, DeviceIdentity, DeviceListUpdate,
+    DevicePrekeys, Envelope, EnvelopeKind, IdentityChange, IdentityKey, LetterSessions,
+    ListedDevice, OneTimePrekeys, Peer, Prekey, PrekeyBundle, ProtocolError, Received,
+    ReceivedLetter, RecordName, Result, SessionStorage, SignedDeviceList, SignedPrekey,
 };
 
 /// libsignal's default KEM for the handshake. See the crate documentation.
@@ -35,6 +41,7 @@ impl LetterSessions for SignalSessions {
         &self,
         storage: &mut dyn SessionStorage,
         address: &DeviceAddress,
+        account: &AccountIdentity,
     ) -> Result<DeviceIdentity> {
         let batch = Batch::new(storage);
         match batch.device() {
@@ -56,6 +63,7 @@ impl LetterSessions for SignalSessions {
             RecordName::identity_key_pair(),
             key_pair.serialize().into_vec(),
         );
+        batch.put_account_key(address.account(), &account.public_key());
         let changes = batch.into_changes(None);
         storage.commit(changes).map_err(ProtocolError::Storage)?;
         Ok(DeviceIdentity {
@@ -128,6 +136,92 @@ impl LetterSessions for SignalSessions {
         Ok(prekeys)
     }
 
+    fn add_this_device(
+        &self,
+        storage: &dyn SessionStorage,
+        account: &AccountIdentity,
+    ) -> Result<SignedDeviceList> {
+        let batch = Batch::new(storage);
+        let device = batch.device()?;
+        let list = own_device_list(&batch, &device, account)?;
+        let key_pair = batch
+            .identity_key_pair()
+            .map_err(|e| state_error(&batch, e))?;
+        let this = ListedDevice {
+            device: device.device,
+            identity_key: key_pair.identity_key().into(),
+        };
+        let mut devices = Vec::new();
+        let mut version = 0;
+        if let Some(list) = list {
+            match list.identity_key(this.device) {
+                Some(key) if *key == this.identity_key => return Ok(list),
+                Some(_) => return Err(ProtocolError::DeviceNumberTaken),
+                None => {}
+            }
+            devices = list.devices().to_vec();
+            version = list.version();
+        }
+        devices.push(this);
+        SignedDeviceList::sign(account, &device.account, version.saturating_add(1), devices)
+    }
+
+    fn remove_device(
+        &self,
+        storage: &dyn SessionStorage,
+        account: &AccountIdentity,
+        device: u8,
+    ) -> Result<SignedDeviceList> {
+        let batch = Batch::new(storage);
+        let own = batch.device()?;
+        let removed = DeviceAddress::new(own.account.as_str(), device)?;
+        let list = own_device_list(&batch, &own, account)?
+            .filter(|list| list.identity_key(device).is_some())
+            .ok_or(ProtocolError::UnverifiedDevice(removed))?;
+        let mut devices = list.devices().to_vec();
+        devices.retain(|d| d.device != device);
+        SignedDeviceList::sign(
+            account,
+            &own.account,
+            list.version().saturating_add(1),
+            devices,
+        )
+    }
+
+    fn update_devices(
+        &self,
+        storage: &mut dyn SessionStorage,
+        account: &str,
+        list: &SignedDeviceList,
+        now: SystemTime,
+    ) -> Result<DeviceListUpdate> {
+        let batch = Batch::new(storage);
+        batch.device()?;
+        let update = batch.update_devices(account, list, now)?;
+        let changes = batch.into_changes(None);
+        if !changes.records.is_empty() {
+            storage.commit(changes).map_err(ProtocolError::Storage)?;
+        }
+        Ok(update)
+    }
+
+    fn accept_account_key(
+        &self,
+        storage: &mut dyn SessionStorage,
+        account: &str,
+        key: &AccountKey,
+    ) -> Result<()> {
+        let batch = Batch::new(storage);
+        // Checks the id, and that it isn't this device's own account.
+        let account = DeviceAddress::new(account, 1)?.account;
+        if batch.device()?.account == account {
+            return Err(ProtocolError::InvalidAddress);
+        }
+        batch.put_account_key(&account, key);
+        let changes = batch.into_changes(None);
+        storage.commit(changes).map_err(ProtocolError::Storage)
+    }
+
     fn needs_bundle(
         &self,
         storage: &dyn SessionStorage,
@@ -159,6 +253,7 @@ impl LetterSessions for SignalSessions {
         if own == *to {
             return Err(ProtocolError::InvalidAddress);
         }
+        require_listed(&batch, to)?;
         let first_seen = is_first_seen(&batch, to)?;
         let signal_bundle =
             signal_bundle(to, bundle).map_err(|e| ProtocolError::InvalidBundle(e.to_string()))?;
@@ -198,6 +293,7 @@ impl LetterSessions for SignalSessions {
         let own = own_address(&batch.device()?)?;
         let mut envelopes = Vec::with_capacity(to.len());
         for to in to {
+            require_listed(&batch, to)?;
             let message = ready(message_encrypt(
                 letter,
                 &signal_address(to)?,
@@ -223,7 +319,13 @@ impl LetterSessions for SignalSessions {
         Ok(envelopes)
     }
 
-    fn decrypt(&self, storage: &mut dyn SessionStorage, envelope: &Envelope) -> Result<Received> {
+    fn decrypt(
+        &self,
+        storage: &mut dyn SessionStorage,
+        envelope: &Envelope,
+        now: SystemTime,
+        longest_wait: Duration,
+    ) -> Result<Received> {
         let batch = Batch::new(storage);
         let own = own_address(&batch.device()?)?;
         let from = &envelope.from;
@@ -255,6 +357,12 @@ impl LetterSessions for SignalSessions {
         ))
         .map_err(|e| session_error(&batch, from, e, ProtocolError::Undecryptable))?;
 
+        let removed_since = batch.removed_since.get();
+        if removed_since
+            .is_some_and(|since| trust::seconds(now).saturating_sub(since) > longest_wait.as_secs())
+        {
+            return Err(ProtocolError::RemovedDevice(from.clone()));
+        }
         let identity_key = batch
             .peer_identity(from)
             .map_err(|e| state_error(&batch, e))?
@@ -262,6 +370,7 @@ impl LetterSessions for SignalSessions {
         let letter = ReceivedLetter {
             from: from.clone(),
             letter: plaintext,
+            from_removed_device: removed_since.is_some(),
         };
         let changes = batch.into_changes(Some(letter.clone()));
         storage.commit(changes).map_err(ProtocolError::Storage)?;
@@ -288,6 +397,9 @@ impl LetterSessions for SignalSessions {
             .map_err(|e| state_error(&batch, e))?;
         if known == Some(new) {
             return Ok(());
+        }
+        if !matches!(batch.standing(device, identity_key)?, Standing::Listed) {
+            return Err(ProtocolError::UnverifiedDevice(device.clone()));
         }
         batch.put(
             RecordName::peer_identity(device),
@@ -324,6 +436,50 @@ fn ready<T>(call: impl Future<Output = T>) -> T {
     match pin!(call).poll(&mut Context::from_waker(Waker::noop())) {
         Poll::Ready(result) => result,
         Poll::Pending => unreachable!("libsignal waited, but the storage never does"),
+    }
+}
+
+/// This account's newest device list, for its next version to start from.
+fn own_device_list(
+    batch: &Batch,
+    device: &Device,
+    account: &AccountIdentity,
+) -> Result<Option<SignedDeviceList>> {
+    let known = batch
+        .account_key(&device.account)?
+        .ok_or_else(|| ProtocolError::Damaged("the account key is missing".into()))?;
+    let presented = account.public_key();
+    if known != presented {
+        return Err(ProtocolError::AccountKeyChanged(Box::new(
+            AccountKeyChange {
+                account: device.account.clone(),
+                known,
+                presented,
+            },
+        )));
+    }
+    batch.device_list(&device.account)
+}
+
+/// Refuses to write to a device that isn't on its account's list. If the list has a new
+/// identity key for a device already written to, the user has to accept that first.
+///
+/// [`Stores`] then holds the session to the key found here.
+fn require_listed(batch: &Batch, to: &DeviceAddress) -> Result<()> {
+    let listed = batch
+        .listed_key(to)?
+        .ok_or_else(|| ProtocolError::UnverifiedDevice(to.clone()))?;
+    let known = batch.peer_identity(to).map_err(|e| state_error(batch, e))?;
+    match known.map(|known| IdentityKey::from(&known)) {
+        Some(known) if known != listed => {
+            Err(ProtocolError::IdentityChanged(Box::new(IdentityChange {
+                device: to.clone(),
+                known,
+                presented: listed,
+                listed: true,
+            })))
+        }
+        _ => Ok(()),
     }
 }
 
@@ -439,12 +595,19 @@ fn session_error(
     match batch.take_cause() {
         Some(Cause::Storage(e)) => return ProtocolError::Storage(e),
         Some(Cause::Replay) => return ProtocolError::AlreadyReceived,
+        Some(Cause::Unverified) => return ProtocolError::UnverifiedDevice(peer.clone()),
         Some(Cause::IdentityRefused(presented)) => {
+            let presented = IdentityKey::from(&presented);
+            let standing = match batch.standing(peer, &presented) {
+                Ok(standing) => standing,
+                Err(e) => return e,
+            };
             return match batch.peer_identity(peer) {
                 Ok(Some(known)) => ProtocolError::IdentityChanged(Box::new(IdentityChange {
                     device: peer.clone(),
                     known: (&known).into(),
-                    presented: (&presented).into(),
+                    presented,
+                    listed: matches!(standing, Standing::Listed),
                 })),
                 Ok(None) => ProtocolError::Damaged("the known identity is missing".into()),
                 Err(e) => state_error(batch, e),

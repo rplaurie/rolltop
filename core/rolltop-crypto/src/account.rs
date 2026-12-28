@@ -22,7 +22,7 @@
 //! | [`AccountMasterKey::wrap_with_password`] | OPAQUE export key | `rolltop v1 password-wrapped account master key` | AMK |
 //! | [`AccountMasterKey::wrap_with_recovery_key`] | Recovery key's 256 bits | `rolltop v1 recovery-wrapped account master key` | AMK |
 //! | [`AccountMasterKey::wrap_vault_key`] | AMK | `rolltop v1 wrapped vault key` | Vault key |
-//! | [`AccountMasterKey::seal_identity_keys`] | AMK | `rolltop v1 letter identity private keys` | Any length, chosen by the caller |
+//! | [`AccountMasterKey::seal_identity_keys`] | AMK | `rolltop v1 letter identity private keys` | Any length, chosen by the caller: `AccountIdentity::seal` in rolltop-protocol |
 //!
 //! A blob is `format (1 byte) ‖ nonce (24 bytes) ‖ ciphertext ‖ tag (16 bytes)`,
 //! encrypted with XChaCha20-Poly1305. The format byte is [`WRAP_FORMAT_V1`], and
@@ -171,9 +171,9 @@ impl AccountMasterKey {
             .map_err(|_| CryptoError::Malformed)
     }
 
-    /// Encrypts the private keys of the letter identity, already serialized by the
-    /// caller. The blob isn't bound to a device: if an account keeps more than one,
-    /// the plaintext must say which device it belongs to.
+    /// Encrypts the private key of the letter identity, already serialized by the
+    /// caller. An account has one, which signs its devices: use `AccountIdentity::seal`
+    /// in rolltop-protocol. Each device's own identity key stays on that device.
     pub fn seal_identity_keys(&self, private_keys: &[u8]) -> Vec<u8> {
         let key = derive_key(&self.0, label::IDENTITY_KEYS);
         wrap(&key, label::IDENTITY_KEYS, private_keys)

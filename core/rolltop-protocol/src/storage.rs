@@ -5,7 +5,7 @@ use std::fmt;
 
 use zeroize::Zeroizing;
 
-use crate::{DeviceAddress, ReceivedLetter};
+use crate::{AccountKey, DeviceAddress, ReceivedLetter};
 
 /// The contents of a record. Most hold private keys. Wiped from memory when dropped.
 pub type Secret = Zeroizing<Vec<u8>>;
@@ -81,11 +81,20 @@ impl RecordName {
 
     /// Marks a handshake that used a last-resort KEM prekey, to notice a replay.
     pub(crate) fn last_resort_use(kem_id: u32, signed_id: u32, base_key: &[u8]) -> Self {
-        let base_key: String = base_key.iter().map(|b| format!("{b:02x}")).collect();
+        let base_key = hex(base_key);
         Self(format!("last-resort-use/{kem_id}/{signed_id}/{base_key}"))
     }
 
-    // The device number comes first, so that no account id can imitate another name.
+    // The account id comes last, so that no account id can imitate another name.
+
+    pub(crate) fn account_key(of: &str) -> Self {
+        Self(format!("account-key/{of}"))
+    }
+
+    /// One for each account key, so that a change of key and back forgets nothing.
+    pub(crate) fn device_list(of: &str, key: &AccountKey) -> Self {
+        Self(format!("device-list/{}/{of}", hex(key.as_bytes())))
+    }
 
     pub(crate) fn session(with: &DeviceAddress) -> Self {
         Self(format!("session/{}/{}", with.device(), with.account()))
@@ -94,6 +103,10 @@ impl RecordName {
     pub(crate) fn peer_identity(of: &DeviceAddress) -> Self {
         Self(format!("peer-identity/{}/{}", of.device(), of.account()))
     }
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
 impl fmt::Display for RecordName {

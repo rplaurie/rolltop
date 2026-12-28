@@ -16,7 +16,8 @@ fn two_devices_write_back_and_forth() {
 
     let first = ada.encrypt(&ben, "Dear Ben").unwrap();
     assert_eq!(first.kind, EnvelopeKind::Handshake);
-    let received = SignalSessions.decrypt(&mut ben.storage, &first).unwrap();
+    ben.learn(&ada.account.list()).unwrap();
+    let received = ben.decrypt_only(&first, NOW).unwrap();
     assert_eq!(received.letter.letter, b"Dear Ben");
     assert_eq!(received.sender.identity_key, ada.identity.identity_key);
     assert!(received.sender.first_seen);
@@ -33,7 +34,7 @@ fn two_devices_write_back_and_forth() {
         assert_eq!(ada.decrypt(&answer).unwrap(), format!("answer {round}"));
         let letter = ada.encrypt(&ben, &format!("letter {round}")).unwrap();
         assert_eq!(letter.kind, EnvelopeKind::Message);
-        let received = SignalSessions.decrypt(&mut ben.storage, &letter).unwrap();
+        let received = ben.decrypt_only(&letter, NOW).unwrap();
         assert_eq!(received.letter.letter, format!("letter {round}").as_bytes());
         assert!(!received.sender.first_seen);
     }
@@ -86,9 +87,10 @@ fn an_envelope_opens_only_on_the_device_it_is_for() {
 #[test]
 fn encrypting_saves_nothing_if_one_device_has_no_session() {
     let (mut ada, ben) = connected();
-    let before = ada.storage.records.clone();
-    let stranger = address("ben", 2);
+    let stranger = Mac::new("ben", 2, 0).address;
+    ada.learn(&ben.account.list()).unwrap();
     let to = [ben.address.clone(), stranger.clone()];
+    let before = ada.storage.records.clone();
 
     let error = SignalSessions
         .encrypt(&mut ada.storage, &to, b"Dear Ben", NOW)
@@ -182,6 +184,7 @@ fn a_session_starts_after_the_one_time_prekeys_run_out() {
     for (i, sender) in senders.iter_mut().enumerate() {
         let bundle = ben.bundle();
         assert_eq!(bundle.one_time_prekey.is_some(), i == 0);
+        sender.learn(&ben.account.list()).unwrap();
         SignalSessions
             .start_session(&mut sender.storage, &ben.address, &bundle, NOW)
             .unwrap();
@@ -199,6 +202,7 @@ fn a_session_starts_after_the_one_time_prekeys_run_out() {
     let bundle = ben.bundle();
     assert!(bundle.one_time_prekey.as_ref().unwrap().id > last_id);
     let mut eve = Mac::new("eve", 1, 0);
+    eve.learn(&ben.account.list()).unwrap();
     SignalSessions
         .start_session(&mut eve.storage, &ben.address, &bundle, NOW)
         .unwrap();
@@ -213,6 +217,7 @@ fn a_one_time_prekey_handed_out_twice_is_reported() {
     let mut ada = Mac::new("ada", 1, 0);
     let mut cat = Mac::new("cat", 1, 0);
     for sender in [&mut ada, &mut cat] {
+        sender.learn(&ben.account.list()).unwrap();
         SignalSessions
             .start_session(&mut sender.storage, &ben.address, &bundle, NOW)
             .unwrap();
@@ -221,6 +226,7 @@ fn a_one_time_prekey_handed_out_twice_is_reported() {
     ben.decrypt(&letter).unwrap();
 
     let letter = cat.encrypt(&ben, "too late").unwrap();
+    ben.learn(&cat.account.list()).unwrap();
     let before = ben.storage.records.clone();
     let error = ben.decrypt(&letter).unwrap_err();
     assert!(matches!(error, ProtocolError::PrekeyGone), "{error}");
@@ -276,6 +282,10 @@ fn assert_identity_changed(error: ProtocolError, device: &Mac, known: &Mac) {
             assert_eq!(change.device, device.address);
             assert_eq!(change.known, known.identity.identity_key);
             assert_eq!(change.presented, device.identity.identity_key);
+            // The account signed it, unless it is the one the account has replaced.
+            let listed = device.account.list();
+            let listed = listed.identity_key(device.address.device());
+            assert_eq!(change.listed, listed == Some(&change.presented));
         }
         error => panic!("expected IdentityChanged, got {error}"),
     }
@@ -285,7 +295,11 @@ fn assert_identity_changed(error: ProtocolError, device: &Mac, known: &Mac) {
 fn a_changed_identity_is_reported_when_sending() {
     let (mut ada, ben) = connected();
     let mut new_ben = reinstalled(&ben);
+    ada.learn(&new_ben.account.list()).unwrap();
     let before = ada.storage.records.clone();
+
+    let error = ada.encrypt(&ben, "to the old Mac").unwrap_err();
+    assert_identity_changed(error, &new_ben, &ben);
 
     let error = ada.start_session(&mut new_ben).unwrap_err();
     assert_identity_changed(error, &new_ben, &ben);
@@ -320,6 +334,7 @@ fn a_changed_identity_is_reported_when_receiving() {
     let mut new_ben = reinstalled(&ben);
     new_ben.start_session(&mut ada).unwrap();
     let letter = new_ben.encrypt(&ada, "it's really me").unwrap();
+    ada.learn(&new_ben.account.list()).unwrap();
     let before = ada.storage.records.clone();
 
     let error = ada.decrypt(&letter).unwrap_err();
@@ -377,6 +392,7 @@ fn a_crash_while_receiving_does_not_lose_the_letter() {
     cat.start_session(&mut ben).unwrap();
     let in_session = ada.encrypt(&ben, "in a session").unwrap();
     let handshake = cat.encrypt(&ben, "with a handshake").unwrap();
+    ben.learn(&cat.account.list()).unwrap();
 
     for (envelope, letter) in [
         (in_session, "in a session"),
@@ -387,7 +403,9 @@ fn a_crash_while_receiving_does_not_lose_the_letter() {
             storage: &mut ben.storage,
             after_saving: false,
         };
-        let error = SignalSessions.decrypt(&mut crash, &envelope).unwrap_err();
+        let error = SignalSessions
+            .decrypt(&mut crash, &envelope, NOW, LONGEST_WAIT)
+            .unwrap_err();
         assert!(matches!(error, ProtocolError::Storage(_)), "{error}");
         assert!(ben.storage.records == before);
         assert_eq!(ben.decrypt(&envelope).unwrap(), letter);
@@ -402,7 +420,9 @@ fn a_crash_after_receiving_does_not_save_the_letter_twice() {
         storage: &mut ben.storage,
         after_saving: true,
     };
-    SignalSessions.decrypt(&mut crash, &envelope).unwrap_err();
+    SignalSessions
+        .decrypt(&mut crash, &envelope, NOW, LONGEST_WAIT)
+        .unwrap_err();
 
     // The server sends it again, since it wasn't acknowledged.
     let error = ben.decrypt(&envelope).unwrap_err();
@@ -433,7 +453,9 @@ fn the_letter_and_the_session_are_in_one_commit() {
     let (mut ada, ben) = connected();
     let envelope = ada.encrypt(&ben, "together").unwrap();
     let mut storage = Counting(ben.storage, Vec::new());
-    SignalSessions.decrypt(&mut storage, &envelope).unwrap();
+    SignalSessions
+        .decrypt(&mut storage, &envelope, NOW, LONGEST_WAIT)
+        .unwrap();
     assert_eq!(storage.1, [(true, true)]);
 }
 
@@ -446,6 +468,7 @@ fn a_damaged_envelope_changes_nothing() {
         ada.encrypt(&ben, "in a session").unwrap(),
         cat.encrypt(&ben, "with a handshake").unwrap(),
     ];
+    ben.learn(&cat.account.list()).unwrap();
 
     for envelope in envelopes {
         let before = ben.storage.records.clone();
@@ -484,6 +507,7 @@ fn a_session_without_an_answer_expires() {
             .unwrap()
     };
     let bundle = ben.bundle();
+    ada.learn(&ben.account.list()).unwrap();
     assert!(needs_bundle(&ada, days(1)));
     SignalSessions
         .start_session(&mut ada.storage, &ben.address, &bundle, days(1))
@@ -502,6 +526,7 @@ fn a_bundle_with_a_bad_signature_is_refused() {
     let mut ada = Mac::new("ada", 1, 0);
     let mut ben = Mac::new("ben", 1, 1);
     let mallory = Mac::new("mallory", 1, 0);
+    ada.learn(&ben.account.list()).unwrap();
     let good = ben.bundle();
     let bad = [
         PrekeyBundle {
@@ -533,10 +558,13 @@ fn a_device_is_created_once() {
     let ada = address("ada", 1);
     let error = SignalSessions.create_prekeys(&mut storage, 1).unwrap_err();
     assert!(matches!(error, ProtocolError::NoDevice), "{error}");
-    SignalSessions.create_device(&mut storage, &ada).unwrap();
+    let account = account("ada");
+    SignalSessions
+        .create_device(&mut storage, &ada, &account.identity)
+        .unwrap();
     let before = storage.records.clone();
     let error = SignalSessions
-        .create_device(&mut storage, &ada)
+        .create_device(&mut storage, &ada, &account.identity)
         .unwrap_err();
     assert!(matches!(error, ProtocolError::DeviceExists), "{error}");
     assert!(storage.records == before);
@@ -576,6 +604,7 @@ fn a_letter_does_not_show_in_debug_output() {
     let letter = ReceivedLetter {
         from: address("ada", 1),
         letter: b"secret".to_vec(),
+        from_removed_device: false,
     };
     let debug = format!("{letter:?}");
     assert!(debug.contains("6 bytes"), "{debug}");

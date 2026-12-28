@@ -2069,6 +2069,7 @@ dependencies = [
  "async-trait",
  "libsignal-protocol",
  "rand 0.9.5",
+ "rolltop-crypto",
  "serde",
  "serde_json",
  "thiserror",

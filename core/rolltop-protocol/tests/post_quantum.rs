@@ -24,6 +24,7 @@ fn the_handshake_carries_a_kyber_ciphertext() {
     let mut ben = Mac::new("ben", 1, 1);
     for _ in 0..2 {
         let bundle = ben.bundle();
+        ada.learn(&ben.account.list()).unwrap();
         assert_eq!(bundle.kem_prekey.public_key.len(), KYBER_1024_LEN);
         SignalSessions
             .start_session(&mut ada.storage, &ben.address, &bundle, NOW)
@@ -48,6 +49,7 @@ fn a_letter_cannot_be_read_without_the_kyber_key() {
     let mut ada = Mac::new("ada", 1, 0);
     let mut ben = Mac::new("ben", 1, 1);
     let bundle = ben.bundle();
+    ada.learn(&ben.account.list()).unwrap();
     SignalSessions
         .start_session(&mut ada.storage, &ben.address, &bundle, NOW)
         .unwrap();
