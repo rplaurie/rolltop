@@ -7,12 +7,13 @@ import SwiftUI
 struct SidebarView: View {
     @Bindable var model: NotesModel
     var focusedPane: FocusState<Pane?>.Binding
+    @State private var dropRows = EntryDropRows()
 
     var body: some View {
         List(selection: selection) {
             Section {
                 Label { Text("All Notes").rowTitleColor() } icon: { Image(systemName: "note.text") }
-                    .modifier(EntryDropTarget(model: model, folder: nil))
+                    .entryDropRow(dropRows, folder: nil)
                     .tag(SidebarItem.allNotes)
                     .contextMenu {
                         Button("New Note") { model.createNote(in: nil) }
@@ -20,7 +21,7 @@ struct SidebarView: View {
                     }
                 Label { Text("Recent Notes").rowTitleColor() } icon: { Image(systemName: "clock") }
                     .tag(SidebarItem.recentNotes)
-                ForEach(model.folders) { FolderRow(model: model, folder: $0) }
+                ForEach(model.folders) { FolderRow(model: model, dropRows: dropRows, folder: $0) }
             } header: {
                 sectionTitle("Desktop")
             }
@@ -34,6 +35,7 @@ struct SidebarView: View {
             }
         }
         .listStyle(.sidebar)
+        .entryDropArea(model, rows: dropRows)
         .scrollContentBackground(.hidden)
         .background(Color(nsColor: Palette.sidebar))
         // The list reports only clicks that change the selection. This one returns
@@ -66,6 +68,7 @@ struct SidebarView: View {
 /// A folder with its subfolders.
 private struct FolderRow: View {
     @Bindable var model: NotesModel
+    let dropRows: EntryDropRows
     let folder: FolderNode
 
     var body: some View {
@@ -73,7 +76,7 @@ private struct FolderRow: View {
             label
         } else {
             DisclosureGroup(isExpanded: isExpanded) {
-                ForEach(folder.children) { FolderRow(model: model, folder: $0) }
+                ForEach(folder.children) { FolderRow(model: model, dropRows: dropRows, folder: $0) }
             } label: {
                 label
             }
@@ -86,7 +89,7 @@ private struct FolderRow: View {
         } icon: {
             Image(systemName: "folder")
         }
-        .modifier(EntryDropTarget(model: model, folder: folder.id))
+        .entryDropRow(dropRows, folder: folder.id)
         .itemProvider { DraggedEntry.provider(for: folder.id) }
         .tag(SidebarItem.folder(folder.id))
         .contextMenu {

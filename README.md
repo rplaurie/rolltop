@@ -95,6 +95,8 @@ The control at the top right of the list, or View > Sort By, sorts by last edite
 
 “Move to” in a note's context menu, or in the File menu, puts the note in another folder, in a new one, or in no folder (All Notes).
 
+Drag a note or folder onto a folder to move it there, or onto All Notes to move it to the top level. A closed folder opens when a drag stays over it.
+
 | Shortcut | What it does |
 |---|---|
 | ↑, ↓ and Return | Choose and open a note in the list |

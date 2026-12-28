@@ -54,5 +54,9 @@ let package = Package(
             name: "RolltopNotesTests",
             dependencies: ["RolltopNotes"]
         ),
+        .testTarget(
+            name: "RolltopTests",
+            dependencies: ["Rolltop"]
+        ),
     ]
 )
