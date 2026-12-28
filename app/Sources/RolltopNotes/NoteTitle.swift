@@ -34,6 +34,9 @@ public enum NoteTitle {
             case .emphasis(let emphasis):
                 hidden.insert(integersIn: Range(emphasis.opening)!)
                 hidden.insert(integersIn: Range(emphasis.closing)!)
+            case .underline(let underline):
+                hidden.insert(integersIn: Range(underline.opening)!)
+                hidden.insert(integersIn: Range(underline.closing)!)
             case .link(let link):
                 hidden.insert(integersIn: Range(link.opening)!)
                 hidden.insert(integersIn: Range(link.closing)!)

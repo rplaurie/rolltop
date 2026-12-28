@@ -170,13 +170,14 @@ open class MarkdownTextView: NSTextView {
         return super.performKeyEquivalent(with: event)
     }
 
-    /// ⌘B, ⌘I, ⌘K, ⌘1 to ⌘3 and ⌘0.
+    /// ⌘B, ⌘I, ⌘U, ⌘K, ⌘1 to ⌘3 and ⌘0.
     static func command(for event: NSEvent) -> EditorCommand? {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
         guard modifiers == .command, let key = event.charactersIgnoringModifiers?.lowercased() else { return nil }
         switch key {
         case "b": return .bold
         case "i": return .italic
+        case "u": return .underline
         case "k": return .link
         case "0": return .heading(0)
         case "1": return .heading(1)

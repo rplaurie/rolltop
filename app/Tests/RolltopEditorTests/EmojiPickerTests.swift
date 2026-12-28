@@ -82,7 +82,7 @@ private let catalog = EmojiCatalog(entries: [
     }
 
     @Test(arguments: [
-        ":wi|", "hi :wi|", "one\n:wi|", "- :wi|", "(:wi|", "“:wi|", "\":wi|", "*:wi|", "say **:wi|", "yes—:wi|",
+        ":wi|", "hi :wi|", "one\n:wi|", "- :wi|", "(:wi|", "“:wi|", "\":wi|", "*:wi|", "say **:wi|", "<u>:wi|", "a <U>*:wi|", "yes—:wi|",
         "😉:wi|", "❤️:wi|", "👍🏽:wi|", "[:wi|", "https://x.com :wi|", "[a](b) :wi|",
     ])
     func triggersAtAWordStart(_ text: String) {
@@ -90,7 +90,7 @@ private let catalog = EmojiCatalog(entries: [
     }
 
     @Test(arguments: [
-        "word:wi|", "é:wi|", "7:wi|", "Note.:wi|", "::wi|", "\\:wi|", "**Note**:wi|", "\"key\":wi|", "(a):wi|",
+        "word:wi|", "é:wi|", "7:wi|", "Note.:wi|", "::wi|", "\\:wi|", "**Note**:wi|", "<u>Note</u>:wi|", "<b>:wi|", "\"key\":wi|", "(a):wi|",
     ])
     func notInsideOrAfterAWord(_ text: String) {
         #expect(unfinished(text) == nil)

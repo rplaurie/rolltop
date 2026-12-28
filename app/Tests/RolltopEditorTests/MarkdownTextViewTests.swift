@@ -41,6 +41,31 @@ import Testing
         #expect(font(textView, at: 4)?.pointSize == style.headingFont(level: 2).pointSize)
     }
 
+    @Test func underlinedTextAndLinksHaveDifferentLines() {
+        // Underlined, a link, an underlined link, and a link with underlined text.
+        let textView = makeTextView("<u>a</u> [b](u) <u>[c](u)</u> [<u>d</u>](u)")
+        let style = EditorStyle.standard
+        func line(under letter: String) -> (style: Int?, color: NSColor?) {
+            let index = (textView.string as NSString).range(of: letter).location
+            let attributes = textView.textStorage?.attributes(at: index, effectiveRange: nil) ?? [:]
+            return (attributes[.underlineStyle] as? Int, attributes[.underlineColor] as? NSColor)
+        }
+        let single = NSUnderlineStyle.single.rawValue
+        #expect(line(under: "a") == (single, nil))
+        #expect(line(under: "b") == (single, style.linkUnderlineColor))
+        #expect(line(under: "c") == (single, nil))
+        #expect(line(under: "d") == (single, nil))
+        #expect(line(under: "<u>") == (nil, nil))
+        #expect(line(under: "](u)") == (nil, nil))
+        #expect(color(textView, at: 0) == style.syntaxColor)
+        #expect(color(textView, at: 3) == style.textColor)
+
+        // Breaking a tag takes the line away.
+        textView.insertText("", replacementRange: NSRange(location: 0, length: 1))
+        #expect(textView.string.hasPrefix("u>a</u>"))
+        #expect(textView.textStorage?.attribute(.underlineStyle, at: 2, effectiveRange: nil) == nil)
+    }
+
     @Test func centresAReadableColumn() {
         let textView = makeTextView("text")
         let style = EditorStyle.standard
@@ -132,6 +157,7 @@ import Testing
         }
         #expect(MarkdownTextView.command(for: key("b", .command)) == .bold)
         #expect(MarkdownTextView.command(for: key("i", .command)) == .italic)
+        #expect(MarkdownTextView.command(for: key("u", .command)) == .underline)
         #expect(MarkdownTextView.command(for: key("k", .command)) == .link)
         #expect(MarkdownTextView.command(for: key("2", .command)) == .heading(2))
         #expect(MarkdownTextView.command(for: key("0", .command)) == .heading(0))

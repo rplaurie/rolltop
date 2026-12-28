@@ -4,6 +4,7 @@ import Foundation
 public enum EditorCommand: Hashable, Sendable {
     case bold
     case italic
+    case underline
     case link
     /// 1 to 3 for a heading, 0 for body text.
     case heading(Int)
@@ -15,8 +16,8 @@ public enum EditorCommand: Hashable, Sendable {
 /// function reads the Markdown source and a UTF-16 selection and returns the
 /// edit to apply, or nil when there's nothing to do.
 public enum MarkdownCommands {
-    /// With `hasTitle`, the first line is a `TitleLine`: it takes bold, italic and
-    /// links, but heading levels and lists apply only to the lines below it.
+    /// With `hasTitle`, the first line is a `TitleLine`: it takes bold, italic,
+    /// underline and links, but heading levels and lists apply only to the lines below it.
     public static func edit(
         for command: EditorCommand,
         in text: String,
@@ -28,8 +29,9 @@ public enum MarkdownCommands {
             return editKeepingTitle(for: command, in: text, selection: selection, suggestedURL: suggestedURL)
         }
         switch command {
-        case .bold: return toggleEmphasis(strong: true, in: text, selection: selection)
-        case .italic: return toggleEmphasis(strong: false, in: text, selection: selection)
+        case .bold: return toggle(.bold, in: text, selection: selection)
+        case .italic: return toggle(.italic, in: text, selection: selection)
+        case .underline: return toggle(.underline, in: text, selection: selection)
         case .link: return toggleLink(in: text, selection: selection, suggestedURL: suggestedURL)
         case .heading(let level): return toggleHeading(level: level, in: text, selection: selection)
         case .bulletList: return toggleList(ordered: false, in: text, selection: selection)
@@ -45,7 +47,7 @@ public enum MarkdownCommands {
     ) -> TextEdit? {
         let string = text as NSString
         switch command {
-        case .bold, .italic, .link:
+        case .bold, .italic, .underline, .link:
             let selection = TitleLine.afterMark(selection, in: string)
             return edit(for: command, in: text, selection: selection, suggestedURL: suggestedURL)
         case .heading, .bulletList, .numberedList:
@@ -63,70 +65,124 @@ public enum MarkdownCommands {
         }
     }
 
-    // MARK: - Bold and italic
+    // MARK: - Bold, italic and underline
 
-    /// Bold (`**`) when `strong`, italic (`*`) otherwise.
+    /// A pair of marks around text.
+    enum Mark {
+        case bold
+        case italic
+        case underline
+
+        var opening: String {
+            switch self {
+            case .bold: "**"
+            case .italic: "*"
+            case .underline: UnderlineTag.opening
+            }
+        }
+
+        var closing: String { self == .underline ? UnderlineTag.closing : opening }
+
+        /// The marks and content of `inline` if it is this kind.
+        fileprivate func span(_ inline: MarkdownInline) -> MarkedSpan? {
+            switch inline {
+            case .emphasis(let e) where self == (e.strong ? .bold : .italic):
+                MarkedSpan(opening: e.opening, content: e.content, closing: e.closing)
+            case .underline(let u) where self == .underline:
+                MarkedSpan(opening: u.opening, content: u.content, closing: u.closing)
+            default:
+                nil
+            }
+        }
+    }
+
+    fileprivate struct MarkedSpan {
+        var opening: NSRange
+        var content: NSRange
+        var closing: NSRange
+        var range: NSRange { NSUnionRange(opening, closing) }
+    }
+
+    /// Turns `mark` on or off.
     ///
-    /// - Inside existing emphasis of that kind: removes its delimiters.
+    /// - Inside existing marks of that kind: removes them.
     /// - A selection: wraps it, per line, without the surrounding spaces.
     /// - A caret inside a word: wraps the word.
-    /// - A caret elsewhere: inserts a delimiter pair around the caret, or
+    /// - A caret elsewhere: inserts a pair of marks around the caret, or
     ///   removes an empty pair the caret sits in.
-    public static func toggleEmphasis(strong: Bool, in text: String, selection: NSRange) -> TextEdit? {
+    ///
+    /// Underline tags go outside bold and italic marks around the same text.
+    /// The other way round, `un**<u>der</u>**ed` isn't bold in CommonMark,
+    /// because the `**` is between a letter and punctuation.
+    static func toggle(_ mark: Mark, in text: String, selection: NSRange) -> TextEdit? {
         let string = text as NSString
-        let delimiter = strong ? "**" : "*"
-        let delimiterLength = delimiter.count
         var builder = EditBuilder(string)
 
-        func enclosing(_ range: NSRange, in line: MarkdownLine) -> MarkdownEmphasis? {
-            line.inlines
-                .compactMap { if case .emphasis(let e) = $0, e.strong == strong, e.range.contains(range) { e } else { nil } }
+        func enclosing(_ range: NSRange, in line: MarkdownLine) -> MarkedSpan? {
+            line.inlines.compactMap(mark.span)
+                .filter { $0.range.contains(range) }
                 .min { $0.range.length < $1.range.length }
         }
 
-        func removeDelimiters(_ emphasis: MarkdownEmphasis) {
-            builder.replace(emphasis.opening, with: "")
-            builder.replace(emphasis.closing, with: "")
+        func removeMarks(_ span: MarkedSpan) {
+            builder.replace(span.opening, with: "")
+            builder.replace(span.closing, with: "")
+        }
+
+        func insertMarks(around range: NSRange) {
+            builder.insert(mark.opening, at: range.location)
+            builder.insert(mark.closing, at: NSMaxRange(range))
         }
 
         if selection.length == 0 {
             let line = MarkdownParser.line(in: string, at: selection.location)
-            if let emphasis = enclosing(selection, in: line) {
-                removeDelimiters(emphasis)
-                let caret = builder.map(emphasis.content.clamp(selection.location))
-                return builder.build(selection: NSRange(location: caret, length: 0))
+            var caret = selection.location
+            if let tag = underlineTag(around: caret, in: line) {
+                caret = tag.isClosing ? tag.range.location : NSMaxRange(tag.range)
             }
-            let before = run(of: Char.asterisk, endingAt: selection.location, in: string, limit: line.range)
-            let after = run(of: Char.asterisk, startingAt: selection.location, in: string, limit: line.range)
-            if before == delimiterLength && after == delimiterLength {
-                builder.replace(NSRange(location: selection.location - before, length: before + after), with: "")
-                return builder.build(selection: NSRange(location: selection.location - before, length: 0))
+            if let span = enclosing(selection, in: line) {
+                removeMarks(span)
+                return builder.build(selection: NSRange(location: builder.map(span.content.clamp(caret)), length: 0))
             }
-            if let word = wordRange(around: selection.location, in: string) {
-                builder.insert(delimiter, at: word.location)
-                builder.insert(delimiter, at: NSMaxRange(word))
-                return builder.build(selection: NSRange(location: selection.location + delimiterLength, length: 0))
+            let before = run(of: Char.asterisk, endingAt: caret, in: string, limit: line.range)
+            let after = run(of: Char.asterisk, startingAt: caret, in: string, limit: line.range)
+            let asterisks = NSRange(location: caret - before, length: before + after)
+            if mark != .underline, before == mark.opening.count, after == before {
+                builder.replace(asterisks, with: "")
+                return builder.build(selection: NSRange(location: asterisks.location, length: 0))
             }
-            builder.insert(delimiter + delimiter, at: selection.location)
-            return builder.build(selection: NSRange(location: selection.location + delimiterLength, length: 0))
+            if let word = wordRange(around: caret, in: string) {
+                insertMarks(around: mark == .underline ? includingEmphasis(around: word, in: line) : word)
+                return builder.build(selection: NSRange(location: builder.map(caret), length: 0))
+            }
+            if mark == .underline, before > 0, before == after {
+                // An empty bold or italic pair.
+                insertMarks(around: asterisks)
+                return builder.build(selection: NSRange(location: builder.map(caret), length: 0))
+            }
+            builder.insert(mark.opening + mark.closing, at: caret)
+            return builder.build(selection: NSRange(location: caret + (mark.opening as NSString).length, length: 0))
         }
 
         // One segment per line, without block prefixes or surrounding whitespace.
         let lines = MarkdownParser.parse(string, in: linesRange(for: selection, in: string))
         var segments: [(range: NSRange, line: MarkdownLine)] = []
         for line in lines {
-            let part = NSIntersectionRange(line.contentRange, selection)
+            var part = trimWhitespace(NSIntersectionRange(line.contentRange, selection), in: string)
             guard part.length > 0 else { continue }
-            let trimmed = trimWhitespace(part, in: string)
-            if trimmed.length > 0 { segments.append((trimmed, line)) }
+            if enclosing(part, in: line) == nil {
+                part = trimWhitespace(withoutSplitTags(part, in: line), in: string)
+                part = insideOtherMarks(part, than: mark, in: line)
+            }
+            if part.length > 0 { segments.append((part, line)) }
         }
         guard !segments.isEmpty else { return nil }
 
         let enclosingAll = segments.compactMap { enclosing($0.range, in: $0.line) }
         if enclosingAll.count == segments.count {
             var removed = Set<Int>()
-            for emphasis in enclosingAll where removed.insert(emphasis.opening.location).inserted {
-                removeDelimiters(emphasis)
+            for span in enclosingAll where removed.insert(span.opening.location).inserted {
+                removeMarks(span)
             }
             let start = builder.map(enclosingAll.first!.content.clamp(selection.location))
             let end = builder.map(enclosingAll.last!.content.clamp(NSMaxRange(selection)), afterInsertions: false)
@@ -134,18 +190,63 @@ public enum MarkdownCommands {
         }
 
         for segment in segments {
-            // Emphasis of the same kind inside the selection would nest; drop it.
-            for inline in segment.line.inlines {
-                if case .emphasis(let e) = inline, e.strong == strong, segment.range.contains(e.range) {
-                    removeDelimiters(e)
+            let spans = segment.line.inlines.compactMap(mark.span)
+            var range = segment.range
+            if mark == .underline {
+                range = includingEmphasis(around: range, in: segment.line)
+                // Join underlines that are partly selected.
+                for span in spans where NSIntersectionRange(span.range, range).length > 0 {
+                    range = NSUnionRange(range, span.range)
                 }
             }
-            builder.insert(delimiter, at: segment.range.location)
-            builder.insert(delimiter, at: NSMaxRange(segment.range))
+            // Marks of the same kind inside the selection would nest; drop them.
+            for span in spans where range.contains(span.range) { removeMarks(span) }
+            insertMarks(around: range)
         }
         let start = builder.map(segments.first!.range.location)
         let end = builder.map(NSMaxRange(segments.last!.range), afterInsertions: false)
         return builder.build(selection: NSRange(location: start, length: end - start))
+    }
+
+    /// The underline tag that `location` is inside, between its characters.
+    private static func underlineTag(around location: Int, in line: MarkdownLine) -> (range: NSRange, isClosing: Bool)? {
+        for case .underline(let underline) in line.inlines {
+            for (tag, isClosing) in [(underline.opening, false), (underline.closing, true)]
+            where tag.location < location && location < NSMaxRange(tag) {
+                return (tag, isClosing)
+            }
+        }
+        return nil
+    }
+
+    /// `range` without an underline tag that it starts or ends inside.
+    private static func withoutSplitTags(_ range: NSRange, in line: MarkdownLine) -> NSRange {
+        let start = underlineTag(around: range.location, in: line).map { NSMaxRange($0.range) } ?? range.location
+        let end = underlineTag(around: NSMaxRange(range), in: line)?.range.location ?? NSMaxRange(range)
+        return NSRange(location: start, length: max(0, end - start))
+    }
+
+    /// `range` without the marks that it starts and ends with, so that bold and
+    /// italic go inside underline tags, and underlining finds the tags inside bold.
+    private static func insideOtherMarks(_ range: NSRange, than mark: Mark, in line: MarkdownLine) -> NSRange {
+        let others: [Mark] = mark == .underline ? [.bold, .italic] : [.underline]
+        var range = range
+        while let span = line.inlines.lazy.flatMap({ inline in others.compactMap { $0.span(inline) } })
+            .first(where: { $0.range == range && $0.content.length > 0 }) {
+            range = span.content
+        }
+        return range
+    }
+
+    /// `range` with the bold and italic marks directly around it.
+    private static func includingEmphasis(around range: NSRange, in line: MarkdownLine) -> NSRange {
+        var range = range
+        while let emphasis = line.inlines.lazy
+            .compactMap({ if case .emphasis(let e) = $0 { e } else { nil } })
+            .first(where: { $0.content == range }) {
+            range = emphasis.range
+        }
+        return range
     }
 
     // MARK: - Links

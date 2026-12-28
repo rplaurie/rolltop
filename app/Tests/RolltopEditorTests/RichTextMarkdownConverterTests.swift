@@ -18,6 +18,16 @@ private func rich(_ pieces: (String, [NSAttributedString.Key: Any])...) -> NSAtt
     return result
 }
 
+private var underline: [NSAttributedString.Key: Any] { [.underlineStyle: NSUnderlineStyle.single.rawValue] }
+
+private func underlined(_ font: NSFont) -> [NSAttributedString.Key: Any] { underline.merging([.font: font]) { $1 } }
+
+/// The text of each bold, italic or underlined span, to check that marks are read back.
+private func covered(_ markdown: String, _ style: MarkdownStyleSpan.Style) -> [String] {
+    MarkdownParser.parse(markdown).flatMap(\.styleSpans).filter { $0.style == style }
+        .map { (markdown as NSString).substring(with: $0.range) }
+}
+
 private func plain(_ text: String) -> (String, [NSAttributedString.Key: Any]) { (text, [:]) }
 
 private func listStyle(_ format: NSTextList.MarkerFormat, depth: Int = 1) -> NSParagraphStyle {
@@ -65,6 +75,69 @@ private func headerStyle(_ level: Int) -> NSParagraphStyle {
         let link: [NSAttributedString.Key: Any] = [.link: "https://x.com/a b", .font: bold]
         let text = rich(plain("go "), ("here", link))
         #expect(RichTextMarkdownConverter.markdown(from: text) == "go [**here**](<https://x.com/a b>)")
+    }
+
+    @Test func underlines() {
+        #expect(RichTextMarkdownConverter.markdown(from: rich(plain("say"), (" hello ", underline), plain("now"))) == "say <u>hello</u> now")
+        #expect(RichTextMarkdownConverter.markdown(from: rich(("one", underline), plain(" "), ("two", underline))) == "<u>one two</u>")
+        #expect(RichTextMarkdownConverter.markdown(from: rich(("a\nb", underline))) == "<u>a</u>\n<u>b</u>")
+        #expect(RichTextMarkdownConverter.markdown(from: rich(("Title", [.paragraphStyle: headerStyle(1)].merging(underline) { $1 }))) == "# <u>Title</u>")
+    }
+
+    @Test func underlinesNestWithBoldAndItalic() {
+        func converted(_ pieces: (String, [NSAttributedString.Key: Any])...) -> String {
+            let text = NSMutableAttributedString()
+            for piece in pieces { text.append(rich(piece)) }
+            return RichTextMarkdownConverter.markdown(from: text)
+        }
+        #expect(converted(("x", underlined(boldItalic))) == "<u>***x***</u>")
+        #expect(converted(("a ", [.font: bold]), ("b", underlined(bold)), (" c", [.font: bold])) == "**a <u>b</u> c**")
+        #expect(converted(("a ", underline), ("b", underlined(italic)), (" c", underline)) == "<u>a *b* c</u>")
+        // Bold crossing or longer than the underline is split.
+        #expect(converted(("a ", underline), ("b", underlined(bold)), (" c", [.font: bold])) == "<u>a **b**</u> **c**")
+        #expect(converted(("a", underlined(bold)), (" b", [.font: bold])) == "<u>**a**</u> **b**")
+    }
+
+    /// Every style combination in the middle of a word is read back as it was.
+    @Test func formattingInsideWordsIsReadBack() {
+        let fonts = [body, bold, italic, boldItalic]
+        for first in 0..<8 {
+            for second in 0..<8 {
+                let pieces = [("a", 0), ("b", first), ("c", second), ("d", 0)]
+                let text = NSMutableAttributedString()
+                for (letter, style) in pieces { text.append(rich((letter, style & 4 != 0 ? underlined(fonts[style & 3]) : [.font: fonts[style & 3]]))) }
+                let markdown = RichTextMarkdownConverter.markdown(from: text)
+                // Bold next to italic mid-word was ambiguous before underlines.
+                guard first & 4 != 0 || second & 4 != 0 else { continue }
+                for (style, bit) in [(MarkdownStyleSpan.Style.bold, 1), (.italic, 2), (.underline, 4)] {
+                    let letters = covered(markdown, style).joined().filter("abcd".contains)
+                    let expected = pieces.filter { $0.1 & bit != 0 }.map(\.0).joined()
+                    #expect(letters == expected, "\(style) in \(markdown)")
+                }
+            }
+        }
+    }
+
+    @Test func linksKeepOnlyTheirOwnUnderline() {
+        let link: [NSAttributedString.Key: Any] = underline.merging([.link: "https://x.com"]) { $1 }
+        #expect(RichTextMarkdownConverter.markdown(from: rich(plain("see "), ("docs", link))) == "see [docs](https://x.com)")
+        #expect(RichTextMarkdownConverter.markdown(from: rich(("see ", underline), ("docs", link))) == "<u>see</u> [docs](https://x.com)")
+    }
+
+    @Test func escapesUnderlineTags() {
+        let text = rich(("x", [.font: bold]), plain(" <u>a</U> <b> 1 < 2"))
+        #expect(RichTextMarkdownConverter.markdown(from: text) == #"**x** \<u>a\</U> <b> 1 < 2"#)
+        // Highlighted code has a colour for each part of a tag.
+        let red: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.red]
+        let code = rich(("x", [.font: bold]), plain(" "), ("<", red), plain("u"), (">", red), plain("a"))
+        #expect(RichTextMarkdownConverter.markdown(from: code) == #"**x** \<u>a"#)
+    }
+
+    @MainActor
+    @Test func underlinesFromHTML() throws {
+        let html = #"<p><u>one</u> <span style="text-decoration: underline">two</span> <a href="https://example.com/a">three</a> <b><u>four</u></b></p>"#
+        let attributed = try #require(PasteboardMarkdown.attributedString(fromHTML: Data(html.utf8)))
+        #expect(RichTextMarkdownConverter.markdown(from: attributed) == "<u>one two</u> [three](https://example.com/a) <u>**four**</u>")
     }
 
     @Test func headingsFromHeaderLevel() {
@@ -134,6 +207,8 @@ private func headerStyle(_ level: Int) -> NSParagraphStyle {
         #expect(!RichTextMarkdownConverter.hasFormatting(rich(("let x = **y**", [.font: mono, .foregroundColor: NSColor.red]))))
         #expect(RichTextMarkdownConverter.hasFormatting(rich(plain("a "), ("b", [.font: bold]))))
         #expect(RichTextMarkdownConverter.hasFormatting(rich(("x", [.link: "https://x.com"]))))
+        #expect(RichTextMarkdownConverter.hasFormatting(rich(("x", underline))))
+        #expect(!RichTextMarkdownConverter.hasFormatting(rich(plain("a"), (" ", underline))))
     }
 
     @MainActor

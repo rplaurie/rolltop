@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The formatting buttons: heading level, bold, italic, link and lists. Put it
-/// in a window toolbar (`ToolbarItemGroup`) or anywhere above the editor.
+/// The formatting buttons: heading level, bold, italic, underline, link and lists.
+/// Put it in a window toolbar (`ToolbarItemGroup`) or anywhere above the editor.
 public struct MarkdownToolbar: View {
     private let controller: MarkdownEditorController
 
@@ -27,6 +27,7 @@ public struct MarkdownToolbar: View {
 
         button("Bold", systemImage: "bold", help: "Bold (⌘B)", command: .bold)
         button("Italic", systemImage: "italic", help: "Italic (⌘I)", command: .italic)
+        button("Underline", systemImage: "underline", help: "Underline (⌘U)", command: .underline)
         button("Link", systemImage: "link", help: "Link (⌘K)", command: .link)
         button("Bulleted List", systemImage: "list.bullet", help: "Bulleted list", command: .bulletList)
         button("Numbered List", systemImage: "list.number", help: "Numbered list", command: .numberedList)

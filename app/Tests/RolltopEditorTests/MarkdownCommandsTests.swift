@@ -88,6 +88,94 @@ private func enter(_ marked: String) -> String? {
     }
 }
 
+@Suite struct Underline {
+    @Test func wrapsAndUnwrapsASelection() {
+        #expect(run(.underline, "hello ⟨world⟩") == "hello <u>⟨world⟩</u>")
+        #expect(run(.underline, "⟨hello ⟩world") == "<u>⟨hello⟩</u> world")
+        #expect(run(.underline, "hello <u>⟨world⟩</u>") == "hello ⟨world⟩")
+        #expect(run(.underline, "hello ⟨<u>world</u>⟩") == "hello ⟨world⟩")
+        #expect(run(.underline, "<U>hel⟨lo⟩ world</U>") == "hel⟨lo⟩ world")
+        #expect(run(.underline, "⟨   ⟩") == nil)
+    }
+
+    @Test func atTheCaret() {
+        #expect(run(.underline, "say wo⟨⟩rd now") == "say <u>wo⟨⟩rd</u> now")
+        #expect(run(.underline, "say <u>wo⟨⟩rd</u> now") == "say wo⟨⟩rd now")
+        #expect(run(.underline, "word ⟨⟩") == "word <u>⟨⟩</u>")
+        #expect(run(.underline, "word <u>⟨⟩</u>") == "word ⟨⟩")
+        #expect(run(.underline, "⟨⟩") == "<u>⟨⟩</u>")
+    }
+
+    @Test func eachLineIsWrappedSeparately() {
+        #expect(run(.underline, "⟨one\n\n- two⟩") == "<u>⟨one</u>\n\n- <u>two⟩</u>")
+        #expect(run(.underline, "<u>⟨one</u>\n\n- <u>two⟩</u>") == "⟨one\n\n- two⟩")
+        #expect(run(.underline, "⟨# One⟩") == "# <u>⟨One⟩</u>")
+        // Underlined and plain lines together become underlined.
+        #expect(run(.underline, "<u>o⟨ne</u>\ntwo⟩") == "<u>o⟨ne</u>\n<u>two⟩</u>")
+    }
+
+    @Test func joinsUnderlinesInTheSelection() {
+        #expect(run(.underline, "⟨a <u>b</u> c⟩") == "<u>⟨a b c⟩</u>")
+        #expect(run(.underline, "⟨a <u>b⟩ c</u> d") == "<u>⟨a b⟩ c</u> d")
+        #expect(run(.underline, "<u>a ⟨b</u> c⟩") == "<u>a ⟨b c⟩</u>")
+    }
+
+    @Test func goesOutsideBoldAndItalic() {
+        // `un**<u>der</u>**ed` isn't bold in CommonMark.
+        #expect(run(.underline, "un**⟨der⟩**ed") == "un<u>**⟨der⟩**</u>ed")
+        #expect(run(.underline, "un**d⟨⟩er**ed") == "un<u>**d⟨⟩er**</u>ed")
+        #expect(run(.underline, "***⟨x⟩***") == "<u>***⟨x⟩***</u>")
+        #expect(run(.underline, "**⟨⟩**") == "<u>**⟨⟩**</u>")
+        #expect(run(.underline, "**a ⟨b⟩ c**") == "**a <u>⟨b⟩</u> c**")
+    }
+
+    @Test func boldAndItalicGoInside() {
+        #expect(run(.bold, "un<u>⟨der⟩</u>ed") == "un<u>**⟨der⟩**</u>ed")
+        #expect(run(.bold, "un⟨<u>der</u>⟩ed") == "un<u>**⟨der⟩**</u>ed")
+        #expect(run(.italic, "<u>⟨⟩</u>") == "<u>*⟨⟩*</u>")
+        #expect(run(.italic, "⟨a <u>b</u>⟩") == "*⟨a <u>b</u>⟩*")
+    }
+
+    @Test func eachMarkComesOffAlone() {
+        #expect(run(.bold, "<u>**⟨x⟩**</u>") == "<u>⟨x⟩</u>")
+        #expect(run(.bold, "⟨<u>**x**</u>⟩") == "<u>⟨x⟩</u>")
+        #expect(run(.underline, "<u>**⟨x⟩**</u>") == "**⟨x⟩**")
+        #expect(run(.underline, "**⟨<u>x</u>⟩**") == "**⟨x⟩**")
+        #expect(run(.underline, "⟨**<u>x</u>**⟩") == "**⟨x⟩**")
+        #expect(run(.underline, "<u>**⟨⟩**</u>") == "**⟨⟩**")
+        #expect(run(.bold, "<u>**⟨⟩**</u>") == "<u>⟨⟩</u>")
+    }
+
+    @Test func worksWithLinks() {
+        #expect(run(.underline, "[⟨docs⟩](u)") == "[<u>⟨docs⟩</u>](u)")
+        #expect(run(.underline, "⟨[docs](u)⟩") == "<u>⟨[docs](u)⟩</u>")
+        #expect(run(.link, "<u>⟨docs⟩</u>", url: "https://x.com") == "<u>[docs](https://x.com)⟨⟩</u>")
+        #expect(run(.link, "[<u>do⟨⟩cs</u>](u)") == "<u>do⟨⟩cs</u>")
+    }
+
+    @Test func neverSplitsATag() {
+        #expect(run(.underline, "<⟨⟩u>word</u>") == "⟨⟩word")
+        #expect(run(.underline, "<u>word</⟨⟩u>") == "word⟨⟩")
+        #expect(run(.bold, "<u>a b</⟨⟩u>") == "<u>a b**⟨⟩**</u>")
+        #expect(run(.bold, "⟨a <⟩u>b</u>") == "**⟨a⟩** <u>b</u>")
+        #expect(run(.bold, "<u>a</⟨u> b⟩") == "<u>a</u> **⟨b⟩**")
+        #expect(run(.bold, "<⟨u>a</⟩u>") == "<u>**⟨a⟩**</u>")
+        #expect(run(.bold, "⟨<u⟩>a</u>") == nil)
+    }
+
+    @Test func worksInATitle() throws {
+        func title(_ marked: String) throws -> String {
+            let (text, selection) = parse(marked)
+            let edit = try #require(MarkdownCommands.edit(for: .underline, in: text, selection: selection, hasTitle: true))
+            return mark(edit.applied(to: text), edit.selection)
+        }
+        #expect(try title("# ⟨⟩") == "# <u>⟨⟩</u>")
+        #expect(try title("⟨# Title⟩") == "# <u>⟨Title⟩</u>")
+        #expect(try title("# <u>Ti⟨⟩tle</u>") == "# Ti⟨⟩tle")
+        #expect(try title("⟨# Title\nbody⟩") == "# <u>⟨Title</u>\n<u>body⟩</u>")
+    }
+}
+
 @Suite struct Links {
     @Test func selectedTextBecomesLinkText() {
         #expect(run(.link, "see ⟨docs⟩") == "see [docs](⟨⟩)")

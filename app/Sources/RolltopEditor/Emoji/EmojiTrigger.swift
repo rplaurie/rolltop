@@ -47,11 +47,19 @@ public struct EmojiTrigger: Equatable, Sendable {
 
     /// Whether a word could start at `location`: at the start of the text, or
     /// after a space, opening punctuation, a dash or another emoji. Emphasis
-    /// marks and straight quotes in between don't count, so `*:wink:*` works
-    /// and `**Note**:this` doesn't trigger.
+    /// marks, underline tags and straight quotes in between don't count, so
+    /// `*:wink:*` works and `**Note**:this` doesn't trigger.
     private static func isWordStart(_ location: Int, in text: NSString) -> Bool {
         var location = location
-        while location > 0, isMarkOrQuote(text.character(at: location - 1)) { location -= 1 }
+        while location > 0 {
+            if isMarkOrQuote(text.character(at: location - 1)) {
+                location -= 1
+            } else if let tag = underlineTag(endingAt: location, in: text) {
+                location = tag.location
+            } else {
+                break
+            }
+        }
         guard location > 0 else { return true }
 
         let previous = text.substring(with: text.rangeOfComposedCharacterSequence(at: location - 1)).unicodeScalars
@@ -62,6 +70,14 @@ public struct EmojiTrigger: Equatable, Sendable {
         case .openPunctuation, .initialPunctuation: return true
         default: return scalar == "–" || scalar == "—"
         }
+    }
+
+    private static func underlineTag(endingAt end: Int, in text: NSString) -> NSRange? {
+        for tag in [UnderlineTag.opening, UnderlineTag.closing] {
+            let start = end - (tag as NSString).length
+            if start >= 0, let found = UnderlineTag.tag(at: start, in: text, end: end), NSMaxRange(found.range) == end { return found.range }
+        }
+        return nil
     }
 
     /// Whether `location` is in a bare URL or a Markdown link's destination.

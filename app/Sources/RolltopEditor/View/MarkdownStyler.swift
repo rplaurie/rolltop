@@ -83,16 +83,22 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
             changeFont(of: storage, in: range, bold: true)
         case .italic:
             changeFont(of: storage, in: range, italic: true)
+        case .underline:
+            // In the text's own colour, also under a link.
+            storage.addAttribute(.underlineStyle, value: NSUnderlineStyle.single.rawValue, range: range)
+            storage.removeAttribute(.underlineColor, range: range)
         case .link(let destination):
             storage.addAttributes([
                 .foregroundColor: style.linkColor,
                 .underlineStyle: NSUnderlineStyle.single.rawValue,
+                .underlineColor: style.linkUnderlineColor,
                 .markdownLinkDestination: destination,
                 .toolTip: "⌘-click to open \(destination)",
             ], range: range)
         case .syntax:
             storage.addAttribute(.foregroundColor, value: style.syntaxColor, range: range)
             storage.removeAttribute(.underlineStyle, range: range)
+            storage.removeAttribute(.underlineColor, range: range)
         }
     }
 

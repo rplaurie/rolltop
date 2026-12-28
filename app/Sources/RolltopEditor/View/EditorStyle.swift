@@ -10,6 +10,9 @@ public struct EditorStyle: Equatable {
     /// Markdown syntax marks: `#`, `**`, `[`, `](url)`, list markers.
     public var syntaxColor: NSColor
     public var linkColor: NSColor
+    /// The line under links. Softer than the line under underlined text, which
+    /// has the colour of the text, so the two differ in more than the text colour.
+    public var linkUnderlineColor: NSColor
     public var backgroundColor: NSColor
     /// Heading sizes as multiples of the body size, for levels 1 to 3.
     public var headingScales: [CGFloat]
@@ -31,6 +34,7 @@ public struct EditorStyle: Equatable {
         textColor: NSColor = Palette.text,
         syntaxColor: NSColor = Palette.syntax,
         linkColor: NSColor = Palette.link,
+        linkUnderlineColor: NSColor = Palette.linkUnderline,
         backgroundColor: NSColor = Palette.paper,
         headingScales: [CGFloat] = [1.6, 1.3, 1.12],
         lineHeight: CGFloat = 1.65,
@@ -44,6 +48,7 @@ public struct EditorStyle: Equatable {
         self.textColor = textColor
         self.syntaxColor = syntaxColor
         self.linkColor = linkColor
+        self.linkUnderlineColor = linkUnderlineColor
         self.backgroundColor = backgroundColor
         self.headingScales = headingScales
         self.lineHeight = lineHeight

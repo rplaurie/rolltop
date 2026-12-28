@@ -1,7 +1,8 @@
 import Foundation
 
 // The Markdown subset Rolltop styles: headings (# to ###), bold, italic, links,
-// and bulleted and numbered lists. Anything else stays plain text.
+// and bulleted and numbered lists. Markdown has no underline, so that is the
+// HTML `<u>text</u>`. Anything else, other HTML included, stays plain text.
 //
 // All ranges are UTF-16 `NSRange`s into the whole document, so they apply
 // directly to an `NSTextStorage`. Parsing is line by line: no construct spans
@@ -73,6 +74,7 @@ public struct MarkdownListItem: Equatable, Sendable {
 
 public enum MarkdownInline: Equatable, Sendable {
     case emphasis(MarkdownEmphasis)
+    case underline(MarkdownUnderline)
     case link(MarkdownLink)
     /// A backslash escaping the punctuation character after it.
     case escape(NSRange)
@@ -87,6 +89,32 @@ public struct MarkdownEmphasis: Equatable, Sendable {
 
     /// Delimiters and content together.
     public var range: NSRange { NSRange(location: opening.location, length: NSMaxRange(closing) - opening.location) }
+}
+
+/// `<u>underlined</u>`.
+public struct MarkdownUnderline: Equatable, Sendable {
+    public var opening: NSRange
+    public var content: NSRange
+    public var closing: NSRange
+
+    /// Tags and content together.
+    public var range: NSRange { NSRange(location: opening.location, length: NSMaxRange(closing) - opening.location) }
+}
+
+/// The tags around underlined text. They are read in either case.
+enum UnderlineTag {
+    static let opening = "<u>"
+    static let closing = "</u>"
+
+    /// The tag that starts at `index` and ends by `end`.
+    static func tag(at index: Int, in text: NSString, end: Int) -> (range: NSRange, isClosing: Bool)? {
+        guard index < end, text.character(at: index) == Char.lessThan else { return nil }
+        for (tag, isClosing) in [(opening, false), (closing, true)] {
+            let range = NSRange(location: index, length: (tag as NSString).length)
+            if NSMaxRange(range) <= end, text.substring(with: range).lowercased() == tag { return (range, isClosing) }
+        }
+        return nil
+    }
 }
 
 public struct MarkdownLink: Equatable, Sendable {
@@ -112,6 +140,7 @@ public struct MarkdownStyleSpan: Equatable, Sendable {
         case listItem(prefixLength: Int)
         case bold
         case italic
+        case underline
         case link(destination: String)
         /// Markdown syntax characters, shown dimmed.
         case syntax
@@ -128,10 +157,12 @@ public struct MarkdownStyleSpan: Equatable, Sendable {
 
 extension MarkdownLine {
     /// Styling spans in application order: block styles first, then inline
-    /// styles, then syntax marks.
+    /// styles, then underlines, which change how a link's line looks, then
+    /// syntax marks.
     public var styleSpans: [MarkdownStyleSpan] {
         var blocks: [MarkdownStyleSpan] = []
         var inline: [MarkdownStyleSpan] = []
+        var underlines: [MarkdownStyleSpan] = []
         var syntax: [MarkdownStyleSpan] = []
 
         switch block {
@@ -151,6 +182,10 @@ extension MarkdownLine {
                 inline.append(.init(emphasis.strong ? .bold : .italic, emphasis.content))
                 syntax.append(.init(.syntax, emphasis.opening))
                 syntax.append(.init(.syntax, emphasis.closing))
+            case .underline(let underline):
+                underlines.append(.init(.underline, underline.content))
+                syntax.append(.init(.syntax, underline.opening))
+                syntax.append(.init(.syntax, underline.closing))
             case .link(let link):
                 inline.append(.init(.link(destination: link.destination), link.text))
                 syntax.append(.init(.syntax, link.opening))
@@ -159,6 +194,6 @@ extension MarkdownLine {
                 syntax.append(.init(.syntax, range))
             }
         }
-        return blocks + inline + syntax.filter { $0.range.length > 0 }
+        return blocks + inline + underlines + syntax.filter { $0.range.length > 0 }
     }
 }

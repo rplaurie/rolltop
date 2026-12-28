@@ -344,6 +344,20 @@ import Testing
         #expect(editor.caret == 2)
     }
 
+    @Test func underlineWorksInTheTitle() throws {
+        let editor = try Editor("# Title\nBody")
+        editor.select(0, 7)
+        editor.event { editor.textView.perform(.underline) }
+        #expect(editor.saved == "# <u>Title</u>\nBody")
+        #expect(editor.textView.selectedRange() == NSRange(location: 5, length: 5))
+        #expect(editor.font(at: 5) == titleFont)
+        expectOneUndoStep(editor, from: "# Title\nBody")
+        editor.select(6)
+        editor.event { editor.textView.perform(.underline) }
+        #expect(editor.saved == "# Title\nBody")
+        #expect(editor.caret == 3)
+    }
+
     @Test func theEmojiPickerWorksInTheTitle() throws {
         let editor = try Editor("")
         editor.type(":wink")

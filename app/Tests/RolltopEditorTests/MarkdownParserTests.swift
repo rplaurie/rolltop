@@ -16,6 +16,8 @@ private func emphases(_ text: String) -> [MarkdownEmphasis] {
     }
 }
 
+private func underlined(_ text: String) -> [String] { covered(text, { $0 == .underline }) }
+
 private func links(_ text: String) -> [MarkdownLink] {
     MarkdownParser.parse(text).flatMap(\.inlines).compactMap {
         if case .link(let l) = $0 { l } else { nil }
@@ -177,6 +179,81 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
     @Test func linksDoNotNest() {
         let found = links("[a [b](u) c](v)")
         #expect(found.map(\.destination) == ["u"])
+    }
+}
+
+@Suite struct UnderlineParsing {
+    @Test func tagsAreDimmedAroundUnderlinedText() {
+        #expect(line("a <u>b c</u> d").inlines == [
+            .underline(MarkdownUnderline(opening: r(2, 3), content: r(5, 3), closing: r(8, 4))),
+        ])
+        #expect(underlined("a <u>b c</u> d") == ["b c"])
+        #expect(covered("a <u>b c</u> d", { $0 == .syntax }) == ["<u>", "</u>"])
+    }
+
+    @Test func eitherCase() {
+        #expect(underlined("<U>a</U> <u>b</U>") == ["a", "b"])
+    }
+
+    @Test func strayTagsStayPlain() {
+        for text in ["<u>a", "a</u>", "</u>a<u>", "<u>a\nb</u>"] {
+            #expect(MarkdownParser.parse(text).allSatisfy { $0.inlines.isEmpty }, "\(text)")
+        }
+        #expect(underlined("<u>a <u>b</u>") == ["b"])
+        #expect(underlined("<u>a</u> b</u>") == ["a"])
+        #expect(underlined("<u>a <u>b</u> c</u>") == ["a <u>b</u> c", "b"])
+    }
+
+    @Test func escapedTagsStayPlain() {
+        #expect(underlined(#"\<u>a</u>"#).isEmpty)
+        #expect(underlined(#"<u>a\</u>"#).isEmpty)
+        #expect(covered(#"\<u>a"#, { $0 == .syntax }) == [#"\"#])
+        // An escaped backslash doesn't escape the tag.
+        #expect(underlined(#"\\<u>a</u>"#) == ["a"])
+    }
+
+    @Test func otherHTMLHasNoMeaning() {
+        for text in ["<b>a</b>", "<ul>a</ul>", "<u >a</u >", #"<u class="x">a</u>"#, "< u>a</ u>", "<u/>a", "<u", "<", "<ins>a</ins>"] {
+            #expect(line(text).inlines.isEmpty, "\(text)")
+        }
+    }
+
+    @Test(arguments: ["**", "*", "__", "_", "***"])
+    func nestsWithBoldAndItalic(marks: String) {
+        let styles: [MarkdownStyleSpan.Style] = marks.count == 3 ? [.bold, .italic] : [marks.count == 2 ? .bold : .italic]
+        for text in ["\(marks)<u>a</u>\(marks)", "<u>\(marks)a\(marks)</u>", "\(marks)a <u>b</u>\(marks)", "<u>a \(marks)b\(marks) c</u>"] {
+            #expect(underlined(text).count == 1, "\(text)")
+            for style in styles { #expect(covered(text, { $0 == style }).count == 1, "\(text)") }
+        }
+    }
+
+    @Test func nestsWithLinks() {
+        #expect(underlined("[<u>a</u>](u)") == ["a"])
+        #expect(links("[<u>a</u>](u)").count == 1)
+        #expect(underlined("<u>[a](u) b</u>") == ["[a](u) b"])
+        #expect(links("<u>[a](u) b</u>").count == 1)
+        // The tags in a link's destination aren't tags.
+        #expect(underlined("[a](<u>)</u>").isEmpty)
+        #expect(underlined("<u>[a]</u>") == ["[a]"])
+    }
+
+    @Test func tagsCannotPairAcrossALinkBoundary() {
+        for text in ["<u>[a</u>](u)", "[<u>a](u)</u>"] {
+            #expect(underlined(text).isEmpty)
+            #expect(links(text).count == 1)
+        }
+    }
+
+    @Test func inHeadingsAndLists() {
+        #expect(underlined("# <u>a</u>") == ["a"])
+        #expect(underlined("- <u>a</u>") == ["a"])
+        #expect(underlined("<u>a</u>\n<u>b</u>") == ["a", "b"])
+    }
+
+    @Test func rangesAreUTF16() {
+        #expect(line("😀<u>😀</u>").inlines == [
+            .underline(MarkdownUnderline(opening: r(2, 3), content: r(5, 2), closing: r(7, 4))),
+        ])
     }
 }
 

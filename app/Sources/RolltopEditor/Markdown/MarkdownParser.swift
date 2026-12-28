@@ -3,7 +3,8 @@ import Foundation
 /// Parses Rolltop's Markdown subset into lines with block and inline structure.
 ///
 /// Emphasis follows the CommonMark delimiter rules (flanking, the rule of
-/// three, `_` not matching inside words), but only within one line.
+/// three, `_` not matching inside words), but only within one line. As in
+/// CommonMark, `<u>` and `</u>` are ordinary punctuation to those rules.
 public enum MarkdownParser {
     /// Parses every line of `text`.
     public static func parse(_ text: String) -> [MarkdownLine] {
@@ -130,10 +131,13 @@ private struct InlineParser {
         var position: Int
         /// The number of delimiters before this bracket.
         var delimiterBottom: Int
+        /// The number of underline tags before this bracket.
+        var tagBottom: Int
         var active = true
     }
 
     private var delimiters: [Delimiter] = []
+    private var tags: [(range: NSRange, isClosing: Bool)] = []
     private var brackets: [Bracket] = []
     private var inlines: [MarkdownInline] = []
 
@@ -163,15 +167,23 @@ private struct InlineParser {
             case Char.asterisk, Char.underscore:
                 index = scanDelimiterRun(at: index, character: c)
             case Char.openBracket:
-                brackets.append(Bracket(position: index, delimiterBottom: delimiters.count))
+                brackets.append(Bracket(position: index, delimiterBottom: delimiters.count, tagBottom: tags.count))
                 index += 1
             case Char.closeBracket:
                 index = closeBracket(at: index)
+            case Char.lessThan:
+                if let tag = UnderlineTag.tag(at: index, in: text, end: end) {
+                    tags.append(tag)
+                    index = NSMaxRange(tag.range)
+                } else {
+                    index += 1
+                }
             default:
                 index += 1
             }
         }
         processEmphasis(bottom: 0)
+        processUnderlines(bottom: 0)
         return inlines.sorted { a, b in
             let ra = a.sortRange, rb = b.sortRange
             return ra.location != rb.location ? ra.location < rb.location : ra.length > rb.length
@@ -215,6 +227,8 @@ private struct InlineParser {
 
         processEmphasis(bottom: opener.delimiterBottom)
         delimiters.removeSubrange(opener.delimiterBottom...)
+        processUnderlines(bottom: opener.tagBottom)
+        tags.removeSubrange(opener.tagBottom...)
         // Links don't nest: earlier `[` can no longer start a link.
         for i in brackets.indices { brackets[i].active = false }
 
@@ -304,6 +318,24 @@ private struct InlineParser {
         return result
     }
 
+    /// Pairs the underline tags from `bottom` up. A tag without a partner stays
+    /// plain text.
+    private mutating func processUnderlines(bottom: Int) {
+        var openings: [NSRange] = []
+        for tag in tags[bottom...] {
+            if !tag.isClosing {
+                openings.append(tag.range)
+            } else if let opening = openings.popLast() {
+                let start = NSMaxRange(opening)
+                inlines.append(.underline(MarkdownUnderline(
+                    opening: opening,
+                    content: NSRange(location: start, length: tag.range.location - start),
+                    closing: tag.range
+                )))
+            }
+        }
+    }
+
     /// CommonMark's "process emphasis" over the delimiters from `bottom` up.
     private mutating func processEmphasis(bottom: Int) {
         var closerIndex = bottom
@@ -359,6 +391,7 @@ private extension MarkdownInline {
     var sortRange: NSRange {
         switch self {
         case .emphasis(let emphasis): return emphasis.range
+        case .underline(let underline): return underline.range
         case .link(let link): return link.range
         case .escape(let range): return range
         }

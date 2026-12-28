@@ -1,8 +1,8 @@
 import AppKit
 
 /// Converts rich text (from RTF or HTML on the pasteboard) to Rolltop's
-/// Markdown subset: headings, bold, italic, links and lists. Other formatting
-/// is dropped, and attachments such as images are removed.
+/// Markdown subset: headings, bold, italic, underline, links and lists. Other
+/// formatting is dropped, and attachments such as images are removed.
 public enum RichTextMarkdownConverter {
     public static func markdown(from attributed: NSAttributedString) -> String {
         let string = attributed.string as NSString
@@ -32,9 +32,11 @@ public enum RichTextMarkdownConverter {
             if let style = attributes[.paragraphStyle] as? NSParagraphStyle,
                !style.textLists.isEmpty || style.headerLevel > 0 { found = true }
             if ((attributes[.obliqueness] as? NSNumber)?.doubleValue ?? 0) > 0 { found = true }
-            if let font = attributes[.font] as? NSFont,
-               string.substring(with: run).contains(where: { !$0.isWhitespace }),
-               isBold(font) || isItalic(font) || font.pointSize >= baseSize * 1.1 { found = true }
+            if string.substring(with: run).contains(where: { !$0.isWhitespace }) {
+                if isUnderlined(attributes) { found = true }
+                if let font = attributes[.font] as? NSFont,
+                   isBold(font) || isItalic(font) || font.pointSize >= baseSize * 1.1 { found = true }
+            }
             if found { stop.pointee = true }
         }
         return found
@@ -155,8 +157,13 @@ public enum RichTextMarkdownConverter {
         var text: String
         var bold: Bool
         var italic: Bool
+        var underline: Bool
         var link: String?
         var isWhitespace: Bool { text.allSatisfy(\.isWhitespace) }
+
+        func hasSameStyle(as other: Piece) -> Bool {
+            bold == other.bold && italic == other.italic && underline == other.underline && link == other.link
+        }
     }
 
     /// The Markdown for one paragraph's text. With `bold` false, bold is
@@ -181,17 +188,29 @@ public enum RichTextMarkdownConverter {
             let core = text.trimmingCharacters(in: .whitespaces)
             let leading = String(text.prefix { $0.isWhitespace })
             let trailing = core.isEmpty ? "" : String(text.reversed().prefix { $0.isWhitespace }.reversed())
-            let style = Piece(text: core, bold: allowBold && font.map(isBold) == true, italic: font.map(isItalic) == true || oblique > 0, link: link)
-            if !leading.isEmpty { pieces.append(Piece(text: leading, bold: false, italic: false, link: link)) }
-            if !core.isEmpty { pieces.append(style) }
-            if !trailing.isEmpty { pieces.append(Piece(text: trailing, bold: false, italic: false, link: link)) }
+            let style = Piece(
+                text: core, bold: allowBold && font.map(isBold) == true,
+                italic: font.map(isItalic) == true || oblique > 0, underline: isUnderlined(attributes), link: link
+            )
+            if !leading.isEmpty { pieces.append(Piece(text: leading, bold: false, italic: false, underline: false, link: link)) }
+            if !core.isEmpty {
+                // Join runs that differ only in, say, colour, so `escape` sees a
+                // whole `<u>`.
+                if let last = pieces.last, !last.isWhitespace, last.hasSameStyle(as: style) {
+                    pieces[pieces.count - 1].text += core
+                } else {
+                    pieces.append(style)
+                }
+            }
+            if !trailing.isEmpty { pieces.append(Piece(text: trailing, bold: false, italic: false, underline: false, link: link)) }
         }
-        // Whitespace between two bold (or italic) pieces stays inside the emphasis.
+        // Whitespace between two bold (or italic or underlined) pieces stays inside the marks.
         for i in pieces.indices where pieces[i].isWhitespace {
             let previous = pieces[..<i].last { !$0.isWhitespace }
             let next = pieces[(i + 1)...].first { !$0.isWhitespace }
             pieces[i].bold = previous?.bold == true && next?.bold == true
             pieces[i].italic = previous?.italic == true && next?.italic == true
+            pieces[i].underline = previous?.underline == true && next?.underline == true
         }
 
         var output = ""
@@ -211,32 +230,15 @@ public enum RichTextMarkdownConverter {
         return output
     }
 
-    /// Text with `**` and `*` around bold and italic stretches, properly nested.
+    /// Text with marks around bold, italic and underlined stretches, properly nested.
     private static func emphasized(_ pieces: [Piece]) -> String {
-        let bold = intervals(pieces.map(\.bold))
-        var italic = intervals(pieces.map(\.italic))
-        // Split italic stretches that cross a bold boundary.
-        var changed = true
-        while changed {
-            changed = false
-            for b in bold {
-                for (n, i) in italic.enumerated() {
-                    let split: Int? = if i.lowerBound < b.lowerBound, b.lowerBound < i.upperBound, i.upperBound < b.upperBound {
-                        b.lowerBound
-                    } else if b.lowerBound < i.lowerBound, i.lowerBound < b.upperBound, b.upperBound < i.upperBound {
-                        b.upperBound
-                    } else {
-                        nil
-                    }
-                    if let split {
-                        italic.replaceSubrange(n...n, with: [i.lowerBound..<split, split..<i.upperBound])
-                        changed = true
-                        break
-                    }
-                }
-                if changed { break }
-            }
-        }
+        let underline = intervals(pieces.map(\.underline))
+        // Underline goes outermost, because `a**<u>b</u>**c` isn't bold in CommonMark.
+        let bold = split(intervals(pieces.map(\.bold)), around: underline.map { ($0, sharingEdge: true) })
+        let italic = split(
+            intervals(pieces.map(\.italic)),
+            around: underline.map { ($0, sharingEdge: true) } + bold.map { ($0, sharingEdge: false) }
+        )
         // Delimiters must touch text, not spaces.
         func trimmed(_ range: Range<Int>) -> Range<Int>? {
             var lower = range.lowerBound, upper = range.upperBound
@@ -244,18 +246,44 @@ public enum RichTextMarkdownConverter {
             while upper > lower, pieces[upper - 1].isWhitespace { upper -= 1 }
             return lower < upper ? lower..<upper : nil
         }
-        let spans = bold.compactMap(trimmed).map { ($0, "**") } + italic.compactMap(trimmed).map { ($0, "*") }
+        // Outermost first, for stretches of the same text.
+        let marks = [(underline, UnderlineTag.opening, UnderlineTag.closing), (bold, "**", "**"), (italic, "*", "*")]
+        let spans = marks.enumerated().flatMap { depth, mark in
+            mark.0.compactMap(trimmed).map { (range: $0, depth: depth, opening: mark.1, closing: mark.2) }
+        }
         var output = ""
         for position in 0...pieces.count {
             // Close inner spans first, then open outer spans first.
-            let closing = spans.filter { $0.0.upperBound == position }
-                .sorted { $0.0.lowerBound != $1.0.lowerBound ? $0.0.lowerBound > $1.0.lowerBound : $0.1.count < $1.1.count }
-            let opening = spans.filter { $0.0.lowerBound == position }
-                .sorted { $0.0.upperBound != $1.0.upperBound ? $0.0.upperBound > $1.0.upperBound : $0.1.count > $1.1.count }
-            output += closing.map(\.1).joined() + opening.map(\.1).joined()
+            let closing = spans.filter { $0.range.upperBound == position }
+                .sorted { $0.range.lowerBound != $1.range.lowerBound ? $0.range.lowerBound > $1.range.lowerBound : $0.depth > $1.depth }
+            let opening = spans.filter { $0.range.lowerBound == position }
+                .sorted { $0.range.upperBound != $1.range.upperBound ? $0.range.upperBound > $1.range.upperBound : $0.depth < $1.depth }
+            output += closing.map(\.closing).joined() + opening.map(\.opening).joined()
             if position < pieces.count { output += escape(pieces[position].text) }
         }
         return output
+    }
+
+    /// Splits `stretches` where they cross an edge of an `outer` one, so they
+    /// nest. With `sharingEdge`, also where a longer stretch starts or ends with
+    /// the outer one.
+    private static func split(_ stretches: [Range<Int>], around outer: [(range: Range<Int>, sharingEdge: Bool)]) -> [Range<Int>] {
+        stretches.flatMap { stretch -> [Range<Int>] in
+            for (range, sharingEdge) in outer {
+                let cut: Int
+                if stretch.lowerBound < range.lowerBound, range.lowerBound < stretch.upperBound,
+                   stretch.upperBound < range.upperBound || (sharingEdge && stretch.upperBound == range.upperBound) {
+                    cut = range.lowerBound
+                } else if stretch.lowerBound < range.upperBound, range.upperBound < stretch.upperBound,
+                          range.lowerBound < stretch.lowerBound || (sharingEdge && range.lowerBound == stretch.lowerBound) {
+                    cut = range.upperBound
+                } else {
+                    continue
+                }
+                return split([stretch.lowerBound..<cut, cut..<stretch.upperBound], around: outer)
+            }
+            return [stretch]
+        }
     }
 
     private static func intervals(_ flags: [Bool]) -> [Range<Int>] {
@@ -270,6 +298,11 @@ public enum RichTextMarkdownConverter {
         }
         if let s = start { result.append(s..<flags.count) }
         return result
+    }
+
+    /// Whether text is underlined, other than by being a link.
+    private static func isUnderlined(_ attributes: [NSAttributedString.Key: Any]) -> Bool {
+        attributes[.link] == nil && ((attributes[.underlineStyle] as? NSNumber)?.intValue ?? 0) != 0
     }
 
     private static func isBold(_ font: NSFont) -> Bool {
@@ -301,7 +334,7 @@ public enum RichTextMarkdownConverter {
             if "\\*_[]".contains(character) { result.append("\\") }
             result.append(character)
         }
-        return result
+        return result.replacingOccurrences(of: "</?[uU]>", with: #"\\$0"#, options: .regularExpression)
     }
 
     /// Escapes a paragraph start that would read as a heading or list item.

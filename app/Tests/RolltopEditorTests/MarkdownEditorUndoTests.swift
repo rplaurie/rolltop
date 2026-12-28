@@ -44,6 +44,27 @@ import Testing
         #expect(document.text == "one two")
     }
 
+    @Test func underliningIsOneUndoStep() throws {
+        // A selection, several lines, joined underlines, and off again.
+        for (before, after) in [
+            ("one", "<u>one</u>"), ("one\n- two", "<u>one</u>\n- <u>two</u>"),
+            ("a <u>b</u> c", "<u>a b c</u>"), ("<u>one</u>", "one"),
+        ] {
+            let document = Document(before)
+            let textView = try show(document, in: makeWindow())
+            RunLoop.main.run(until: Date())
+            textView.setSelectedRange(NSRange(location: 0, length: (before as NSString).length))
+            textView.perform(.underline)
+            RunLoop.main.run(until: Date())
+            #expect(document.text == after)
+            textView.undoManager?.undo()
+            #expect(document.text == before)
+            #expect(textView.undoManager?.canUndo == false)
+            textView.undoManager?.redo()
+            #expect(document.text == after)
+        }
+    }
+
     @Test func undoDoesNotReachAnotherDocument() throws {
         let window = makeWindow()
         let first = Document("one")

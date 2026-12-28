@@ -22,6 +22,8 @@ public enum Palette {
     /// Markdown syntax marks. Dimmer than the text, but still readable.
     public static let syntax = color("syntax", light: 0x7A7061, dark: 0x918878)
     public static let link = color("link", light: 0x2B5F8C, dark: 0x92B9DE)
+    /// The line under a link.
+    public static let linkUnderline = color("linkUnderline", light: 0xA9BCCB, dark: 0x4F6170)
 
     private static func color(_ name: String, light: Int, dark: Int) -> NSColor {
         let light = NSColor(rgb: light), dark = NSColor(rgb: dark)
