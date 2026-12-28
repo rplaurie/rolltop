@@ -39,7 +39,7 @@ final class EmojiPopover {
         let background = NSVisualEffectView()
         background.material = .popover
         background.state = .active
-        background.maskImage = roundedMask(radius: 8)
+        background.maskImage = roundedMask(radius: EmojiList.cornerRadius)
         let content = HostingView(rootView: EmojiList(model: list))
         content.sizingOptions = []
         content.autoresizingMask = [.width, .height]
@@ -118,6 +118,7 @@ struct EmojiList: View {
     static let width: CGFloat = 260
     static let rowHeight: CGFloat = 26
     static let padding: CGFloat = 5
+    static let cornerRadius: CGFloat = 8
     static let maximumVisibleRows = 8
 
     static func size(rows: Int) -> NSSize {
@@ -141,6 +142,11 @@ struct EmojiList: View {
             .onChange(of: model.matches) { proxy.scrollTo(model.selectedIndex) }
         }
         .padding(Self.padding)
+        .background {
+            RoundedRectangle(cornerRadius: Self.cornerRadius)
+                .fill(Color(nsColor: Palette.panel))
+                .strokeBorder(Color(nsColor: Palette.line))
+        }
     }
 
     private func row(_ match: EmojiMatch, isSelected: Bool) -> some View {
@@ -150,7 +156,7 @@ struct EmojiList: View {
                 .font(.system(size: 13))
                 .lineLimit(1)
                 .truncationMode(.tail)
-                .foregroundStyle(Color(nsColor: isSelected ? .alternateSelectedControlTextColor : .labelColor))
+                .foregroundStyle(Color(nsColor: isSelected ? .alternateSelectedControlTextColor : Palette.text))
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 8)

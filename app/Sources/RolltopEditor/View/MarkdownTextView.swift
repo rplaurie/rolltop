@@ -3,8 +3,7 @@ import AppKit
 /// The editor's TextKit 2 text view. Its text storage holds the Markdown
 /// source; styling is display attributes only.
 ///
-/// Later features (focus mode) can subclass it or reach it through
-/// `MarkdownEditorController.textView`.
+/// Other UI reaches it through `MarkdownEditorController`.
 open class MarkdownTextView: NSTextView {
     /// Applies the live styling. Set by `MarkdownEditor`.
     var styler: MarkdownStyler? {
@@ -25,6 +24,10 @@ open class MarkdownTextView: NSTextView {
 
     /// Whether an edit is under way.
     var isEditingText: Bool { isChangingText || isInsertingText }
+
+    /// Called for Esc when the editor itself has no use for it. Returns whether
+    /// it did something.
+    var onEscape: (() -> Bool)?
 
     /// Whether to take the keyboard focus on entering a window.
     var takesFocusInWindow = false
@@ -219,6 +222,7 @@ open class MarkdownTextView: NSTextView {
 
     open override func doCommand(by selector: Selector) {
         if emojiPicker?.handle(selector) == true { return }
+        if selector == #selector(cancelOperation(_:)), !hasMarkedText(), onEscape?() == true { return }
         super.doCommand(by: selector)
     }
 

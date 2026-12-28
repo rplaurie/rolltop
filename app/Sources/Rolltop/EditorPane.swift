@@ -6,6 +6,9 @@ import SwiftUI
 struct EditorPane: View {
     let model: NotesModel
     let controller: MarkdownEditorController
+    let style: EditorStyle
+    /// Whether every new editor takes the keyboard focus, not only a new note's.
+    let takesFocus: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -13,15 +16,20 @@ struct EditorPane: View {
                 SaveFailureBanner(reason: failure) { model.save() }
             }
             if let noteID = model.openNoteID {
-                MarkdownEditor(text: text(of: noteID), controller: controller, takesFocus: model.editorTakesFocus)
+                MarkdownEditor(
+                    text: text(of: noteID),
+                    style: style,
+                    controller: controller,
+                    takesFocus: takesFocus || model.editorTakesFocus
+                )
                     // A new editor for each note, so undo can't bring back
                     // another note's text.
                     .id(model.editorGeneration)
             } else {
-                Color(nsColor: .textBackgroundColor)
+                Color(nsColor: Palette.paper)
             }
         }
-        .background(Color(nsColor: .textBackgroundColor))
+        .background(Color(nsColor: Palette.paper))
     }
 
     private func text(of noteID: UUID) -> Binding<String> {
@@ -42,8 +50,9 @@ private struct SaveFailureBanner: View {
             Button("Try Again", action: retry)
         }
         .font(.callout)
+        .foregroundStyle(Color(nsColor: Palette.text))
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(.orange.opacity(0.18))
+        .background(Color(nsColor: Palette.warning))
     }
 }

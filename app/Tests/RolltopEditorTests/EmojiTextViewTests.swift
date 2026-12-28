@@ -77,6 +77,20 @@ import Testing
         }
     }
 
+    @Test func escapeClosesTheListBeforeAnythingElse() {
+        let editor = Editor("")
+        var escapes = 0
+        editor.textView.onEscape = { escapes += 1; return true }
+        editor.type(":wink")
+        #expect(editor.isOpen)
+        editor.press(escape)
+        #expect(!editor.isOpen)
+        #expect(escapes == 0)
+        editor.press(escape)
+        #expect(escapes == 1)
+        #expect(editor.textView.string == ":wink")
+    }
+
     @Test func arrowsChoose() throws {
         let editor = Editor("first line\n")
         editor.type(":smi")

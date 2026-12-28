@@ -8,13 +8,22 @@ public final class MarkdownEditorController {
     /// the editor, such as the emoji picker.
     public internal(set) weak var textView: MarkdownTextView?
 
+    /// Called when the user presses Esc and the editor itself has no use for
+    /// it, such as closing the emoji list. Returns whether it did something.
+    public var onEscape: () -> Bool = { false }
+
     public init() {}
+
+    /// Puts the keyboard focus in the text.
+    public func focus() {
+        guard let textView else { return }
+        textView.window?.makeFirstResponder(textView)
+    }
 
     /// Applies a formatting command to the editor's selection.
     public func perform(_ command: EditorCommand) {
-        guard let textView else { return }
-        textView.window?.makeFirstResponder(textView)
-        textView.perform(command)
+        focus()
+        textView?.perform(command)
     }
 }
 
@@ -60,6 +69,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.documentView = textView
         controller?.textView = textView
+        textView.onEscape = { [weak controller] in controller?.onEscape() ?? false }
         textView.takesFocusInWindow = takesFocus
         return scrollView
     }

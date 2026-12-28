@@ -1,4 +1,5 @@
 import AppKit
+import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
@@ -9,11 +10,15 @@ struct RolltopApp: App {
     var body: some Scene {
         // One window: every view of the notes shares one open note and one draft.
         Window("Rolltop", id: "main") {
-            RootView(app: appDelegate.app)
+            RootView(app: appDelegate.app, settings: appDelegate.settings, focusMode: appDelegate.focusMode)
         }
         .defaultSize(width: 1100, height: 720)
         .commands {
             NotesCommands(app: appDelegate.app)
+            FocusModeCommands(app: appDelegate.app, focusMode: appDelegate.focusMode)
+        }
+        Settings {
+            SettingsView(settings: appDelegate.settings)
         }
     }
 }
@@ -21,6 +26,14 @@ struct RolltopApp: App {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let app = AppModel()
+    let settings = AppearanceSettings()
+    let focusMode = FocusMode()
+
+    func applicationWillFinishLaunching(_ notification: Notification) {
+        EditorFont.registerAll()
+        // Before the first window shows, so it never flashes the other theme.
+        settings.applyTheme()
+    }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when run as a bare executable (`swift run`) rather than from Rolltop.app.

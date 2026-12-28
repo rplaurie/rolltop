@@ -1,17 +1,20 @@
 import AppKit
+import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
 /// The notes, or why they can't be shown.
 struct RootView: View {
     let app: AppModel
+    let settings: AppearanceSettings
+    let focusMode: FocusMode
 
     var body: some View {
         switch app.state {
         case .opening:
-            Color(nsColor: .textBackgroundColor)
+            Color(nsColor: Palette.paper)
         case .ready(let notes):
-            MainWindow(model: notes)
+            MainWindow(model: notes, settings: settings, focusMode: focusMode)
         case .failed(let error):
             VaultErrorView(error: error, vaultURL: app.opener.vaultURL, retry: app.open)
         }
@@ -38,5 +41,7 @@ struct VaultErrorView: View {
             }
         }
         .frame(minWidth: 480, minHeight: 360)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color(nsColor: Palette.paper))
     }
 }

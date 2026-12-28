@@ -18,7 +18,7 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
     var paragraphStyle: NSParagraphStyle {
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = style.lineHeightMultiple
-        paragraph.paragraphSpacing = (style.bodyFont.pointSize * style.paragraphSpacing).rounded()
+        paragraph.paragraphSpacing = (style.textSize * style.paragraphSpacing).rounded()
         return paragraph
     }
 
@@ -66,7 +66,7 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
         switch span.style {
         case .heading(let level):
             let paragraph = paragraphStyle.mutableCopy() as! NSMutableParagraphStyle
-            paragraph.paragraphSpacingBefore = (style.bodyFont.pointSize * 0.25).rounded()
+            paragraph.paragraphSpacingBefore = (style.textSize * 0.25).rounded()
             // Cover the line break too, so the paragraph style applies.
             storage.addAttribute(.paragraphStyle, value: paragraph, range: string.paragraphRange(for: range))
             if range.length > 0 {
@@ -80,9 +80,9 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
             paragraph.headIndent = width.rounded(.up)
             storage.addAttribute(.paragraphStyle, value: paragraph, range: string.paragraphRange(for: range))
         case .bold:
-            addTraits(.bold, to: storage, in: range)
+            changeFont(of: storage, in: range, bold: true)
         case .italic:
-            addTraits(.italic, to: storage, in: range)
+            changeFont(of: storage, in: range, italic: true)
         case .link(let destination):
             storage.addAttributes([
                 .foregroundColor: style.linkColor,
@@ -96,10 +96,10 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
         }
     }
 
-    private func addTraits(_ traits: NSFontDescriptor.SymbolicTraits, to storage: NSTextStorage, in range: NSRange) {
+    private func changeFont(of storage: NSTextStorage, in range: NSRange, bold: Bool = false, italic: Bool = false) {
         storage.enumerateAttribute(.font, in: range) { value, run, _ in
             let font = value as? NSFont ?? style.bodyFont
-            storage.addAttribute(.font, value: EditorStyle.font(font, adding: traits), range: run)
+            storage.addAttribute(.font, value: style.font(font, bold: bold, italic: italic), range: run)
         }
     }
 }

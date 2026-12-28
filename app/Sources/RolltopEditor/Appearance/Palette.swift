@@ -1,0 +1,43 @@
+import AppKit
+
+/// The app's colours. Each one follows the light or dark appearance of the view
+/// it's drawn in. PaletteTests checks their contrast.
+public enum Palette {
+    /// Behind the text: warm paper, or a soft dark.
+    public static let paper = color("paper", light: 0xFBF8F1, dark: 0x211F1C)
+    /// Behind the note list.
+    public static let noteList = color("noteList", light: 0xF6F2E8, dark: 0x1D1B18)
+    /// Behind the sidebar.
+    public static let sidebar = color("sidebar", light: 0xF0EBDF, dark: 0x191715)
+    /// Behind the emoji list and other small panels.
+    public static let panel = color("panel", light: 0xFFFDF8, dark: 0x2B2825)
+    /// Behind a warning.
+    public static let warning = color("warning", light: 0xF7E3BF, dark: 0x4A3719)
+    /// Thin lines around panels.
+    public static let line = color("line", light: 0xDDD5C5, dark: 0x403B35)
+
+    public static let text = color("text", light: 0x2C2823, dark: 0xE6DFD3)
+    /// Less important text: section titles, empty messages.
+    public static let secondaryText = color("secondaryText", light: 0x655D51, dark: 0xA9A092)
+    /// Markdown syntax marks. Dimmer than the text, but still readable.
+    public static let syntax = color("syntax", light: 0x7A7061, dark: 0x918878)
+    public static let link = color("link", light: 0x2B5F8C, dark: 0x92B9DE)
+
+    private static func color(_ name: String, light: Int, dark: Int) -> NSColor {
+        let light = NSColor(rgb: light), dark = NSColor(rgb: dark)
+        return NSColor(name: "Rolltop.\(name)") { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        }
+    }
+}
+
+private extension NSColor {
+    convenience init(rgb: Int) {
+        self.init(
+            srgbRed: CGFloat(rgb >> 16 & 0xFF) / 255,
+            green: CGFloat(rgb >> 8 & 0xFF) / 255,
+            blue: CGFloat(rgb & 0xFF) / 255,
+            alpha: 1
+        )
+    }
+}

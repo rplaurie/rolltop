@@ -1,3 +1,4 @@
+import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
@@ -8,8 +9,8 @@ struct SidebarView: View {
 
     var body: some View {
         List(selection: selection) {
-            Section("Desktop") {
-                Label("All notes", systemImage: "note.text")
+            Section {
+                Label { Text("All notes").rowTitleColor() } icon: { Image(systemName: "note.text") }
                     .modifier(EntryDropTarget(model: model, folder: nil))
                     .tag(SidebarItem.allNotes)
                     .contextMenu {
@@ -17,16 +18,28 @@ struct SidebarView: View {
                         Button("New Folder") { model.createFolder(in: nil) }
                     }
                 ForEach(model.folders) { FolderRow(model: model, folder: $0) }
+            } header: {
+                sectionTitle("Desktop")
             }
-            Section("Mailbox") {
-                Label("Inbox", systemImage: "tray").tag(SidebarItem.inbox)
-                Label("Sent", systemImage: "paperplane").tag(SidebarItem.sent)
+            Section {
+                Label { Text("Inbox").rowTitleColor() } icon: { Image(systemName: "tray") }
+                    .tag(SidebarItem.inbox)
+                Label { Text("Sent").rowTitleColor() } icon: { Image(systemName: "paperplane") }
+                    .tag(SidebarItem.sent)
+            } header: {
+                sectionTitle("Mailbox")
             }
         }
         .listStyle(.sidebar)
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: Palette.sidebar))
         .focused(focusedPane, equals: .sidebar)
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search")
         .searchFocused(focusedPane, equals: .search)
+    }
+
+    private func sectionTitle(_ title: String) -> some View {
+        Text(title).foregroundStyle(Color(nsColor: Palette.secondaryText))
     }
 
     private var selection: Binding<SidebarItem?> {
@@ -101,7 +114,29 @@ struct EditableTitle: View {
         } else {
             Text(displayTitle(title))
                 .lineLimit(1)
-                .foregroundStyle(title.isEmpty ? .secondary : .primary)
+                .rowTitleColor(isPlaceholder: title.isEmpty)
         }
+    }
+}
+
+extension View {
+    /// The colour of a title in the sidebar or the note list.
+    func rowTitleColor(isPlaceholder: Bool = false) -> some View {
+        modifier(RowTitleColor(isPlaceholder: isPlaceholder))
+    }
+}
+
+private struct RowTitleColor: ViewModifier {
+    let isPlaceholder: Bool
+    @Environment(\.backgroundProminence) private var backgroundProminence
+
+    func body(content: Content) -> some View {
+        content.foregroundStyle(style)
+    }
+
+    private var style: AnyShapeStyle {
+        // On the selection's strong colour, the system's styles turn white.
+        if backgroundProminence == .increased { return AnyShapeStyle(isPlaceholder ? .secondary : .primary) }
+        return AnyShapeStyle(Color(nsColor: isPlaceholder ? Palette.secondaryText : Palette.text))
     }
 }

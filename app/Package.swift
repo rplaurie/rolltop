@@ -29,7 +29,11 @@ let package = Package(
         // Swift, so RolltopEditorTests covers it without a UI.
         .target(
             name: "RolltopEditor",
-            resources: [.copy("Resources/emoji.json"), .copy("Resources/gemoji-LICENSE.txt")]
+            resources: [
+                .copy("Resources/emoji.json"),
+                .copy("Resources/gemoji-LICENSE.txt"),
+                .copy("Resources/Fonts"),
+            ]
         ),
         // The app's view models: the vault's folders and notes, autosave, and
         // opening the vault with its Keychain key.

@@ -56,4 +56,53 @@ import Testing
         #expect(first.text == "one two")
         #expect(second.text == "other")
     }
+
+    @Test func changingTheStyleKeepsTheTextAndUndo() throws {
+        let document = Document("one **two**")
+        let window = makeWindow()
+        let controller = MarkdownEditorController()
+        var changes = 0
+        func editor(_ style: EditorStyle) -> MarkdownEditor {
+            MarkdownEditor(
+                text: Binding { document.text } set: { document.text = $0; changes += 1 },
+                style: style,
+                controller: controller
+            )
+        }
+        let view = NSHostingView(rootView: editor(.standard))
+        window.contentView = view
+        view.layoutSubtreeIfNeeded()
+        let textView = try #require(controller.textView)
+        let undoManager = try #require(textView.undoManager)
+        func font(at index: Int) -> NSFont? { textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont }
+
+        textView.insertText(" three", replacementRange: NSRange(location: 11, length: 0))
+        textView.setSelectedRange(NSRange(location: 4, length: 3))
+        RunLoop.main.run(until: Date())
+        #expect(changes == 1)
+
+        // A new font and size, and then both themes.
+        view.rootView = editor(EditorStyle(typeface: .plexMono, textSize: 22))
+        view.layoutSubtreeIfNeeded()
+        for theme in [NSAppearance.Name.darkAqua, .aqua] {
+            window.appearance = NSAppearance(named: theme)
+            view.layoutSubtreeIfNeeded()
+        }
+        RunLoop.main.run(until: Date())
+        #expect(controller.textView === textView)
+        #expect(font(at: 0) == EditorFont.plexMono.font(.regular, size: 22))
+        #expect(font(at: 6) == EditorFont.plexMono.font(.bold, size: 22))
+        #expect(textView.string == "one **two** three")
+        #expect(textView.selectedRange() == NSRange(location: 4, length: 3))
+        #expect(changes == 1)
+
+        // Undo goes back over the typing, not the style.
+        undoManager.undo()
+        #expect(document.text == "one **two**")
+        #expect(!undoManager.canUndo)
+        undoManager.redo()
+        #expect(document.text == "one **two** three")
+        // Restored text gets the current font, not the one it was typed in.
+        #expect(font(at: 13) == EditorFont.plexMono.font(.regular, size: 22))
+    }
 }

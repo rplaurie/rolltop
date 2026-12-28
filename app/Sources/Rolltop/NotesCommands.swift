@@ -2,6 +2,24 @@ import AppKit
 import RolltopNotes
 import SwiftUI
 
+/// The View menu's focus mode item.
+struct FocusModeCommands: Commands {
+    let app: AppModel
+    let focusMode: FocusMode
+
+    var body: some Commands {
+        CommandGroup(after: .sidebar) {
+            Button(focusMode.isOn ? "Leave Focus Mode" : "Enter Focus Mode") {
+                if !focusMode.leave() { focusMode.enter() }
+            }
+            .keyboardShortcut("f", modifiers: [.command, .shift])
+            // There has to be a text to focus on.
+            .disabled(app.notes?.openNoteID == nil)
+            Divider()
+        }
+    }
+}
+
 struct NotesCommands: Commands {
     let app: AppModel
 

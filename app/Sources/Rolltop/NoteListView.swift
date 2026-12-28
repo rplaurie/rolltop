@@ -1,3 +1,4 @@
+import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
@@ -21,10 +22,12 @@ struct NoteListView: View {
                     }
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color(nsColor: Palette.noteList))
         .focused(focusedPane, equals: .noteList)
         .overlay {
             if model.notes.isEmpty {
-                Text(emptyMessage).foregroundStyle(.tertiary)
+                Text(emptyMessage).foregroundStyle(Color(nsColor: Palette.secondaryText))
             }
         }
         .toolbar {
