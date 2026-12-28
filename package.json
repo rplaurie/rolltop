@@ -1,0 +1,11 @@
+{
+  "name": "rolltop",
+  "private": true,
+  "packageManager": "bun@1.4.4",
+  "scripts": {
+    "build": "scripts/bundle-app.sh",
+    "deploy": "bun run --cwd server cf deploy --no-provision",
+    "dev": "scripts/dev-app.sh",
+    "publish": "scripts/package-app.sh && bun run deploy"
+  }
+}

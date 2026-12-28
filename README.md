@@ -24,17 +24,21 @@ cargo install worker-build --locked
 
 bun installs and starts Cloudflare's tools, but Node.js still runs them: `cf` stops with "cloudflare.config.ts loading is not supported on Bun" if Node.js is missing or you start it with `bunx --bun`.
 
+Run these from the repository root. The `bun run` in `bun run build` and `bun run publish` matters: `bun build` and `bun publish` are bun's own commands.
+
 | Command | What it does |
 |---|---|
+| `bun run dev` | Builds the app and opens it. If Rolltop is already open, it quits that copy first, which saves the open note. |
+| `bun run build` | Builds a release `build/Rolltop.app`. Quit Rolltop first if you opened it from there. |
+| `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
+| `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a type check and deploy dry run for the Worker (which builds it but uploads nothing), then `swift build` and `swift test` for the app. CI runs the same script. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
-| `scripts/bundle-app.sh` | Builds a release `build/Rolltop.app`. Launch it with `open build/Rolltop.app`. |
-| `scripts/package-app.sh` | Runs `bundle-app.sh`, then zips the app into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
-| `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before the commands below. |
+| `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
+| `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
 | `cd server && bunx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. |
-| `cd server && bunx cf deploy --dry-run` | Builds the Worker and checks its configuration without uploading. No Cloudflare login needed. |
 
-The last two fail if `build/Rolltop-<version>.zip` is missing. Run `scripts/package-app.sh` first, or put `ROLLTOP_WITHOUT_DOWNLOAD=1` before the command to go without the download.
+`bun run deploy` and `cf dev` fail if `build/Rolltop-<version>.zip` is missing. Run `scripts/package-app.sh` first, or for `cf dev` and dry runs put `ROLLTOP_WITHOUT_DOWNLOAD=1` before the command to go without the download.
 
 After changing the Rust FFI surface, rerun `scripts/build-core.sh` so the Swift bindings match the library.
 
@@ -62,19 +66,17 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
 3. In `server/cloudflare.config.ts`, change the `DB` binding to `bindings.d1({ name, id: "<uuid>" })` and commit it.
 
-4. Package the app for the download page. If you have `build/Rolltop.app` open, quit it first, because this replaces it. Without the zip, or after a version change, the deploy stops with an error until you run this again:
+4. Go back to the repository root. Package the app and check the deploy, without uploading anything. If you have `build/Rolltop.app` open, quit it first, because this replaces it:
 
    ```sh
-   ../scripts/package-app.sh
+   cd ..
+   bun run publish --dry-run
    ```
 
-   To release a new version, change `version` in `core/Cargo.toml` first. A deploy can't tell that the zip is older than the code, so run this before every deploy.
-
-5. Check, then deploy. The deploy also creates the `Mailbox` Durable Object class, and the DNS record and certificate for the domain. `--no-provision` makes it fail, instead of creating another database, if the `id` is missing:
+5. Deploy. This also creates the `Mailbox` Durable Object class, and the DNS record and certificate for the domain. It fails, instead of creating another database, if the `id` is missing:
 
    ```sh
-   bunx cf deploy --dry-run
-   bunx cf deploy --no-provision
+   bun run deploy
    ```
 
 6. Check that it answers, and that the download on https://rolltop.infopanel.org works. A new certificate can take a few minutes:
@@ -83,7 +85,9 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
    curl https://rolltop.infopanel.org/health
    ```
 
-Later deploys need only steps 4 and 5. Whenever `server/migrations/` has new `.sql` files, apply them before deploying with `bunx cf d1 migrations apply <uuid>`, which changes the live database.
+Later deploys need only `bun run publish`. To release a new version, change `version` in `core/Cargo.toml` first. `bun run deploy` is enough if the app hasn't changed, but it can't tell when the zip is older than the code.
+
+Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database.
 
 ## The window
 

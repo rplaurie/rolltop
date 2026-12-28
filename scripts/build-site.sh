@@ -22,8 +22,9 @@ elif [[ "${ROLLTOP_WITHOUT_DOWNLOAD:-}" == 1 ]]; then
   echo "warning: $zip is missing, so the page's download link won't work." >&2
 else
   echo "error: $zip is missing, so the page's download link would be dead." >&2
-  echo "Run scripts/package-app.sh first. To run the Worker locally without the" >&2
-  echo "download, set ROLLTOP_WITHOUT_DOWNLOAD=1." >&2
+  echo "To package the app and then deploy, use: bun run publish" >&2
+  echo "To only package it, use: scripts/package-app.sh" >&2
+  echo "To run the Worker locally without the download, set ROLLTOP_WITHOUT_DOWNLOAD=1." >&2
   exit 1
 fi
 
