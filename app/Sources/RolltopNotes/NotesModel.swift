@@ -72,7 +72,8 @@ public final class NotesModel {
     public private(set) var notes: [Entry] = []
     /// How All Notes and the folders are sorted. Other lists have their own order.
     public private(set) var order: NoteOrder
-    /// The note list's highlighted row. While a note is open, that note's.
+    /// The note list's highlighted row. While a note is open, that note's, unless
+    /// it was moved out of the list.
     public private(set) var listSelection: UUID?
     /// Searches every note while it isn't blank. The results take the open note's
     /// place, so searching is refused if that note can't be saved.
@@ -122,6 +123,9 @@ public final class NotesModel {
     /// The note or folder whose title is being edited in place.
     public private(set) var renamingID: UUID?
     public var renameText = ""
+    /// Whether the last renaming was for the folder that `moveToNewFolder` made.
+    /// The user goes back to the notes after it.
+    public private(set) var isNamingForMove = false
     /// The pane with the keyboard focus. The view keeps it up to date.
     public var focusedPane: Pane?
 
@@ -246,8 +250,24 @@ public final class NotesModel {
 
     private func reloadList() {
         notes = listedNotes()
-        // The open note keeps the highlight for when the user returns to the list.
-        if openNoteID == nil, !notes.contains(where: { $0.id == listSelection }) { listSelection = nil }
+        if let openNoteID {
+            // It has the highlight for when the user returns to the list. If it was
+            // moved out of the list, another note has.
+            if notes.contains(where: { $0.id == openNoteID }) { listSelection = openNoteID }
+        } else if !notes.contains(where: { $0.id == listSelection }) {
+            listSelection = nil
+        }
+    }
+
+    /// Refreshes after something was moved or deleted. If that took the
+    /// highlighted note off the list, highlights the one that took its place.
+    private func refreshKeepingPlace() {
+        let highlighted = listSelection
+        let position = notes.firstIndex { $0.id == highlighted }
+        refresh()
+        if let position, !notes.isEmpty, !notes.contains(where: { $0.id == highlighted }) {
+            listSelection = notes[min(position, notes.count - 1)].id
+        }
     }
 
     private func listedNotes() -> [Entry] {
@@ -397,6 +417,7 @@ public final class NotesModel {
         guard let entry = tree[id] else { return }
         renameText = entry.title
         renamingID = id
+        isNamingForMove = false
     }
 
     public func cancelRenaming() {
@@ -439,10 +460,39 @@ public final class NotesModel {
     @discardableResult
     public func move(_ id: UUID, to folder: UUID?) -> Bool {
         guard canMove(id, to: folder) else { return false }
+        // Its row may leave the list, with the name being edited.
+        if id == renamingID { commitRenaming() }
+        if id == openNoteID { save() }
         return attempt {
             _ = try vault.moveEntry(id: id, parentId: folder)
-            refresh()
+            refreshKeepingPlace()
             if tree[id]?.kind == .folder { reveal(id) }
+        }
+    }
+
+    /// The note that the Move to command applies to.
+    public var moveTarget: UUID? { openNoteID ?? listSelection }
+
+    /// Where the note `id` can go, and where it is now.
+    public func moveDestinations(for id: UUID) -> [MoveDestination] {
+        MoveDestination.all(in: folders, current: tree[id]?.parentId)
+    }
+
+    /// Moves a note into a new folder at the top level and starts editing the
+    /// folder's name. The list and the open note stay on screen.
+    public func moveToNewFolder(_ id: UUID) {
+        commitRenaming()
+        attempt {
+            let folder = try vault.createFolder(parentId: nil, title: "New Folder")
+            refresh()
+            if move(id, to: folder.id) {
+                beginRenaming(folder.id)
+                isNamingForMove = true
+            } else {
+                // `move` has reported why it failed.
+                try? vault.delete(id: folder.id)
+                refresh()
+            }
         }
     }
 
@@ -479,7 +529,6 @@ public final class NotesModel {
         guard let deletion = pendingDeletion else { return }
         pendingDeletion = nil
         let doomed = Set(tree.contents(of: deletion.id).map(\.id) + [deletion.id])
-        let position = notes.firstIndex { $0.id == listSelection }
         let parent = selectedFolder.flatMap { folder in
             // The nearest surviving folder, if the selected one goes.
             ([folder] + tree.ancestors(of: folder)).first { !doomed.contains($0) }
@@ -488,13 +537,8 @@ public final class NotesModel {
             try vault.delete(id: deletion.id)
             if selectedFolder != nil { sidebarSelection = parent.map(SidebarItem.folder) ?? .allNotes }
             expandedFolders.subtract(doomed)
-            let losesSelection = listSelection.map(doomed.contains) ?? false
             if let openNoteID, doomed.contains(openNoteID) { show(nil) }
-            refresh()
-            if losesSelection, let position, !notes.isEmpty {
-                // Highlight the note that took its place in the list.
-                listSelection = notes[min(position, notes.count - 1)].id
-            }
+            refreshKeepingPlace()
         }
     }
 

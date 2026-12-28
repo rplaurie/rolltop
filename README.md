@@ -93,6 +93,8 @@ Clicking a note opens it in place of the list. The back button or ⌘[ saves it 
 
 The control at the top right of the list, or View > Sort By, sorts by last edited, date created or title. Choosing the current one again reverses the order. One choice applies to All Notes and every folder. Recent Notes always has the newest edit first, and search results the best match.
 
+“Move to” in a note's context menu, or in the File menu, puts the note in another folder, in a new one, or in no folder (All Notes).
+
 | Shortcut | What it does |
 |---|---|
 | ↑, ↓ and Return | Choose and open a note in the list |

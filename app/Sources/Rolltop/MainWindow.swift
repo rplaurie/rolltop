@@ -21,8 +21,16 @@ struct MainWindow: View {
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
-            SidebarView(model: model, focusedPane: $focusedPane)
-                .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 340)
+            ScrollViewReader { proxy in
+                SidebarView(model: model, focusedPane: $focusedPane)
+                    .onChange(of: model.renamingID) {
+                        // A new folder may be out of sight, and its name can't take the
+                        // focus there. The list has its row only after this update.
+                        guard let id = model.renamingID else { return }
+                        DispatchQueue.main.async { proxy.scrollTo(id) }
+                    }
+            }
+            .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 340)
         } detail: {
             // Stays in place under the open note, so it keeps its scroll position.
             NoteListView(model: model, style: settings.editorStyle, focusedPane: $focusedPane)
@@ -57,7 +65,16 @@ struct MainWindow: View {
             DispatchQueue.main.async { if focusedPane == nil { focusedPane = .noteList } }
         }
         .onChange(of: model.renamingID) { old, new in
+            // Folders are named in the sidebar, which may be hidden.
+            if let new, new != model.openNoteID, !model.notes.contains(where: { $0.id == new }) { columns = .all }
             if new == nil, model.notes.contains(where: { $0.id == old }) { focusedPane = .noteList }
+            // Return and Escape go back to the notes after moving one to a new folder.
+            // A click somewhere else has already moved the focus.
+            if new == nil, model.isNamingForMove, NSApp.currentEvent?.type == .keyDown {
+                DispatchQueue.main.async {
+                    if model.openNoteID == nil { focusedPane = .noteList } else { controller.focus() }
+                }
+            }
         }
         .onChange(of: focusedPane) { model.focusedPane = focusedPane }
         .onChange(of: focusedPane != nil || model.renamingID != nil) { _, isInChrome in

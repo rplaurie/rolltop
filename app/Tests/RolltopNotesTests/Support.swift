@@ -39,6 +39,7 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     let vault: Vault
     var updateError: VaultError?
     var deleteError: VaultError?
+    var moveError: VaultError?
     private(set) var updates = 0
     /// Edited dates to report instead of the vault's, until the note's next edit.
     var editedAt: [UUID: Date] = [:]
@@ -62,7 +63,10 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     func createNote(parentId: UUID?, title: String, body: String) throws -> Note { try vault.createNote(parentId: parentId, title: title, body: body) }
     func entry(id: UUID) throws -> Entry { try vault.entry(id: id) }
     func maxNoteBytes() -> UInt64 { vault.maxNoteBytes() }
-    func moveEntry(id: UUID, parentId: UUID?) throws -> Entry { try vault.moveEntry(id: id, parentId: parentId) }
+    func moveEntry(id: UUID, parentId: UUID?) throws -> Entry {
+        if let moveError { throw moveError }
+        return try vault.moveEntry(id: id, parentId: parentId)
+    }
     func note(id: UUID) throws -> Note { try vault.note(id: id) }
     func recentNotes(limit: UInt32) -> [Entry] {
         if editedAt.isEmpty { return vault.recentNotes(limit: limit) }

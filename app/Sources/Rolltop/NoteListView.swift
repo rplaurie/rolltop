@@ -186,6 +186,7 @@ private struct NoteRow: View {
         .contextMenu {
             Button("Open") { model.openNote(note.id) }
             Button("Rename") { model.beginRenaming(note.id) }
+            MoveMenu(model: model, noteID: note.id)
             Button("Delete…", role: .destructive) { model.requestDeletion(of: note.id) }
         }
         .accessibilityElement(children: model.renamingID == note.id ? .contain : .combine)

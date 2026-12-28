@@ -35,6 +35,11 @@ struct NotesCommands: Commands {
             Button("Close Note") { app.notes?.closeNote() }
                 .keyboardShortcut("[")
                 .disabled(app.notes?.openNoteID == nil)
+            if let notes = app.notes, let target = notes.moveTarget {
+                MoveMenu(model: notes, noteID: target)
+            } else {
+                Menu("Move to") {}.disabled(true)
+            }
             Button(app.notes?.isDeletionTargetFolder == true ? "Delete Folder…" : "Delete Note…", action: delete)
                 .keyboardShortcut(.delete)
                 .disabled(app.notes?.deletionTarget == nil)
