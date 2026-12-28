@@ -32,7 +32,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run build` | Builds a release `build/Rolltop.app`. Quit Rolltop first if you opened it from there. |
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a type check and deploy dry run for the Worker (which builds it but uploads nothing), then `swift build` and `swift test` for the app. CI runs the same script. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), then `swift build` and `swift test` for the app. CI runs the same script. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |

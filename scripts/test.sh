@@ -11,6 +11,11 @@ step() { printf '\n==> %s\n' "$*"; }
 step "core: cargo test"
 cargo test --manifest-path core/Cargo.toml --workspace --locked
 
+# The server's build of rolltop-wire: no default features, so no Argon2id.
+step "core: rolltop-wire for wasm32"
+cargo build --manifest-path core/Cargo.toml -p rolltop-wire --no-default-features \
+  --target wasm32-unknown-unknown --locked
+
 step "server: cargo test"
 cargo test --manifest-path server/Cargo.toml --locked
 

@@ -24,3 +24,10 @@ rolltop-vault = { path = "rolltop-vault" }
 rolltop-sync = { path = "rolltop-sync" }
 rolltop-wire = { path = "rolltop-wire" }
 uniffi = "0.33"
+
+# Argon2id takes many seconds per password without optimization, even in tests.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

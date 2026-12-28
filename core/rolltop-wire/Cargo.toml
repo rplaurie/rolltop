@@ -1,10 +1,36 @@
 [package]
 name = "rolltop-wire"
-description = "API request/response types, shared with the server."
+description = "Account rules, the OPAQUE cipher suite and API types, shared with the server."
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 publish.workspace = true
 
+[features]
+default = ["client"]
+# Argon2id, which only the client runs. The server depends on this crate with
+# `default-features = false`, so its build doesn't contain Argon2id at all.
+client = ["dep:argon2"]
+
 [dependencies]
+argon2 = { version = "0.5.3", default-features = false, features = ["alloc", "zeroize"], optional = true }
+base64 = "0.23.1"
+opaque-ke = "4.0.1"
+# opaque-ke 4 takes its random numbers from rand 0.8 and its hashes from sha2 0.10.
+rand = { version = "0.8.5", default-features = false, features = ["getrandom"] }
+serde = { version = "1.0.230", features = ["derive"] }
+sha2 = "0.10.9"
+thiserror = "2.0.27"
+unicode-normalization = "0.1.26"
+# Pinned: this release holds Unicode 17.0, which fixes the characters a name or an
+# address can use. See src/identity.rs before changing it.
+unicode-properties = { version = "=0.1.4", default-features = false, features = ["general-category"] }
+
+# Random numbers come from the JavaScript host (`crypto.getRandomValues`) in a Worker.
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+getrandom = { version = "0.2", features = ["js"] }
+
+[dev-dependencies]
+proptest = "1.12.0"
+serde_json = "1.0.157"
