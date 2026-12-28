@@ -8,10 +8,14 @@ import Testing
 
 // Tests with a process of their own need Swift 6.2.
 #if compiler(>=6.2)
+private let isScreenLocked =
+    (CGSessionCopyCurrentDictionary() as? [String: Any])?["CGSSessionScreenIsLocked"] as? Bool ?? false
+
 /// Clicks in the real window's sidebar while a note is open. Each test has a
 /// process of its own, because running the app changes AppKit for good: undo
 /// steps no longer end as other tests expect.
-@Suite struct SidebarClickTests {
+@Suite(.enabled(if: !isScreenLocked, "The screen is locked, so windows ignore clicks. Unlock it and run these again."))
+struct SidebarClickTests {
     @Test func aClickOnTheSelectedRowClosesTheNote() async {
         await #expect(processExitsWith: .success) { try await SidebarClicks().aClickOnTheSelectedRowClosesTheNote() }
     }
