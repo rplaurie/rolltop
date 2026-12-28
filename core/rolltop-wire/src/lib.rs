@@ -5,6 +5,8 @@
 //! - [`opaque`]: the OPAQUE cipher suite, Argon2id cost and parameters.
 //! - [`account`]: request and response bodies, and the route paths.
 //! - [`vault`]: the same for syncing notes and folders.
+//! - [`letters`]: the same for letters.
+//! - [`live`]: the WebSocket that tells a Mac when there is something new.
 //! - [`ApiError`]: the body of every unsuccessful answer.
 //!
 //! The app uses the default features. The server uses `default-features = false`,
@@ -181,11 +183,131 @@
 //!
 //! A record that was made and deleted between two syncs needs no push. If the client
 //! can't tell whether the server has it, it repeats the first push before deleting it.
+//!
+//! # Letters
+//!
+//! `rolltop-protocol` does the cryptography and says when to call what on the Mac. This is
+//! how its results travel. The requests are a `POST` to a path in [`letters::path`], with
+//! the session token. All ids and keys are public, so the server can hand them out; it
+//! can't check a signature, and a client must check everything it gets.
+//!
+//! In most answers, a refusal that the client can do something about is one of the
+//! results, such as `DevicesChanged`. `InvalidRequest` means that a request breaks a rule, or
+//! that the session isn't registered as a listed device where it has to be.
+//!
+//! ## Devices and sessions
+//!
+//! A device is a Mac with its own keys. It has a number from 1 to 127, which the server
+//! gives out and never uses again, not even after the device is removed. The account's
+//! signed device list says which devices there are.
+//!
+//! A session has to be registered as a device before it can publish, send or receive. At
+//! most one session is a device's at any time: the last one that registered.
+//!
+//! - **When the session ends**, by signing out, or by a password change or reset on any Mac,
+//!   its live connection closes and it can't fetch letters. The device stays on the list,
+//!   because only a Mac can sign another one. So senders still write to it, and its
+//!   letters and prekeys stay on the server. After signing in again, the Mac registers as
+//!   the same device and gets what has been waiting. Even the Mac that changed the
+//!   password has a new session, and has to register again.
+//! - **When it is taken off the list**, the server deletes its prekeys and its waiting
+//!   letters, ends its session and closes its connection. Only a Mac that takes itself off
+//!   stays signed in. A Mac that signs out for good should do that first; otherwise letters
+//!   go on waiting for it, for 90 days each.
+//!
+//! ## Turning on letters
+//!
+//! 1. C: `RegisterDeviceRequest` without a known device.
+//! 2. S: `Registered`, with this Mac's number and, if another Mac has turned on letters
+//!    before, the sealed letter identity and the device list. Until the number is on a list,
+//!    the same session gets the same one again.
+//! 3. C: opens the letter identity with the account master key, or makes one if there is
+//!    none. Makes the device and its prekeys, and signs the next version of the list with
+//!    itself added. Sends `PublishDevicesRequest` with its keys and, only for the
+//!    account's first list, the sealed identity.
+//! 4. S: stores all of it in one transaction, if the list's version is exactly one higher than
+//!    the current one, or 1 if there is none. Answers `Published`. Otherwise it answers
+//!    `Changed` with what the account has, and the client goes back to step 3 with that. So if
+//!    two Macs are first at once, one identity wins, and the other Mac uses it too.
+//!
+//! If the answer is lost, the client sends the same request again.
+//!
+//! After every new session: `RegisterDeviceRequest` with the known device's number and
+//! identity key. `Removed` means that it is off the list. The Mac then deletes its
+//! device keys and starts at step 1.
+//!
+//! Removing a device is step 3 with a list without it, and without keys.
+//!
+//! ## Prekeys
+//!
+//! `UploadPrekeysRequest` adds one-time prekeys and says how many are left; without any, it
+//! only asks. A Mac should ask when it connects and after receiving handshakes, and fill up
+//! to [`letters::MAX_ONE_TIME_PREKEYS`]. Ids must keep rising.
+//!
+//! ## Sending
+//!
+//! 1. For someone new, C: `FindRecipientRequest`. S: the account id and the device list,
+//!    or nothing. It doesn't say whether the account is missing or hasn't turned on
+//!    letters. A client can look up 20 names an hour. For a known contact, C sends
+//!    `DevicesRequest` with the account id instead. Anyone who has an account's id can write
+//!    to it: it is random, and comes only from the name and address or from a letter.
+//! 2. C: checks the list with `rolltop-protocol`. For the devices that need a new
+//!    session, `BundlesRequest`.
+//! 3. S: `Bundles`, one for each device. It hands out each one-time prekey once. If there
+//!    are none, or too many were asked for lately, the bundle has the last-resort KEM prekey
+//!    and no one-time prekey, and works all the same. A client can ask 12 times an hour
+//!    for the same account.
+//! 4. C: picks a random [`LetterId`](letters::LetterId), encrypts the letter for every device
+//!    on the list, and sends `SendRequest`. It keeps the envelopes until it has the answer.
+//! 5. S: queues all of the envelopes or none.
+//!    - `Accepted`: they are waiting.
+//!    - `DevicesChanged`: the recipient has another list by now, which is in the answer. The
+//!      client goes back to step 2 with that, keeping the letter id.
+//!    - `MailboxFull`: try again later, with the same envelopes.
+//!
+//! **If the answer is lost,** the client sends the letter again with the same letter id, the
+//! same envelopes or new ones. The server delivers only the first that it accepted, however
+//! long ago that was and whether or not it has been received since.
+//!
+//! `BundlesRequest` and `SendRequest` name the version of the list that the client goes by,
+//! and both can answer `DevicesChanged`.
+//!
+//! ## Receiving
+//!
+//! 1. C: `ReceiveRequest` with `after` 0, when it connects and on every
+//!    [`LetterWaiting`](live::Event::LetterWaiting).
+//! 2. S: the letters waiting for this device, oldest first. Who a letter is from and when it
+//!    was sent are the server's word; decrypting shows whether the sender is right.
+//! 3. C: decrypts and saves each. If the sender's device isn't known, `DevicesRequest`
+//!    gives the sender's list. Then `AcknowledgeRequest` for those that are saved, which
+//!    deletes them from this device's queue. If the answer is lost, they come again, or the
+//!    client acknowledges them again; neither does harm.
+//! 4. While there are more, C repeats this with `after` set to the last id it got. Letters
+//!    that it couldn't acknowledge so don't hold up the others.
+//!
+//! A letter that hasn't been acknowledged after [`letters::LONGEST_WAIT`] is deleted. The
+//! sender isn't told.
+//!
+//! # Live connection
+//!
+//! A Mac that is signed in keeps a WebSocket open at [`live::PATH`], with the session token in
+//! `Authorization`. The server sends an [`Event`](live::Event) as JSON text when something
+//! has happened. It has no content: the client asks for that with the usual requests.
+//!
+//! Events are hints. One can get lost with the connection, and several can stand for the same
+//! news. So a client has to look for news by itself each time it has connected.
+//!
+//! It works for any session, with or without letters. A session has one connection, and a
+//! new one closes the old with [`live::CLOSED_REPLACED`]. When the session ends, it closes
+//! with [`live::CLOSED_SESSION_ENDED`]. After anything else the client connects again,
+//! waiting longer each time. The client sends nothing but [`live::PING`].
 
 pub mod account;
 mod bytes;
 mod error;
 pub mod identity;
+pub mod letters;
+pub mod live;
 pub mod opaque;
 pub mod vault;
 

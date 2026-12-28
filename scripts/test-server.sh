@@ -46,8 +46,27 @@ import { bindings } from "cf/config";
 import config from "$server/cloudflare.config.ts";
 const { worker } = config;
 const DB = bindings.d1({ name: "test", id: "$database" });
-export default { ...config, worker: { ...worker, env: { ...worker.env, DB } } };
+const entrypoint = "worker.js";
+export default { ...config, worker: { ...worker, entrypoint, env: { ...worker.env, DB } } };
 TS
+  # cf's local tools can run SQL in a Durable Object only if it extends `DurableObject`,
+  # which one made by worker-build doesn't. The tests need it to let time pass.
+  cat > "$project/worker.js" <<'JS'
+import { DurableObject } from "cloudflare:workers";
+import Worker, { Mailbox as Real } from "./build/index.js";
+export default Worker;
+export class Mailbox extends DurableObject {
+  constructor(state, env) {
+    super(state, env);
+    this.real = new Real(state, env);
+  }
+  fetch(...args) { return this.real.fetch(...args); }
+  alarm(...args) { return this.real.alarm(...args); }
+  webSocketMessage(...args) { return this.real.webSocketMessage(...args); }
+  webSocketClose(...args) { return this.real.webSocketClose(...args); }
+  webSocketError(...args) { return this.real.webSocketError(...args); }
+}
+JS
   cat > "$project/wrangler.config.ts" <<'TS'
 import { defineWranglerConfig } from "wrangler/experimental-config";
 export default defineWranglerConfig({ assetsDirectory: "public" });
@@ -97,7 +116,7 @@ export ROLLTOP_TEST_SERVER="$url"
 export ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets"
 export ROLLTOP_TEST_DATABASE="$database"
 export ROLLTOP_TEST_LOG="$temp/full.log"
-if ! cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault -- --ignored ||
+if ! cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault --test letters -- --ignored ||
   ! cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts -- --ignored; then
   echo "The server's log:" >&2
   grep -v " 200 OK\| 4[0-9][0-9] " "$temp/full.log" >&2 || true

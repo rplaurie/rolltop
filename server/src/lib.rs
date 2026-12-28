@@ -2,6 +2,10 @@
 
 use rand::RngCore;
 use rolltop_wire::account::path;
+use rolltop_wire::letters::{
+    MAX_ACKNOWLEDGE_BODY, MAX_PREKEYS_BODY, MAX_SEND_BODY, path as letters_path,
+};
+use rolltop_wire::live;
 use rolltop_wire::opaque::OsRng;
 use rolltop_wire::vault::{MAX_PUSH_BODY, path as vault_path};
 use serde::Serialize;
@@ -10,6 +14,7 @@ use worker::*;
 mod accounts;
 mod api;
 mod db;
+mod letters;
 mod mailbox;
 mod rate_limit;
 pub mod secrets;
@@ -76,6 +81,34 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         .post_async(vault_path::PUSH, |req, ctx| {
             api::with_session_and_limit(req, ctx, MAX_PUSH_BODY, vault::push)
         })
+        .post_async(letters_path::REGISTER_DEVICE, |req, ctx| {
+            api::with_session(req, ctx, letters::register_device)
+        })
+        .post_async(letters_path::PUBLISH_DEVICES, |req, ctx| {
+            api::with_session_and_limit(req, ctx, MAX_PREKEYS_BODY, letters::publish_devices)
+        })
+        .post_async(letters_path::UPLOAD_PREKEYS, |req, ctx| {
+            api::with_session_and_limit(req, ctx, MAX_PREKEYS_BODY, letters::upload_prekeys)
+        })
+        .post_async(letters_path::FIND_RECIPIENT, |req, ctx| {
+            api::with_session(req, ctx, letters::find_recipient)
+        })
+        .post_async(letters_path::DEVICES, |req, ctx| {
+            api::with_session(req, ctx, letters::devices)
+        })
+        .post_async(letters_path::BUNDLES, |req, ctx| {
+            api::with_session(req, ctx, letters::bundles)
+        })
+        .post_async(letters_path::SEND, |req, ctx| {
+            api::with_session_and_limit(req, ctx, MAX_SEND_BODY, letters::send)
+        })
+        .post_async(letters_path::RECEIVE, |req, ctx| {
+            api::with_session(req, ctx, letters::receive)
+        })
+        .post_async(letters_path::ACKNOWLEDGE, |req, ctx| {
+            api::with_session_and_limit(req, ctx, MAX_ACKNOWLEDGE_BODY, letters::acknowledge)
+        })
+        .get_async(live::PATH, api::live_connection)
         // Everything that isn't an API route. `/*path` doesn't match `/` itself.
         .or_else_any_method_async("/", static_file)
         .or_else_any_method_async("/*path", static_file)

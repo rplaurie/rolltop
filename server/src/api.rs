@@ -2,6 +2,7 @@
 //!
 //! A route goes through [`public`] or [`with_session`]. Only the second gives it the
 //! [`CurrentSession`], so a route that works on an account can't forget to check it.
+//! [`live_connection`] is the one route that doesn't answer with JSON.
 //!
 //! Logs name the route and what failed inside the server. They must never contain
 //! request bodies, tokens, identities, lookup ids, record ids, ciphertext or IP
@@ -15,6 +16,7 @@ use serde::de::DeserializeOwned;
 use worker::{Env, Request, Response, RouteContext, console_error};
 
 use crate::db::{CurrentSession, Db};
+use crate::mailbox::{Ended, Mailboxes};
 use crate::rate_limit::Network;
 use crate::secrets::Secrets;
 
@@ -52,6 +54,7 @@ impl From<worker::Error> for Failure {
 pub struct Server {
     pub secrets: Secrets,
     pub db: Db,
+    pub mailboxes: Mailboxes,
     /// Where the request came from, for rate limits.
     pub network: Network,
 }
@@ -64,10 +67,12 @@ impl Server {
                 ApiError::Unavailable
             })?;
         let db = Db::new(env.d1("DB")?);
+        let mailboxes = Mailboxes::new(env.durable_object("MAILBOX")?);
         let network = Network::of(request)?;
         Ok(Self {
             secrets,
             db,
+            mailboxes,
             network,
         })
     }
@@ -108,13 +113,46 @@ pub async fn with_session_and_limit<B: DeserializeOwned, A: Serialize>(
     let path = request.path();
     let result = async {
         let server = Server::new(&context.env, &request)?;
-        let token = bearer_token(&request)?.ok_or(ApiError::Unauthorized)?;
-        let session = server.db.session(token).await?;
-        let session = session.ok_or(ApiError::Unauthorized)?;
+        let session = current_session(&server, &request).await?;
         let body = read_body(&mut request, max_body).await?;
         route(&server, session, body).await
     };
     respond(&path, result.await)
+}
+
+/// Opens a session's live connection: a WebSocket that ends in the account's mailbox.
+pub async fn live_connection(
+    request: Request,
+    context: RouteContext<()>,
+) -> worker::Result<Response> {
+    let result = async {
+        let server = Server::new(&context.env, &request)?;
+        let session = current_session(&server, &request).await?;
+        let upgrade = request.headers().get("Upgrade")?;
+        if !upgrade.is_some_and(|value| value.eq_ignore_ascii_case("websocket")) {
+            return Err(ApiError::InvalidRequest.into());
+        }
+        let (account, hash) = (session.account(), session.hash());
+        let response = server.mailboxes.connect(&account, &hash).await?;
+        // A session that ended since the first check may have had its connections closed
+        // before this one was there.
+        if server.db.session(session.token).await?.is_none() {
+            let ended = Ended::These(vec![hash]);
+            server.mailboxes.disconnect(&account, ended).await;
+            return Err(ApiError::Unauthorized.into());
+        }
+        Ok(response)
+    };
+    match result.await {
+        Ok(response) => Ok(response),
+        Err(failure) => respond::<()>(&request.path(), Err(failure)),
+    }
+}
+
+async fn current_session(server: &Server, request: &Request) -> ApiResult<CurrentSession> {
+    let token = bearer_token(request)?.ok_or(ApiError::Unauthorized)?;
+    let session = server.db.session(token).await?;
+    Ok(session.ok_or(ApiError::Unauthorized)?)
 }
 
 fn bearer_token(request: &Request) -> ApiResult<Option<SessionToken>> {

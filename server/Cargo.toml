@@ -29,6 +29,7 @@ worker = { version = "0.10", features = ["d1"] }
 [dev-dependencies]
 rolltop-crypto = { path = "../core/rolltop-crypto" }
 rolltop-wire = { path = "../core/rolltop-wire" }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
 ureq = { version = "3.6.1", default-features = false, features = ["json"] }
 
 

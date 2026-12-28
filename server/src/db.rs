@@ -75,6 +75,17 @@ pub struct CurrentSession {
     pub lookup_id: LookupId,
 }
 
+impl CurrentSession {
+    /// What the database and the mailbox know the session by.
+    pub fn hash(&self) -> [u8; 32] {
+        token_hash(self.token.as_bytes())
+    }
+
+    pub fn account(&self) -> AccountId {
+        AccountId::from_bytes(self.account_id)
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum AttemptKind {
     SignIn,
@@ -340,7 +351,11 @@ impl Db {
         Ok(self.0.prepare(sql).bind(values)?)
     }
 
-    async fn first<T: DeserializeOwned>(&self, sql: &str, values: &[JsValue]) -> Result<Option<T>> {
+    pub async fn first<T: DeserializeOwned>(
+        &self,
+        sql: &str,
+        values: &[JsValue],
+    ) -> Result<Option<T>> {
         let results = self.batch(vec![self.statement(sql, values)?]).await?;
         row(&results, 0)
     }

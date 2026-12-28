@@ -2,7 +2,7 @@
 //! the Worker in `cf dev`. Run them with `scripts/test-server.sh`, which starts the
 //! servers with a temporary database and throwaway secrets.
 
-use std::sync::{Barrier, Mutex, MutexGuard};
+use std::sync::Barrier;
 use std::thread;
 
 use common::*;
@@ -20,154 +20,6 @@ fn count(session: &Session, table: &str) -> u64 {
     let id = hex(session.account_id.as_bytes());
     let query = format!("SELECT count(*) FROM {table} WHERE hex(account_id) = '{id}'");
     sql(&query)[0][0].as_u64().unwrap()
-}
-
-// ---- The app's part ----
-
-#[derive(Debug, PartialEq)]
-enum SignInError {
-    /// The app found out by itself, before the last request.
-    WrongPassword,
-    Server(ApiError),
-}
-
-fn start_sign_in(identity: &Identity, password: &str) -> (ClientLogin, SignInStartResponse) {
-    let start = ClientLogin::start(&mut OsRng, password.as_bytes()).unwrap();
-    let request = SignInStartRequest {
-        identity: identity.clone(),
-        credential_request: Message(start.message),
-    };
-    (start.state, post(path::SIGN_IN_START, &request).unwrap())
-}
-
-/// The last request of a sign-in, and the export key.
-fn prove_password(
-    (state, answer): (ClientLogin, SignInStartResponse),
-    password: &str,
-) -> Result<(SignInFinishRequest, Vec<u8>), SignInError> {
-    let finish = state
-        .finish(
-            &mut OsRng,
-            password.as_bytes(),
-            answer.credential_response.0,
-            client_login_parameters(),
-        )
-        .map_err(|_| SignInError::WrongPassword)?;
-    let request = SignInFinishRequest {
-        attempt: answer.attempt,
-        credential_finalization: Message(finish.message),
-    };
-    Ok((request, finish.export_key.to_vec()))
-}
-
-fn sign_in(
-    identity: &Identity,
-    password: &str,
-) -> Result<(SignInFinishResponse, AccountMasterKey), SignInError> {
-    let (request, export_key) = prove_password(start_sign_in(identity, password), password)?;
-    let answer: SignInFinishResponse =
-        post(path::SIGN_IN_FINISH, &request).map_err(SignInError::Server)?;
-    let amk = AccountMasterKey::unwrap_with_password(
-        &export_key,
-        answer.amk_wrapped_by_password.as_bytes(),
-    )
-    .unwrap();
-    Ok((answer, amk))
-}
-
-fn sign_out(session: &Session) -> Result<SignOutResponse, ApiError> {
-    post_as(session, path::SIGN_OUT, &SignOutRequest {})
-}
-
-/// Whether the server still accepts a session. Starting a password change needs one and
-/// changes nothing.
-fn is_valid(session: &Session) -> bool {
-    match start_change(session, "x", "y").2 {
-        Ok(_) => true,
-        Err(ApiError::Unauthorized) => false,
-        Err(error) => panic!("{error:?}"),
-    }
-}
-
-fn start_change(
-    session: &Session,
-    current: &str,
-    new: &str,
-) -> (
-    ClientLogin,
-    ClientRegistration,
-    Result<ChangePasswordStartResponse, ApiError>,
-) {
-    let login = ClientLogin::start(&mut OsRng, current.as_bytes()).unwrap();
-    let registration = ClientRegistration::start(&mut OsRng, new.as_bytes()).unwrap();
-    let request = ChangePasswordStartRequest {
-        credential_request: Message(login.message),
-        registration_request: Message(registration.message),
-    };
-    let answer = post_as(session, path::CHANGE_PASSWORD_START, &request);
-    (login.state, registration.state, answer)
-}
-
-/// Does everything for a password change except sending the last request.
-fn prepare_change(session: &Session, current: &str, new: &str) -> ChangePasswordFinishRequest {
-    let (login, registration, answer) = start_change(session, current, new);
-    let answer = answer.unwrap();
-    let login = login
-        .finish(
-            &mut OsRng,
-            current.as_bytes(),
-            answer.credential_response.0,
-            client_login_parameters(),
-        )
-        .unwrap();
-    let amk = AccountMasterKey::unwrap_with_password(
-        &login.export_key,
-        answer.amk_wrapped_by_password.as_bytes(),
-    )
-    .unwrap();
-    let (registration_upload, amk_wrapped_by_password) =
-        register_again(registration, new, answer.registration_response, &amk);
-    ChangePasswordFinishRequest {
-        attempt: answer.attempt,
-        credential_finalization: Message(login.message),
-        registration_upload,
-        amk_wrapped_by_password,
-    }
-}
-
-fn register_again(
-    state: ClientRegistration,
-    password: &str,
-    answer: Message<RegistrationResponse>,
-    amk: &AccountMasterKey,
-) -> (Message<RegistrationUpload>, WrappedKey) {
-    let finish = state
-        .finish(
-            &mut OsRng,
-            password.as_bytes(),
-            answer.0,
-            client_registration_parameters(),
-        )
-        .unwrap();
-    let amk = wrapped(amk.wrap_with_password(&finish.export_key).unwrap());
-    (Message(finish.message), amk)
-}
-
-fn start_reset(
-    identity: &Identity,
-    recovery_proof: RecoveryProof,
-    new: &str,
-) -> (
-    ClientRegistration,
-    Result<ResetPasswordStartResponse, ApiError>,
-) {
-    let start = ClientRegistration::start(&mut OsRng, new.as_bytes()).unwrap();
-    let request = ResetPasswordStartRequest {
-        identity: identity.clone(),
-        recovery_proof,
-        registration_request: Message(start.message),
-    };
-    (start.state, post(path::RESET_PASSWORD_START, &request))
 }
 
 /// Sends the same request 8 times at once.
@@ -657,23 +509,6 @@ fn hash_hex(bytes: &[u8; 32]) -> String {
 
 // ---- Rate limits ----
 
-/// Lets time pass for every counter. Each test that uses a limit up holds the guard, so
-/// that no other gives its attempts back. The rest don't come near a limit.
-struct Clock(#[allow(dead_code)] MutexGuard<'static, ()>);
-
-impl Clock {
-    fn hold() -> Self {
-        static CLOCK: Mutex<()> = Mutex::new(());
-        Self(CLOCK.lock().unwrap_or_else(|error| error.into_inner()))
-    }
-
-    fn advance(&self, seconds: u32) {
-        sql(&format!(
-            "UPDATE rate_limits SET full_at = full_at - {seconds}"
-        ));
-    }
-}
-
 fn sign_in_request(identity: &Identity) -> SignInStartRequest {
     let start = ClientLogin::start(&mut OsRng, b"a guess").unwrap();
     SignInStartRequest {
@@ -684,24 +519,6 @@ fn sign_in_request(identity: &Identity) -> SignInStartRequest {
 
 fn try_sign_in(identity: &Identity) -> Result<SignInStartResponse, ApiError> {
     post(path::SIGN_IN_START, &sign_in_request(identity))
-}
-
-/// How long the server says to wait.
-fn wait<A: std::fmt::Debug>(result: Result<A, ApiError>) -> u32 {
-    match result {
-        Err(ApiError::RateLimited {
-            retry_after_seconds,
-        }) => retry_after_seconds,
-        other => panic!("not limited: {other:?}"),
-    }
-}
-
-/// Checks a wait. The tests themselves take a few seconds of it.
-fn assert_about(seconds: u32, expected: u32) {
-    assert!(
-        (expected.saturating_sub(30).max(1)..=expected).contains(&seconds),
-        "{seconds}, not about {expected}"
-    );
 }
 
 #[test]

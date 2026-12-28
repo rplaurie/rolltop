@@ -28,6 +28,7 @@ use subtle::ConstantTimeEq;
 
 use crate::api::{ApiResult, Failure, Server};
 use crate::db::{Attempt, AttemptKind, CurrentSession, NewAccount, token_hash};
+use crate::mailbox::Ended;
 use crate::random_bytes;
 use crate::rate_limit::{HOUR, Limit};
 use crate::secrets::LookupId;
@@ -144,6 +145,10 @@ pub async fn sign_out(
     _: SignOutRequest,
 ) -> ApiResult<SignOutResponse> {
     server.db.end_session(&session.token).await?;
+    server
+        .mailboxes
+        .disconnect(&session.account(), Ended::These(vec![session.hash()]))
+        .await;
     Ok(SignOutResponse {})
 }
 
@@ -341,7 +346,7 @@ impl Server {
     }
 
     /// Returns the only session that is left, and the wrapped vault key. Clears the
-    /// account's limits.
+    /// account's limits, and closes its live connections.
     async fn replace_password(
         &self,
         attempt: &Attempt,
@@ -360,6 +365,9 @@ impl Server {
             .await?
             .ok_or(ApiError::AttemptExpired)?;
         self.clear_account_limits(&account.lookup_id).await;
+        self.mailboxes
+            .disconnect(&session.account_id, Ended::All)
+            .await;
         Ok((session, stored_key(account.wrapped_vault_key)?))
     }
 }
