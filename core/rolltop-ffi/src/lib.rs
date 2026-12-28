@@ -1,5 +1,9 @@
 //! UniFFI surface of the Rolltop core. Swift sees only what this crate exports.
 
+mod vault;
+
+pub use vault::{Entry, EntryKind, Note, Vault, VaultError};
+
 uniffi::setup_scaffolding!();
 
 /// Version of the Rust core, shown in the app.

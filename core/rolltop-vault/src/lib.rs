@@ -1,14 +1,655 @@
 //! Local SQLite store of encrypted records.
+//!
+//! Each note and folder is one row `{id, kind, version, ciphertext}`. The
+//! ciphertext is a [`rolltop_crypto::seal_record`] of a JSON payload holding the
+//! title, the parent folder and, for notes, the Markdown body. Nothing else about a
+//! record is stored in the clear.
+//!
+//! Opening a vault decrypts every record once to build the folder tree and the
+//! search index in memory. Note bodies are read from SQLite and decrypted on
+//! demand.
 
-/// Name of this crate, for diagnostics.
-pub const CRATE_NAME: &str = env!("CARGO_PKG_NAME");
+mod search;
 
-#[cfg(test)]
-mod tests {
-    use super::*;
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
-    #[test]
-    fn crate_name() {
-        assert_eq!(CRATE_NAME, "rolltop-vault");
+use rolltop_crypto::{CryptoError, RecordKey, open_record, seal_record};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub use rolltop_crypto::{KEY_LEN, RecordKey as VaultKey};
+pub use uuid;
+
+use crate::search::SearchIndex;
+
+/// Most bytes of UTF-8 text a note may hold, title and body together (1 MiB).
+/// Folder titles have the same limit.
+pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
+
+/// SQLite `user_version` of the current schema.
+const SCHEMA_VERSION: i64 = 1;
+/// Record id and version under which the key check value is sealed. Real records
+/// use random v4 ids, which are never nil.
+const KEY_CHECK_ID: Uuid = Uuid::nil();
+const KEY_CHECK_PLAINTEXT: &[u8] = b"rolltop vault key check v1";
+
+/// Errors from vault operations.
+#[derive(Debug, thiserror::Error)]
+pub enum VaultError {
+    /// The key doesn't open this vault.
+    #[error("the key doesn't open this vault")]
+    WrongKey,
+    /// No record has this id.
+    #[error("no note or folder has id {0}")]
+    NotFound(Uuid),
+    /// The record is a note, but a folder was needed.
+    #[error("{0} is not a folder")]
+    NotAFolder(Uuid),
+    /// The record is a folder, but a note was needed.
+    #[error("{0} is not a note")]
+    NotANote(Uuid),
+    /// Moving `id` under `parent_id` would put a folder inside itself.
+    #[error("moving {id} under {parent_id} would put a folder inside itself")]
+    Cycle { id: Uuid, parent_id: Uuid },
+    /// The text is larger than [`MAX_NOTE_BYTES`].
+    #[error("the text is {size} bytes, over the limit of {limit}")]
+    TooLarge { size: usize, limit: usize },
+    /// The record's stored data failed authentication or doesn't parse: it was
+    /// changed outside the app or is damaged.
+    #[error("record {0} is damaged or was changed outside the app")]
+    Tampered(Uuid),
+    /// SQLite failed.
+    #[error("storage error: {0}")]
+    Storage(#[from] rusqlite::Error),
+}
+
+pub type Result<T, E = VaultError> = std::result::Result<T, E>;
+
+/// Whether a record is a note or a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Kind {
+    Note,
+    Folder,
+}
+
+impl Kind {
+    fn as_str(self) -> &'static str {
+        match self {
+            Kind::Note => "note",
+            Kind::Folder => "folder",
+        }
+    }
+
+    fn parse(s: &str) -> Option<Self> {
+        match s {
+            "note" => Some(Kind::Note),
+            "folder" => Some(Kind::Folder),
+            _ => None,
+        }
     }
 }
+
+/// A note or folder without the note body: what the sidebar and search show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    pub id: Uuid,
+    pub kind: Kind,
+    /// The containing folder, or `None` at the top level.
+    pub parent_id: Option<Uuid>,
+    pub title: String,
+    pub version: u64,
+}
+
+/// A note with its Markdown body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub id: Uuid,
+    pub parent_id: Option<Uuid>,
+    pub title: String,
+    pub body: String,
+    pub version: u64,
+}
+
+/// The plaintext inside a record's ciphertext.
+#[derive(Serialize, Deserialize)]
+struct Payload {
+    kind: Kind,
+    parent_id: Option<Uuid>,
+    title: String,
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    body: String,
+}
+
+/// In-memory metadata for one readable record.
+struct Node {
+    kind: Kind,
+    /// The parent as stored in the payload. Kept so rewriting a record doesn't
+    /// silently change it.
+    stored_parent: Option<Uuid>,
+    /// The parent used for listing: `stored_parent` if it is a readable folder and
+    /// doesn't form a cycle, else `None` (the top level).
+    parent: Option<Uuid>,
+    title: String,
+    version: u64,
+}
+
+/// An open, unlocked vault.
+pub struct Vault {
+    conn: Connection,
+    key: RecordKey,
+    nodes: HashMap<Uuid, Node>,
+    /// Records whose ciphertext failed authentication when the vault opened or
+    /// when read later.
+    unreadable: HashSet<Uuid>,
+    index: SearchIndex,
+}
+
+impl std::fmt::Debug for Vault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Vault")
+            .field("records", &self.nodes.len())
+            .finish_non_exhaustive()
+    }
+}
+
+fn check_size(title: &str, body: &str) -> Result<()> {
+    let size = title.len() + body.len();
+    if size > MAX_NOTE_BYTES {
+        return Err(VaultError::TooLarge {
+            size,
+            limit: MAX_NOTE_BYTES,
+        });
+    }
+    Ok(())
+}
+
+fn version_to_sql(version: u64) -> i64 {
+    i64::try_from(version).expect("record versions stay below 2^63")
+}
+
+impl Vault {
+    /// Opens the vault at `path`, creating it if the file doesn't exist.
+    ///
+    /// Fails with [`VaultError::WrongKey`] if the vault was created with another
+    /// key. Records that fail authentication don't stop the vault from opening:
+    /// they are left out and listed by [`Vault::unreadable_records`].
+    pub fn open(path: impl AsRef<Path>, key: RecordKey) -> Result<Self> {
+        let conn = Connection::open(path)?;
+        Self::from_connection(conn, key)
+    }
+
+    fn from_connection(mut conn: Connection, key: RecordKey) -> Result<Self> {
+        conn.pragma_update(None, "journal_mode", "WAL")?;
+        Self::migrate(&mut conn)?;
+        Self::check_key(&conn, &key)?;
+
+        let mut vault = Vault {
+            conn,
+            key,
+            nodes: HashMap::new(),
+            unreadable: HashSet::new(),
+            index: SearchIndex::default(),
+        };
+        vault.load()?;
+        Ok(vault)
+    }
+
+    fn migrate(conn: &mut Connection) -> Result<()> {
+        let version: i64 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
+        if version >= SCHEMA_VERSION {
+            return Ok(());
+        }
+        let tx = conn.transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS records (
+                 id BLOB PRIMARY KEY NOT NULL CHECK (length(id) = 16),
+                 kind TEXT NOT NULL CHECK (kind IN ('note', 'folder')),
+                 version INTEGER NOT NULL,
+                 ciphertext BLOB NOT NULL
+             ) WITHOUT ROWID;
+             CREATE TABLE IF NOT EXISTS meta (
+                 name TEXT PRIMARY KEY NOT NULL,
+                 value BLOB NOT NULL
+             ) WITHOUT ROWID;",
+        )?;
+        tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Verifies the key against the sealed check value, writing one if the vault
+    /// is new.
+    fn check_key(conn: &Connection, key: &RecordKey) -> Result<()> {
+        let stored: Option<Vec<u8>> = conn
+            .query_row(
+                "SELECT value FROM meta WHERE name = 'key_check'",
+                [],
+                |row| row.get(0),
+            )
+            .optional()?;
+        match stored {
+            Some(sealed) => match open_record(key, KEY_CHECK_ID.as_bytes(), 0, &sealed) {
+                Ok(plain) if plain == KEY_CHECK_PLAINTEXT => Ok(()),
+                _ => Err(VaultError::WrongKey),
+            },
+            None => {
+                let sealed = seal_record(key, KEY_CHECK_ID.as_bytes(), 0, KEY_CHECK_PLAINTEXT);
+                conn.execute(
+                    "INSERT INTO meta (name, value) VALUES ('key_check', ?1)",
+                    params![sealed],
+                )?;
+                Ok(())
+            }
+        }
+    }
+
+    /// Decrypts every record into the in-memory tree and search index.
+    fn load(&mut self) -> Result<()> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT id, kind, version, ciphertext FROM records")?;
+        let mut rows = stmt.query([])?;
+        while let Some(row) = rows.next()? {
+            let id_bytes: Vec<u8> = row.get(0)?;
+            let Ok(id) = Uuid::from_slice(&id_bytes) else {
+                continue;
+            };
+            let kind: String = row.get(1)?;
+            let version: i64 = row.get(2)?;
+            let sealed: Vec<u8> = row.get(3)?;
+            match decrypt_payload(&self.key, id, &kind, version, &sealed) {
+                Ok((payload, version)) => {
+                    self.index.insert(id, &payload.title, &payload.body);
+                    self.nodes.insert(
+                        id,
+                        Node {
+                            kind: payload.kind,
+                            stored_parent: payload.parent_id,
+                            parent: payload.parent_id,
+                            title: payload.title,
+                            version,
+                        },
+                    );
+                }
+                Err(_) => {
+                    self.unreadable.insert(id);
+                }
+            }
+        }
+        drop(rows);
+        drop(stmt);
+        self.repair_tree();
+        Ok(())
+    }
+
+    /// Puts records whose parent is missing, isn't a folder, or forms a cycle at
+    /// the top level, in memory only.
+    fn repair_tree(&mut self) {
+        let ids: Vec<Uuid> = self.nodes.keys().copied().collect();
+        for id in &ids {
+            let parent = self.nodes[id].parent;
+            if let Some(p) = parent {
+                if self.nodes.get(&p).is_none_or(|n| n.kind != Kind::Folder) {
+                    self.nodes.get_mut(id).unwrap().parent = None;
+                }
+            }
+        }
+        for id in &ids {
+            let mut seen = HashSet::from([*id]);
+            let mut current = *id;
+            while let Some(p) = self.nodes[&current].parent {
+                if !seen.insert(p) {
+                    // `current` closes a loop: detach it.
+                    self.nodes.get_mut(&current).unwrap().parent = None;
+                    break;
+                }
+                current = p;
+            }
+        }
+    }
+
+    fn entry(&self, id: Uuid, node: &Node) -> Entry {
+        Entry {
+            id,
+            kind: node.kind,
+            parent_id: node.parent,
+            title: node.title.clone(),
+            version: node.version,
+        }
+    }
+
+    fn node(&self, id: Uuid) -> Result<&Node> {
+        match self.nodes.get(&id) {
+            Some(node) => Ok(node),
+            None if self.unreadable.contains(&id) => Err(VaultError::Tampered(id)),
+            None => Err(VaultError::NotFound(id)),
+        }
+    }
+
+    fn require_folder(&self, id: Option<Uuid>) -> Result<()> {
+        if let Some(id) = id {
+            if self.node(id)?.kind != Kind::Folder {
+                return Err(VaultError::NotAFolder(id));
+            }
+        }
+        Ok(())
+    }
+
+    /// Reads and decrypts a record's payload from SQLite.
+    fn read_payload(&mut self, id: Uuid) -> Result<Payload> {
+        let expected = self.node(id)?.version;
+        let row: Option<(String, i64, Vec<u8>)> = self
+            .conn
+            .query_row(
+                "SELECT kind, version, ciphertext FROM records WHERE id = ?1",
+                params![id.as_bytes()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()?;
+        let Some((kind, version, sealed)) = row else {
+            return Err(VaultError::NotFound(id));
+        };
+        match decrypt_payload(&self.key, id, &kind, version, &sealed) {
+            Ok((payload, version)) if version == expected => Ok(payload),
+            _ => {
+                self.mark_unreadable(id);
+                Err(VaultError::Tampered(id))
+            }
+        }
+    }
+
+    fn mark_unreadable(&mut self, id: Uuid) {
+        self.nodes.remove(&id);
+        self.index.remove(id);
+        self.unreadable.insert(id);
+        for node in self.nodes.values_mut() {
+            if node.parent == Some(id) {
+                node.parent = None;
+            }
+        }
+    }
+
+    /// Seals `payload` as the next version of `id` (version 1 for a new record)
+    /// and writes it, then updates the in-memory state.
+    fn write(&mut self, id: Uuid, payload: Payload) -> Result<u64> {
+        let previous = self.nodes.get(&id).map(|n| n.version);
+        let version = previous.map_or(1, |v| v + 1);
+        let plain = serde_json::to_vec(&payload).expect("payload serializes");
+        let sealed = seal_record(&self.key, id.as_bytes(), version, &plain);
+        match previous {
+            None => {
+                self.conn.execute(
+                    "INSERT INTO records (id, kind, version, ciphertext) VALUES (?1, ?2, ?3, ?4)",
+                    params![
+                        id.as_bytes(),
+                        payload.kind.as_str(),
+                        version_to_sql(version),
+                        sealed
+                    ],
+                )?;
+            }
+            Some(prev) => {
+                let changed = self.conn.execute(
+                    "UPDATE records SET version = ?2, ciphertext = ?3 WHERE id = ?1 AND version = ?4",
+                    params![id.as_bytes(), version_to_sql(version), sealed, version_to_sql(prev)],
+                )?;
+                if changed != 1 {
+                    return Err(VaultError::Tampered(id));
+                }
+            }
+        }
+        self.index.insert(id, &payload.title, &payload.body);
+        self.nodes.insert(
+            id,
+            Node {
+                kind: payload.kind,
+                stored_parent: payload.parent_id,
+                parent: payload.parent_id,
+                title: payload.title,
+                version,
+            },
+        );
+        Ok(version)
+    }
+
+    /// Creates a folder under `parent_id`, or at the top level if `None`.
+    pub fn create_folder(&mut self, parent_id: Option<Uuid>, title: &str) -> Result<Entry> {
+        check_size(title, "")?;
+        self.require_folder(parent_id)?;
+        let id = Uuid::new_v4();
+        let payload = Payload {
+            kind: Kind::Folder,
+            parent_id,
+            title: title.to_owned(),
+            body: String::new(),
+        };
+        self.write(id, payload)?;
+        self.get_entry(id)
+    }
+
+    /// Creates a note under `parent_id`, or at the top level if `None`.
+    pub fn create_note(
+        &mut self,
+        parent_id: Option<Uuid>,
+        title: &str,
+        body: &str,
+    ) -> Result<Note> {
+        check_size(title, body)?;
+        self.require_folder(parent_id)?;
+        let id = Uuid::new_v4();
+        let payload = Payload {
+            kind: Kind::Note,
+            parent_id,
+            title: title.to_owned(),
+            body: body.to_owned(),
+        };
+        let version = self.write(id, payload)?;
+        Ok(Note {
+            id,
+            parent_id,
+            title: title.to_owned(),
+            body: body.to_owned(),
+            version,
+        })
+    }
+
+    /// Returns a note or folder without the note body.
+    pub fn get_entry(&self, id: Uuid) -> Result<Entry> {
+        let node = self.node(id)?;
+        Ok(self.entry(id, node))
+    }
+
+    /// Reads a note with its body, decrypting it from storage.
+    pub fn get_note(&mut self, id: Uuid) -> Result<Note> {
+        if self.node(id)?.kind != Kind::Note {
+            return Err(VaultError::NotANote(id));
+        }
+        let payload = self.read_payload(id)?;
+        let node = self.node(id)?;
+        Ok(Note {
+            id,
+            parent_id: node.parent,
+            title: payload.title,
+            body: payload.body,
+            version: node.version,
+        })
+    }
+
+    /// Replaces a note's title and body.
+    pub fn update_note(&mut self, id: Uuid, title: &str, body: &str) -> Result<Note> {
+        check_size(title, body)?;
+        let node = self.node(id)?;
+        if node.kind != Kind::Note {
+            return Err(VaultError::NotANote(id));
+        }
+        let (stored_parent, parent) = (node.stored_parent, node.parent);
+        let payload = Payload {
+            kind: Kind::Note,
+            parent_id: stored_parent,
+            title: title.to_owned(),
+            body: body.to_owned(),
+        };
+        let version = self.write(id, payload)?;
+        self.nodes.get_mut(&id).unwrap().parent = parent;
+        Ok(Note {
+            id,
+            parent_id: parent,
+            title: title.to_owned(),
+            body: body.to_owned(),
+            version,
+        })
+    }
+
+    /// Renames a folder.
+    pub fn rename_folder(&mut self, id: Uuid, title: &str) -> Result<Entry> {
+        check_size(title, "")?;
+        let node = self.node(id)?;
+        if node.kind != Kind::Folder {
+            return Err(VaultError::NotAFolder(id));
+        }
+        let (stored_parent, parent) = (node.stored_parent, node.parent);
+        let payload = Payload {
+            kind: Kind::Folder,
+            parent_id: stored_parent,
+            title: title.to_owned(),
+            body: String::new(),
+        };
+        self.write(id, payload)?;
+        self.nodes.get_mut(&id).unwrap().parent = parent;
+        self.get_entry(id)
+    }
+
+    /// Moves a note or folder under `parent_id`, or to the top level if `None`.
+    /// Refuses to move a folder into itself or into one of its descendants.
+    pub fn move_entry(&mut self, id: Uuid, parent_id: Option<Uuid>) -> Result<Entry> {
+        self.node(id)?;
+        self.require_folder(parent_id)?;
+        if let Some(target) = parent_id {
+            let mut current = Some(target);
+            while let Some(c) = current {
+                if c == id {
+                    return Err(VaultError::Cycle {
+                        id,
+                        parent_id: target,
+                    });
+                }
+                current = self.nodes[&c].parent;
+            }
+        }
+        let mut payload = self.read_payload(id)?;
+        payload.parent_id = parent_id;
+        self.write(id, payload)?;
+        self.get_entry(id)
+    }
+
+    /// Deletes a note, or a folder with everything inside it. Also removes records
+    /// listed by [`Vault::unreadable_records`].
+    pub fn delete(&mut self, id: Uuid) -> Result<()> {
+        if self.unreadable.contains(&id) {
+            self.conn
+                .execute("DELETE FROM records WHERE id = ?1", params![id.as_bytes()])?;
+            self.unreadable.remove(&id);
+            return Ok(());
+        }
+        self.node(id)?;
+        let mut doomed = vec![id];
+        let mut i = 0;
+        while i < doomed.len() {
+            let parent = doomed[i];
+            doomed.extend(
+                self.nodes
+                    .iter()
+                    .filter(|(_, n)| n.parent == Some(parent))
+                    .map(|(child, _)| *child),
+            );
+            i += 1;
+        }
+        let tx: Transaction<'_> = self.conn.transaction()?;
+        {
+            let mut stmt = tx.prepare("DELETE FROM records WHERE id = ?1")?;
+            for d in &doomed {
+                stmt.execute(params![d.as_bytes()])?;
+            }
+        }
+        tx.commit()?;
+        for d in doomed {
+            self.nodes.remove(&d);
+            self.index.remove(d);
+        }
+        Ok(())
+    }
+
+    /// Lists the notes and folders directly inside `parent_id`, or at the top level
+    /// if `None`: folders first, then by title, ignoring case.
+    pub fn list_children(&self, parent_id: Option<Uuid>) -> Result<Vec<Entry>> {
+        self.require_folder(parent_id)?;
+        let mut children: Vec<Entry> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.parent == parent_id)
+            .map(|(id, n)| self.entry(*id, n))
+            .collect();
+        sort_entries(&mut children);
+        Ok(children)
+    }
+
+    /// Full-text search over note titles and bodies and folder titles. Every word
+    /// of the query must match the start of a word in the record. Records matching
+    /// more query words in the title come first, then by title.
+    pub fn search(&self, query: &str) -> Vec<Entry> {
+        let mut hits: Vec<(usize, Entry)> = self
+            .index
+            .search(query)
+            .into_iter()
+            .filter_map(|(id, score)| self.nodes.get(&id).map(|n| (score, self.entry(id, n))))
+            .collect();
+        hits.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then_with(|| title_order(a, b)));
+        hits.into_iter().map(|(_, e)| e).collect()
+    }
+
+    /// Ids of records that failed authentication: changed outside the app or
+    /// damaged. They can be deleted with [`Vault::delete`].
+    pub fn unreadable_records(&self) -> Vec<Uuid> {
+        let mut ids: Vec<Uuid> = self.unreadable.iter().copied().collect();
+        ids.sort();
+        ids
+    }
+}
+
+fn title_order(a: &Entry, b: &Entry) -> std::cmp::Ordering {
+    a.title
+        .to_lowercase()
+        .cmp(&b.title.to_lowercase())
+        .then_with(|| a.id.cmp(&b.id))
+}
+
+fn sort_entries(entries: &mut [Entry]) {
+    entries.sort_by(|a, b| {
+        let folder_first = (a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder));
+        folder_first.then_with(|| title_order(a, b))
+    });
+}
+
+/// Authenticates and parses one stored record. The kind column must match the
+/// kind inside the ciphertext.
+fn decrypt_payload(
+    key: &RecordKey,
+    id: Uuid,
+    kind: &str,
+    version: i64,
+    sealed: &[u8],
+) -> Result<(Payload, u64), CryptoError> {
+    let version = u64::try_from(version).map_err(|_| CryptoError::Malformed)?;
+    let plain = open_record(key, id.as_bytes(), version, sealed)?;
+    let payload: Payload = serde_json::from_slice(&plain).map_err(|_| CryptoError::Malformed)?;
+    if Kind::parse(kind) != Some(payload.kind) {
+        return Err(CryptoError::Malformed);
+    }
+    Ok((payload, version))
+}
+
+#[cfg(test)]
+mod tests;

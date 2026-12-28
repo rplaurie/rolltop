@@ -5,3 +5,10 @@ module_name = "RolltopCore"
 ffi_module_name = "RolltopCoreFFI"
 ffi_module_filename = "RolltopCoreFFI"
 generate_module_map = false
+
+# Record ids cross the FFI as strings and appear in Swift as Foundation UUIDs.
+[bindings.swift.custom_types.Uuid]
+type_name = "UUID"
+imports = ["Foundation"]
+lift = "UUID(uuidString: {})!"
+lower = "{}.uuidString"
