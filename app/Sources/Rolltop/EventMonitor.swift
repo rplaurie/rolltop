@@ -43,27 +43,6 @@ struct EventMonitor: NSViewRepresentable {
 }
 
 extension View {
-    /// Calls `action` after a click on the row that is already selected in the
-    /// window's sidebar. It only watches the click: a gesture on the rows would
-    /// keep the sidebar from selecting and dragging them.
-    func onClickOfSelectedRow(perform action: @escaping @MainActor () -> Void) -> some View {
-        background(EventMonitor(events: .leftMouseDown) { press in
-            if press.clickCount == 1, press.shortcutModifiers.isEmpty, isOnSelectedRow(press) {
-                let start = press.locationInWindow
-                // The sidebar follows the mouse in a run loop mode of its own, so
-                // this runs once the button is up or the row is being dragged.
-                RunLoop.main.perform(inModes: [.default]) {
-                    MainActor.assumeIsolated {
-                        guard let last = NSApp.currentEvent, last.type == .leftMouseUp else { return }
-                        let end = last.locationInWindow
-                        if abs(end.x - start.x) < 4, abs(end.y - start.y) < 4 { action() }
-                    }
-                }
-            }
-            return false
-        })
-    }
-
     /// Calls `action` for Return and the down arrow while the window's search field
     /// has the keyboard focus. `action` returns whether it used the key.
     func onLeavingSearchField(isFocused: Bool, perform action: @escaping () -> Bool) -> some View {
@@ -76,22 +55,6 @@ extension View {
             return action()
         })
     }
-}
-
-@MainActor
-private func isOnSelectedRow(_ event: NSEvent) -> Bool {
-    guard let content = event.window?.contentView, let frame = content.superview,
-          var view = content.hitTest(frame.convert(event.locationInWindow, from: nil))
-    else { return false }
-    while !(view is NSTableView) {
-        // The triangle that opens and closes a folder.
-        if view is NSButton { return false }
-        guard let superview = view.superview else { return false }
-        view = superview
-    }
-    guard let table = view as? NSTableView else { return false }
-    let row = table.row(at: table.convert(event.locationInWindow, from: nil))
-    return row >= 0 && row == table.selectedRow
 }
 
 private extension NSEvent {

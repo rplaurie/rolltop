@@ -40,7 +40,7 @@ struct SidebarView: View {
         .background(Color(nsColor: Palette.sidebar))
         // The list reports only clicks that change the selection. This one returns
         // from the open note, or from a search.
-        .onClickOfSelectedRow { if model.renamingID == nil { model.selectSidebar(model.sidebarSelection) } }
+        .onClickOfSelectedRow(isIgnored: model.renamingID != nil) { model.selectSidebar(model.sidebarSelection) }
         .focused(focusedPane, equals: .sidebar)
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search")
         .searchFocused(focusedPane, equals: .search)

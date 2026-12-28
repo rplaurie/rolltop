@@ -97,7 +97,7 @@ Whenever `server/migrations/` has new `.sql` files, apply them before deploying:
 
 The window has two panes. The navigation pane has the search field, All Notes, Recent Notes (the 20 most recently edited), the folders, and the Inbox and Sent placeholders for the mailbox. The main pane lists the notes of what is selected there, with the dates they were created and edited. A folder lists only the notes directly in it.
 
-Clicking a note opens it in place of the list. The back button or ⌘[ saves it and returns to the list, at the same place.
+Clicking a note opens it in place of the list. The back button or ⌘[ saves it and returns to the list, at the same place. So does a click on the selected row of the navigation pane; a click on another row saves it and shows that row's list.
 
 The control at the top right of the list, or View > Sort By, sorts by last edited, date created or title. Choosing the current one again reverses the order. One choice applies to All Notes and every folder. Recent Notes always has the newest edit first, and search results the best match.
 
