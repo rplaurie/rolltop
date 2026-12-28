@@ -1,7 +1,11 @@
 //! UniFFI surface of the Rolltop core. Swift sees only what this crate exports.
 
+mod account;
 mod vault;
 
+pub use account::{
+    AccountClient, AccountError, AccountField, AccountSession, PendingSignUp, SignedIn,
+};
 pub use vault::{Entry, EntryKind, Note, Vault, VaultError};
 
 uniffi::setup_scaffolding!();

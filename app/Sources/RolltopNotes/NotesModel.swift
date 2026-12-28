@@ -365,6 +365,15 @@ public final class NotesModel {
         return true
     }
 
+    /// Saves everything and closes the vault. This model is of no use after that. Returns
+    /// false, with the vault still open, if the open note can't be saved.
+    func closeVault() -> Bool {
+        commitRenaming()
+        guard save() else { return false }
+        vault.close()
+        return true
+    }
+
     private func cancelTimers() {
         pauseTimer?.cancel()
         deadlineTimer?.cancel()
@@ -567,6 +576,8 @@ public final class NotesModel {
             return "The stored copy is damaged or was changed by another program."
         case VaultError.NotFound:
             return "It’s no longer in the vault."
+        case VaultError.Closed:
+            return "Your notes are closed for a moment, while they move to your account."
         case VaultError.Storage(let message):
             return "The vault file couldn’t be read or written: \(message)."
         default:

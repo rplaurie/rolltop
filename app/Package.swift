@@ -23,7 +23,8 @@ let package = Package(
             name: "RolltopCore",
             dependencies: ["RolltopCoreFFI"],
             swiftSettings: [.swiftLanguageMode(.v5)],
-            linkerSettings: [.unsafeFlags(["-L", rustLibDir])]
+            // Security: the Rust core uses macOS's own TLS.
+            linkerSettings: [.unsafeFlags(["-L", rustLibDir]), .linkedFramework("Security")]
         ),
         // The Markdown note editor. Its parsing and editing logic is plain
         // Swift, so RolltopEditorTests covers it without a UI.

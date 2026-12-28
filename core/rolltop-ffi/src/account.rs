@@ -1,0 +1,480 @@
+//! Accounts, for Swift.
+//!
+//! The `async` methods do their work on a thread of their own, so Swift can call them
+//! from the main thread. Swift keeps the [`AccountSession`] in the Keychain; Rust never
+//! touches the Keychain, and logs nothing.
+
+use std::sync::{Arc, Mutex, PoisonError};
+use std::thread;
+
+use futures_channel::oneshot;
+use rolltop_client as core;
+use rolltop_crypto::{RecoveryKey, RecoveryKeyError};
+use rolltop_wire::account::{Session, SessionToken};
+use rolltop_wire::{Address, ApiError, Field, Identity, Name, RuleError};
+use zeroize::Zeroizing;
+
+use crate::vault::vault_key;
+
+/// One of the two fields that say who an account belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+pub enum AccountField {
+    Name,
+    Address,
+}
+
+impl From<Field> for AccountField {
+    fn from(field: Field) -> Self {
+        match field {
+            Field::Name => Self::Name,
+            Field::Address => Self::Address,
+        }
+    }
+}
+
+/// Why something with an account failed. Except for `Unconfirmed`, nothing was created
+/// or changed.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
+pub enum AccountError {
+    /// Lengths don't count spaces and invisible characters.
+    #[error("the {field:?} needs at least {min} characters and has {actual}")]
+    TooShort {
+        field: AccountField,
+        min: u32,
+        actual: u32,
+    },
+    #[error("the {field:?} can have at most {max} characters and has {actual}")]
+    TooLong {
+        field: AccountField,
+        max: u32,
+        actual: u32,
+    },
+    /// `code_point` can't be used in a name or an address.
+    #[error("the {field:?} contains U+{code_point:04X}")]
+    UnsupportedCharacter {
+        field: AccountField,
+        code_point: u32,
+    },
+    /// A recovery key has 24 words.
+    #[error("the recovery key has {count} words")]
+    RecoveryKeyWordCount { count: u32 },
+    /// Counted from 1.
+    #[error("word {position} isn't a recovery key word")]
+    RecoveryKeyUnknownWord { position: u32 },
+    /// Every word exists, but some are mistaken or out of place.
+    #[error("the recovery key's words don't belong together")]
+    RecoveryKeyMistyped,
+
+    /// Sign-up: the name and address already have an account.
+    #[error("the name and address already have an account")]
+    IdentityTaken,
+    /// Finishing a sign-up: someone else took the name and address while the user was
+    /// saving the recovery key. No account was created and that key is worthless.
+    #[error("someone else has just taken the name and address")]
+    TakenMeanwhile,
+    /// The sign-up was cancelled or is already finished.
+    #[error("the sign-up is over")]
+    SignUpOver,
+    /// The name, address or password is wrong, or there is no such account. For a
+    /// password change: the current password is wrong.
+    #[error("the name, address or password is wrong")]
+    WrongPassword,
+    /// The name, address or recovery key is wrong, or there is no such account.
+    #[error("the name, address or recovery key is wrong")]
+    WrongRecoveryKey,
+    /// The user must sign in again: another Mac changed the password, for example.
+    #[error("the session has ended")]
+    SessionEnded,
+    #[error("too many attempts; wait {retry_after_seconds} seconds")]
+    RateLimited { retry_after_seconds: u32 },
+
+    /// The server couldn't be reached or stopped answering.
+    #[error("the server can't be reached: {message}")]
+    Connection { message: String },
+    /// The connection failed when it may already have worked: the account may exist, or
+    /// the password may be the new one. Finishing the sign-up again or signing in
+    /// settles it.
+    #[error("the connection was lost before the server confirmed")]
+    Unconfirmed,
+    /// The server has a problem, or has turned accounts off.
+    #[error("accounts aren't available right now")]
+    Unavailable,
+    /// The server's answer made no sense, perhaps because this app is too old.
+    #[error("the server gave an unexpected answer")]
+    UnexpectedAnswer,
+    /// The server's address isn't `https://host`.
+    #[error("the server's address can't be used")]
+    InvalidServer,
+    /// The vault key isn't 32 bytes long, or the session is malformed.
+    #[error("a stored key or session is malformed")]
+    Malformed,
+}
+
+/// Lengths of text fit easily.
+fn small(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
+}
+
+impl From<core::Error> for AccountError {
+    fn from(error: core::Error) -> Self {
+        use core::Error as E;
+        match error {
+            E::Rule(error) => error.into(),
+            E::RecoveryKey(error) => error.into(),
+            E::Api(error) => match error {
+                ApiError::IdentityTaken => Self::IdentityTaken,
+                ApiError::InvalidCredentials => Self::WrongPassword,
+                ApiError::InvalidRecovery => Self::WrongRecoveryKey,
+                ApiError::Unauthorized => Self::SessionEnded,
+                ApiError::RateLimited {
+                    retry_after_seconds,
+                } => Self::RateLimited {
+                    retry_after_seconds,
+                },
+                // An attempt lasts minutes, so only a very slow connection gets here.
+                ApiError::AttemptExpired => Self::Connection {
+                    message: error.to_string(),
+                },
+                ApiError::Unavailable | ApiError::Internal => Self::Unavailable,
+                // The last is about records, not accounts.
+                ApiError::InvalidRequest | ApiError::Unknown | ApiError::CursorAhead => {
+                    Self::UnexpectedAnswer
+                }
+            },
+            E::TakenMeanwhile => Self::TakenMeanwhile,
+            E::Connection(message) => Self::Connection { message },
+            E::Unconfirmed => Self::Unconfirmed,
+            E::UnexpectedAnswer => Self::UnexpectedAnswer,
+            E::InvalidServer => Self::InvalidServer,
+        }
+    }
+}
+
+impl From<RuleError> for AccountError {
+    fn from(error: RuleError) -> Self {
+        match error {
+            RuleError::TooShort { field, min, actual } => Self::TooShort {
+                field: field.into(),
+                min: small(min),
+                actual: small(actual),
+            },
+            RuleError::TooLong { field, max, actual } => Self::TooLong {
+                field: field.into(),
+                max: small(max),
+                actual: small(actual),
+            },
+            RuleError::UnsupportedCharacter { field, character } => Self::UnsupportedCharacter {
+                field: field.into(),
+                code_point: character.into(),
+            },
+        }
+    }
+}
+
+impl From<RecoveryKeyError> for AccountError {
+    fn from(error: RecoveryKeyError) -> Self {
+        match error {
+            RecoveryKeyError::WordCount(count) => Self::RecoveryKeyWordCount {
+                count: small(count),
+            },
+            RecoveryKeyError::UnknownWord(position) => Self::RecoveryKeyUnknownWord {
+                position: small(position),
+            },
+            RecoveryKeyError::Checksum => Self::RecoveryKeyMistyped,
+        }
+    }
+}
+
+type Result<T, E = AccountError> = std::result::Result<T, E>;
+
+/// A signed-in account. All of it is secret: keep it in the Keychain and don't log it.
+#[derive(Clone, PartialEq, Eq, uniffi::Record)]
+pub struct AccountSession {
+    /// The name as the user typed it, without spaces around it.
+    pub name: String,
+    pub account_id: String,
+    /// What the server knows the name and address by.
+    pub identity: String,
+    pub token: String,
+}
+
+/// The result of signing in or resetting the password.
+#[derive(Clone, uniffi::Record)]
+pub struct SignedIn {
+    pub session: AccountSession,
+    /// The key that all of the account's notes are encrypted with. Move the vault on
+    /// this Mac to it before keeping the session.
+    pub vault_key: Vec<u8>,
+}
+
+/// Who is signing up or in.
+struct Person {
+    name: String,
+    identity: Identity,
+}
+
+impl Person {
+    fn new(name: &str, address: &str) -> Result<Self> {
+        Ok(Self {
+            identity: Identity::of(&Name::new(name)?, &Address::new(address)?),
+            name: name.trim().to_owned(),
+        })
+    }
+
+    fn session(&self, session: &Session) -> AccountSession {
+        AccountSession {
+            name: self.name.clone(),
+            account_id: session.account_id.to_text(),
+            identity: self.identity.to_text(),
+            token: session.token.to_text(),
+        }
+    }
+
+    fn signed_in(&self, signed_in: &core::SignedIn) -> SignedIn {
+        SignedIn {
+            session: self.session(&signed_in.session),
+            vault_key: signed_in.vault_key.as_bytes().to_vec(),
+        }
+    }
+}
+
+fn token_of(session: &AccountSession) -> Result<SessionToken> {
+    SessionToken::from_text(&session.token).ok_or(AccountError::Malformed)
+}
+
+/// Runs `work` on a new thread. It goes on to the end even if Swift stops waiting.
+async fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    let (sender, receiver) = oneshot::channel();
+    thread::spawn(move || {
+        let _ = sender.send(work());
+    });
+    receiver.await.expect("the thread doesn't panic")
+}
+
+/// Creates and signs in to accounts.
+#[derive(uniffi::Object)]
+pub struct AccountClient {
+    client: Arc<core::Client>,
+}
+
+#[uniffi::export]
+impl AccountClient {
+    /// Uses Rolltop's server.
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Self::with_server(core::DEFAULT_SERVER.to_owned()).expect("the address is valid")
+    }
+
+    /// Uses a server for tests. It needs HTTPS, unless it is on this Mac.
+    #[uniffi::constructor]
+    pub fn with_server(url: String) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self {
+            client: Arc::new(core::Client::new(&url)?),
+        }))
+    }
+
+    /// The first half of signing up: checks that the name and address are free and makes
+    /// the recovery key. Creates nothing yet. `vault_key` is the key of the notes on
+    /// this Mac, which stay as they are.
+    pub async fn prepare_sign_up(
+        &self,
+        name: String,
+        address: String,
+        password: String,
+        vault_key: Vec<u8>,
+    ) -> Result<Arc<PendingSignUp>> {
+        let password = Zeroizing::new(password);
+        let vault_key = self::vault_key(vault_key).map_err(|_| AccountError::Malformed)?;
+        let client = self.client.clone();
+        in_background(move || {
+            let person = Person::new(&name, &address)?;
+            let pending = client.prepare_sign_up(
+                person.identity.clone(),
+                core::Password::new(&password),
+                &vault_key,
+            )?;
+            Ok(Arc::new(PendingSignUp {
+                client,
+                person,
+                pending: Mutex::new(Some(Arc::new(pending))),
+            }))
+        })
+        .await
+    }
+
+    pub async fn sign_in(
+        &self,
+        name: String,
+        address: String,
+        password: String,
+    ) -> Result<SignedIn> {
+        let password = Zeroizing::new(password);
+        let client = self.client.clone();
+        in_background(move || {
+            let person = Person::new(&name, &address)?;
+            let result = client.sign_in(&person.identity, &core::Password::new(&password))?;
+            Ok(person.signed_in(&result))
+        })
+        .await
+    }
+
+    /// Ends the session on the server. Forget the session whatever this returns: without
+    /// its token, nobody can use it.
+    pub async fn sign_out(&self, session: AccountSession) -> Result<()> {
+        let client = self.client.clone();
+        in_background(move || Ok(client.sign_out(&token_of(&session)?)?)).await
+    }
+
+    /// Returns the session to keep instead of the old one. Signs out the user's other
+    /// Macs.
+    pub async fn change_password(
+        &self,
+        session: AccountSession,
+        current: String,
+        new: String,
+    ) -> Result<AccountSession> {
+        let (current, new) = (Zeroizing::new(current), Zeroizing::new(new));
+        let client = self.client.clone();
+        in_background(move || {
+            let person = Person {
+                identity: Identity::from_text(&session.identity).ok_or(AccountError::Malformed)?,
+                name: session.name.clone(),
+            };
+            let changed = client.change_password(
+                &person.identity,
+                &token_of(&session)?,
+                &core::Password::new(&current),
+                &core::Password::new(&new),
+            )?;
+            Ok(person.session(&changed))
+        })
+        .await
+    }
+
+    /// Sets a new password with the 24 words and signs in. Signs out the user's other
+    /// Macs. The recovery key keeps working.
+    pub async fn reset_password(
+        &self,
+        name: String,
+        address: String,
+        recovery_key: String,
+        new_password: String,
+    ) -> Result<SignedIn> {
+        let (recovery_key, new) = (Zeroizing::new(recovery_key), Zeroizing::new(new_password));
+        let client = self.client.clone();
+        in_background(move || {
+            let person = Person::new(&name, &address)?;
+            let recovery_key = RecoveryKey::parse(&recovery_key)?;
+            let new = core::Password::new(&new);
+            let result = client.reset_password(&person.identity, &recovery_key, &new)?;
+            Ok(person.signed_in(&result))
+        })
+        .await
+    }
+}
+
+/// A sign-up whose account doesn't exist yet. It holds the password and the new keys, in
+/// memory only, and wipes them once it is finished, cancelled or released.
+#[derive(uniffi::Object)]
+pub struct PendingSignUp {
+    client: Arc<core::Client>,
+    person: Person,
+    /// `None` once it is over.
+    pending: Mutex<Option<Arc<core::PendingSignUp>>>,
+}
+
+impl PendingSignUp {
+    fn pending(&self) -> Result<Arc<core::PendingSignUp>> {
+        let pending = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        pending.clone().ok_or(AccountError::SignUpOver)
+    }
+}
+
+#[uniffi::export]
+impl PendingSignUp {
+    /// The 24 words, with spaces between them. The user must save them before `finish`,
+    /// because nobody can ever show them again.
+    pub fn recovery_key(&self) -> Result<String> {
+        Ok(self.pending()?.recovery_phrase().to_string())
+    }
+
+    /// Creates the account. There is no time limit. If the connection fails, this tries
+    /// again for up to a minute.
+    ///
+    /// It can be called again after any error but `TakenMeanwhile`. After `Unconfirmed`
+    /// the user can also sign in later, with the same name, address and password.
+    pub async fn finish(&self) -> Result<AccountSession> {
+        let pending = self.pending()?;
+        let client = self.client.clone();
+        let result = in_background(move || Ok(pending.finish(&client)?)).await;
+        if matches!(result, Ok(_) | Err(AccountError::TakenMeanwhile)) {
+            self.cancel();
+        }
+        Ok(self.person.session(&result?))
+    }
+
+    /// Forgets the password and the keys.
+    pub fn cancel(&self) {
+        *self.pending.lock().unwrap_or_else(PoisonError::into_inner) = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use futures_executor::block_on;
+
+    use super::*;
+
+    /// Every address is refused or unreachable, so nothing leaves this Mac.
+    #[test]
+    fn mistakes_are_found_without_a_server() {
+        assert!(matches!(
+            AccountClient::with_server("http://example.com".into()),
+            Err(AccountError::InvalidServer)
+        ));
+        let client = AccountClient::with_server("http://127.0.0.1:1".into()).unwrap();
+        let address = "12 St James's Square";
+        let sign_in = |name: &str, address: &str| {
+            block_on(client.sign_in(name.into(), address.into(), "password".into())).err()
+        };
+        assert_eq!(
+            sign_in(" A d a ", address),
+            Some(AccountError::TooShort {
+                field: AccountField::Name,
+                min: 4,
+                actual: 3
+            })
+        );
+        assert_eq!(
+            sign_in("Ada Lovelace", "London\0"),
+            Some(AccountError::UnsupportedCharacter {
+                field: AccountField::Address,
+                code_point: 0
+            })
+        );
+        assert!(matches!(
+            sign_in("Ada Lovelace", address),
+            Some(AccountError::Connection { .. })
+        ));
+
+        let reset = |words: &str| {
+            let name = "Ada Lovelace".into();
+            block_on(client.reset_password(name, address.into(), words.into(), "new".into())).err()
+        };
+        let almost = "abandon ".repeat(23);
+        assert_eq!(
+            reset(&almost),
+            Some(AccountError::RecoveryKeyWordCount { count: 23 })
+        );
+        assert_eq!(
+            reset(&(almost.clone() + "arrt")),
+            Some(AccountError::RecoveryKeyUnknownWord { position: 24 })
+        );
+        assert_eq!(
+            reset(&(almost + "zoo")),
+            Some(AccountError::RecoveryKeyMistyped)
+        );
+    }
+}

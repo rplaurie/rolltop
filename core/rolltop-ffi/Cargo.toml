@@ -13,11 +13,17 @@ crate-type = ["lib", "staticlib"]
 name = "rolltop_ffi"
 
 [dependencies]
+futures-channel = "0.3.34"
+rolltop-client.workspace = true
+rolltop-crypto.workspace = true
 rolltop-vault = { version = "0.1.0", path = "../rolltop-vault" }
+rolltop-wire.workspace = true
 thiserror = "2.0.27"
 uniffi.workspace = true
 uuid = "1.26.1"
 zeroize = "1.9.2"
 
 [dev-dependencies]
+futures-executor = "0.3.34"
+serde_json = "1.0.157"
 tempfile = "3.27.0"

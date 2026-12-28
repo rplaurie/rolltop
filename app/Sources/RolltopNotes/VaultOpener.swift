@@ -37,7 +37,13 @@ public enum VaultOpenError: Error, Equatable {
 
 /// Opens the vault file with the key from a key store. On first launch it makes
 /// both.
-public struct VaultOpener {
+///
+/// Signing in can move the vault to the account's key. The key store and the vault
+/// can't change in one step, so `changeKey` first saves the new key as the next one, then
+/// changes the vault, then the current key, and last deletes the next key. If that is
+/// interrupted anywhere, `open` finds a next key and puts things right. The documentation
+/// of `change_key` in rolltop-vault goes through every case.
+public struct VaultOpener: Sendable {
     public let vaultURL: URL
     private let keyStore: any VaultKeyStore
 
@@ -54,17 +60,99 @@ public struct VaultOpener {
         )
     }
 
-    /// A new key is made only when there is neither a key nor a vault file.
+    /// Opens the vault, after finishing or undoing a change of key that was interrupted.
+    /// Nothing else may have it open then.
     public func open() throws(VaultOpenError) -> Vault {
-        let key: Data
-        if let stored = try loadKey() {
-            key = stored
-        } else if FileManager.default.fileExists(atPath: vaultURL.path) {
-            throw .missingKey
-        } else {
-            key = try createKey()
+        guard let nextKey = try useStore({ try keyStore.loadNextKey() }) else {
+            return try openWithCurrentKey()
         }
+        let failure: VaultOpenError
+        do {
+            let vault = try openWithCurrentKey()
+            // The vault never changed, or everything did. If deleting fails, the next
+            // launch tries again.
+            try? keyStore.deleteNextKey()
+            return vault
+        } catch {
+            // Other errors say nothing about which key is right.
+            guard error == .wrongKey || error == .missingKey else { throw error }
+            failure = error
+        }
+        do {
+            let vault = try openFile(key: nextKey)
+            try makeCurrent(nextKey)
+            return vault
+        } catch {
+            throw error == .wrongKey ? failure : error
+        }
+    }
 
+    /// The key that opens the vault, once `open` has succeeded.
+    func currentKey() throws(VaultOpenError) -> Data? {
+        try useStore { try keyStore.loadKey() }
+    }
+
+    /// Moves the vault to `newKey`. Takes time with many notes. Nothing may have the
+    /// vault open, and afterwards nothing does.
+    ///
+    /// If this fails or the app quits meanwhile, `open` still opens the vault with all
+    /// its notes. Call `open` before anything else then.
+    ///
+    /// Also helps if the key store has lost the vault's key and `newKey` is that key.
+    func changeKey(to newKey: Data) throws(VaultOpenError) {
+        let vault: Vault
+        do {
+            vault = try open()
+        } catch {
+            guard error == .missingKey else { throw error }
+            do {
+                try openFile(key: newKey).close()
+            } catch {
+                throw error == .wrongKey ? .missingKey : error
+            }
+            return try makeCurrent(newKey)
+        }
+        defer { vault.close() }
+        guard try currentKey() != newKey else { return }
+
+        let savedKey = try useStore {
+            try keyStore.saveNextKey(newKey)
+            return try keyStore.loadNextKey()
+        }
+        // Encrypt nothing with a key that can't be read back.
+        guard savedKey == newKey else { throw .keyStore("The new key couldn’t be read back.") }
+        do {
+            try vault.changeKey(newKey: newKey)
+        } catch {
+            throw Self.openError(error)
+        }
+        try makeCurrent(newKey)
+    }
+
+    /// Stores the key that opens the vault as the current one. If this fails, the next
+    /// key is still there.
+    private func makeCurrent(_ key: Data) throws(VaultOpenError) {
+        let savedKey = try useStore {
+            if try keyStore.loadKey() == nil {
+                try keyStore.saveKey(key)
+            } else {
+                try keyStore.replaceKey(with: key)
+            }
+            return try keyStore.loadKey()
+        }
+        guard savedKey == key else { throw .keyStore("The new key couldn’t be read back.") }
+        // If this fails, the next launch tries again.
+        try? keyStore.deleteNextKey()
+    }
+
+    /// A new key is made only when there is neither a key nor a vault file.
+    private func openWithCurrentKey() throws(VaultOpenError) -> Vault {
+        if let stored = try currentKey() { return try openFile(key: stored) }
+        guard !FileManager.default.fileExists(atPath: vaultURL.path) else { throw .missingKey }
+        return try openFile(key: createKey())
+    }
+
+    private func openFile(key: Data) throws(VaultOpenError) -> Vault {
         do {
             try FileManager.default.createDirectory(
                 at: vaultURL.deletingLastPathComponent(),
@@ -72,18 +160,22 @@ public struct VaultOpener {
                 attributes: [.posixPermissions: 0o700]
             )
             return try Vault.open(path: vaultURL.path, key: key)
-        } catch VaultError.WrongKey, VaultError.InvalidKey {
-            throw .wrongKey
-        } catch VaultError.Storage(let message) {
-            throw .storage(message)
         } catch {
-            throw .storage(error.localizedDescription)
+            throw Self.openError(error)
         }
     }
 
-    private func loadKey() throws(VaultOpenError) -> Data? {
+    private static func openError(_ error: any Error) -> VaultOpenError {
+        switch error {
+        case VaultError.WrongKey, VaultError.InvalidKey: .wrongKey
+        case VaultError.Storage(let message): .storage(message)
+        default: .storage(error.localizedDescription)
+        }
+    }
+
+    private func useStore<T>(_ body: () throws -> T) throws(VaultOpenError) -> T {
         do {
-            return try keyStore.loadKey()
+            return try body()
         } catch {
             throw .keyStore(error.localizedDescription)
         }
@@ -93,13 +185,9 @@ public struct VaultOpener {
         // SystemRandomNumberGenerator is cryptographically secure on macOS.
         var random = SystemRandomNumberGenerator()
         let key = Data((0..<32).map { _ in UInt8.random(in: .min ... .max, using: &random) })
-        do {
-            try keyStore.saveKey(key)
-        } catch {
-            throw .keyStore(error.localizedDescription)
-        }
+        try useStore { try keyStore.saveKey(key) }
         // Encrypt nothing with a key that can't be read back.
-        guard try loadKey() == key else { throw .keyStore("The new key couldn’t be read back.") }
+        guard try currentKey() == key else { throw .keyStore("The new key couldn’t be read back.") }
         return key
     }
 }

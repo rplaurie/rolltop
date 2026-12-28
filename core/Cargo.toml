@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = [
+    "rolltop-client",
     "rolltop-crypto",
     "rolltop-protocol",
     "rolltop-vault",
@@ -21,6 +22,7 @@ publish = false
 # repository = "https://..."
 
 [workspace.dependencies]
+rolltop-client = { path = "rolltop-client" }
 rolltop-crypto = { path = "rolltop-crypto" }
 rolltop-protocol = { path = "rolltop-protocol" }
 rolltop-vault = { path = "rolltop-vault" }

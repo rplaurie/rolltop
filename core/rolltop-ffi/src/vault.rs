@@ -3,6 +3,7 @@
 //! Swift reads the vault key from the Keychain and passes it to [`Vault::open`];
 //! Rust never touches the Keychain. Ids are `UUID` in Swift (see `uniffi.toml`).
 
+use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
@@ -42,6 +43,9 @@ pub enum VaultError {
     /// The record was changed outside the app or is damaged.
     #[error("record {id} is damaged or was changed outside the app")]
     Tampered { id: Uuid },
+    /// `close` was called before.
+    #[error("the vault is closed")]
+    Closed,
     /// SQLite failed, e.g. the disk is full or the file isn't a vault.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -146,11 +150,36 @@ fn entries(list: Vec<core::Entry>) -> Vec<Entry> {
 /// An open, unlocked vault. Safe to share between threads; calls are serialized.
 #[derive(uniffi::Object)]
 pub struct Vault {
-    inner: Mutex<core::Vault>,
+    /// `None` once closed.
+    inner: Mutex<Option<core::Vault>>,
+}
+
+/// An open vault, locked for one call.
+struct OpenVault<'a>(MutexGuard<'a, Option<core::Vault>>);
+
+impl Deref for OpenVault<'_> {
+    type Target = core::Vault;
+    fn deref(&self) -> &core::Vault {
+        self.0.as_ref().expect("checked when it was locked")
+    }
+}
+
+impl DerefMut for OpenVault<'_> {
+    fn deref_mut(&mut self) -> &mut core::Vault {
+        self.0.as_mut().expect("checked when it was locked")
+    }
 }
 
 impl Vault {
-    fn lock(&self) -> MutexGuard<'_, core::Vault> {
+    fn lock(&self) -> Result<OpenVault<'_>, VaultError> {
+        let guard = self.lock_any();
+        if guard.is_none() {
+            return Err(VaultError::Closed);
+        }
+        Ok(OpenVault(guard))
+    }
+
+    fn lock_any(&self) -> MutexGuard<'_, Option<core::Vault>> {
         // A panic mid-call can't leave SQLite inconsistent, so keep going.
         self.inner
             .lock()
@@ -158,20 +187,41 @@ impl Vault {
     }
 }
 
+/// Reads a vault key from Swift and wipes the copy.
+pub(crate) fn vault_key(mut key: Vec<u8>) -> Result<core::VaultKey, VaultError> {
+    let length = u32::try_from(key.len()).unwrap_or(u32::MAX);
+    let parsed = core::VaultKey::from_slice(&key);
+    key.zeroize();
+    parsed.map_err(|_| VaultError::InvalidKey { length })
+}
+
 #[uniffi::export]
 impl Vault {
     /// Opens the vault file at `path`, creating it if it doesn't exist. `key` is
     /// the 32-byte vault key; this function wipes its copy after use.
     #[uniffi::constructor]
-    pub fn open(path: String, mut key: Vec<u8>) -> Result<Arc<Self>, VaultError> {
-        let length = u32::try_from(key.len()).unwrap_or(u32::MAX);
-        let parsed = core::VaultKey::from_slice(&key);
-        key.zeroize();
-        let key = parsed.map_err(|_| VaultError::InvalidKey { length })?;
-        let vault = core::Vault::open(path, key)?;
+    pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, VaultError> {
+        let vault = core::Vault::open(path, vault_key(key)?)?;
         Ok(Arc::new(Self {
-            inner: Mutex::new(vault),
+            inner: Mutex::new(Some(vault)),
         }))
+    }
+
+    /// Encrypts everything again with `new_key`, in one step: afterwards only
+    /// `new_key` opens the file, or after an error only the old key. Takes time with
+    /// many notes.
+    ///
+    /// First save `new_key` where a crash can't lose it. Nothing else may have the file
+    /// open. After an error, close this vault before using the file again.
+    pub fn change_key(&self, new_key: Vec<u8>) -> Result<(), VaultError> {
+        let new_key = vault_key(new_key)?;
+        Ok(self.lock()?.change_key(new_key)?)
+    }
+
+    /// Closes the file, also if something still holds this object. After this, calls
+    /// throw `Closed`, or return nothing if they can't throw.
+    pub fn close(&self) {
+        *self.lock_any() = None;
     }
 
     /// Most bytes of UTF-8 a note's title and body may hold together (1 MiB).
@@ -185,7 +235,7 @@ impl Vault {
         parent_id: Option<Uuid>,
         title: String,
     ) -> Result<Entry, VaultError> {
-        Ok(self.lock().create_folder(parent_id, &title)?.into())
+        Ok(self.lock()?.create_folder(parent_id, &title)?.into())
     }
 
     /// Creates a note inside `parent_id`, or at the top level if nil.
@@ -195,61 +245,65 @@ impl Vault {
         title: String,
         body: String,
     ) -> Result<Note, VaultError> {
-        Ok(self.lock().create_note(parent_id, &title, &body)?.into())
+        Ok(self.lock()?.create_note(parent_id, &title, &body)?.into())
     }
 
     /// Returns a note or folder without the note body.
     pub fn entry(&self, id: Uuid) -> Result<Entry, VaultError> {
-        Ok(self.lock().get_entry(id)?.into())
+        Ok(self.lock()?.get_entry(id)?.into())
     }
 
     /// Reads a note with its body.
     pub fn note(&self, id: Uuid) -> Result<Note, VaultError> {
-        Ok(self.lock().get_note(id)?.into())
+        Ok(self.lock()?.get_note(id)?.into())
     }
 
     /// Replaces a note's title and body. The edited date changes only if one of
     /// them does.
     pub fn update_note(&self, id: Uuid, title: String, body: String) -> Result<Note, VaultError> {
-        Ok(self.lock().update_note(id, &title, &body)?.into())
+        Ok(self.lock()?.update_note(id, &title, &body)?.into())
     }
 
     pub fn rename_folder(&self, id: Uuid, title: String) -> Result<Entry, VaultError> {
-        Ok(self.lock().rename_folder(id, &title)?.into())
+        Ok(self.lock()?.rename_folder(id, &title)?.into())
     }
 
     /// Moves a note or folder into `parent_id`, or to the top level if nil.
     /// Throws `Cycle` if a folder would end up inside itself.
     pub fn move_entry(&self, id: Uuid, parent_id: Option<Uuid>) -> Result<Entry, VaultError> {
-        Ok(self.lock().move_entry(id, parent_id)?.into())
+        Ok(self.lock()?.move_entry(id, parent_id)?.into())
     }
 
     /// Deletes a note, or a folder with everything inside it.
     pub fn delete(&self, id: Uuid) -> Result<(), VaultError> {
-        Ok(self.lock().delete(id)?)
+        Ok(self.lock()?.delete(id)?)
     }
 
     /// The notes and folders directly inside `parent_id`, or at the top level if
     /// nil: folders first, then by title.
     pub fn children(&self, parent_id: Option<Uuid>) -> Result<Vec<Entry>, VaultError> {
-        Ok(entries(self.lock().list_children(parent_id)?))
+        Ok(entries(self.lock()?.list_children(parent_id)?))
     }
 
     /// The `limit` most recently edited notes across all folders, newest first.
     /// Notes without an edited date come last, by title.
     pub fn recent_notes(&self, limit: u32) -> Vec<Entry> {
-        entries(self.lock().recent_notes(limit as usize))
+        self.lock().map_or(Vec::new(), |vault| {
+            entries(vault.recent_notes(limit as usize))
+        })
     }
 
     /// Full-text search over titles and bodies. Every query word must match the
     /// start of a word; best title matches first.
     pub fn search(&self, query: String) -> Vec<Entry> {
-        entries(self.lock().search(&query))
+        self.lock()
+            .map_or(Vec::new(), |vault| entries(vault.search(&query)))
     }
 
     /// Records that failed authentication and are hidden. `delete` removes them.
     pub fn unreadable_records(&self) -> Vec<Uuid> {
-        self.lock().unreadable_records()
+        self.lock()
+            .map_or(Vec::new(), |vault| vault.unreadable_records())
     }
 }
 
@@ -292,5 +346,37 @@ mod tests {
         let recent = vault.recent_notes(20);
         assert_eq!(recent, [vault.entry(note.id).unwrap()]);
         assert_eq!(recent[0].edited_at, note.edited_at);
+    }
+
+    #[test]
+    fn a_changed_key_and_a_closed_vault() {
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("v.sqlite").to_string_lossy().into_owned();
+        let vault = Vault::open(path.clone(), vec![7; 32]).unwrap();
+        let note = vault.create_note(None, "T".into(), "B".into()).unwrap();
+        assert!(matches!(
+            vault.change_key(vec![8; 31]),
+            Err(VaultError::InvalidKey { length: 31 })
+        ));
+        vault.change_key(vec![8; 32]).unwrap();
+        assert_eq!(vault.note(note.id).unwrap(), note);
+
+        vault.close();
+        vault.close();
+        assert!(matches!(vault.note(note.id), Err(VaultError::Closed)));
+        assert!(matches!(
+            vault.change_key(vec![9; 32]),
+            Err(VaultError::Closed)
+        ));
+        assert!(vault.recent_notes(1).is_empty() && vault.search("B".into()).is_empty());
+        // Closing left nothing behind, although `vault` still exists.
+        assert!(!dir.path().join("v.sqlite-wal").exists());
+
+        assert!(matches!(
+            Vault::open(path.clone(), vec![7; 32]),
+            Err(VaultError::WrongKey)
+        ));
+        let vault = Vault::open(path, vec![8; 32]).unwrap();
+        assert_eq!(vault.note(note.id).unwrap(), note);
     }
 }

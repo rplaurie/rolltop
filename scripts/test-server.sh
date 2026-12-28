@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Runs the server's integration tests, server/tests/, against the Worker in `cf dev`.
+# Runs the integration tests against the Worker in `cf dev`: the server's own, in
+# server/tests/, and the app's account client's, in core/rolltop-ffi/tests/.
 #
 # Each run gets its own folder, database, secrets and ports, so several can run at the
 # same time and nothing is left behind. It never contacts Cloudflare: the database has a
@@ -92,11 +93,12 @@ start_server without-secrets
 url="$(address_of full "${pids[0]}")"
 url_without_secrets="$(address_of without-secrets "${pids[1]}")"
 
-if ! ROLLTOP_TEST_SERVER="$url" \
-  ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets" \
-  ROLLTOP_TEST_DATABASE="$database" \
-  ROLLTOP_TEST_LOG="$temp/full.log" \
-  cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault -- --ignored; then
+export ROLLTOP_TEST_SERVER="$url"
+export ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets"
+export ROLLTOP_TEST_DATABASE="$database"
+export ROLLTOP_TEST_LOG="$temp/full.log"
+if ! cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault -- --ignored ||
+  ! cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts -- --ignored; then
   echo "The server's log:" >&2
   grep -v " 200 OK\| 4[0-9][0-9] " "$temp/full.log" >&2 || true
   exit 1

@@ -7,7 +7,7 @@ The product doc and technical plan live on the project's kban board (Documents).
 ## Layout
 
 ```
-core/      Rust workspace: crypto, protocol, vault, sync, wire, ffi (UniFFI)
+core/      Rust workspace: crypto, protocol, vault, sync, wire, client (accounts), ffi (UniFFI)
 app/       Swift package: SwiftUI app over the Rust core
 server/    Cloudflare Worker (workers-rs), Durable Objects, D1 migrations, download page
 licences/  licences of the fonts, emoji data and libraries Rolltop contains
@@ -34,8 +34,8 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the server's integration tests, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
-| `scripts/test-server.sh` | Runs only the server's integration tests: accounts with the real protocol, and syncing records, against `cf dev` with a temporary local database and throwaway secrets. Uses the Worker that was last built. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
+| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, and syncing records, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the app's own account client, also when requests or answers get lost. Uses the Worker that was last built. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
@@ -175,7 +175,11 @@ Drag a note or folder onto a folder to move it there, or onto All Notes to move 
 
 ## Where notes are stored
 
-The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither. Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.
+The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither.
+
+Signing up for an account keeps that key, and stores it on the server encrypted. Signing in on another Mac encrypts the notes there again with the account's key. Meanwhile the new key is also in the keychain as "Rolltop next vault key"; if the app is interrupted, the next launch finishes or undoes the change. The signed-in account is the item "Rolltop account". Signing out removes that item and keeps the notes and their key.
+
+Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.
 
 The font, text size, theme and sort order are ordinary preferences, saved in `UserDefaults`.
 

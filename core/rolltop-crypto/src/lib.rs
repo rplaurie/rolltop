@@ -93,6 +93,11 @@ impl RecordKey {
     pub fn generate() -> Self {
         Self(*random_key_bytes())
     }
+
+    /// The key itself, for the Keychain.
+    pub fn as_bytes(&self) -> &[u8; KEY_LEN] {
+        &self.0
+    }
 }
 
 hide_in_debug!(RecordKey);
