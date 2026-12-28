@@ -38,6 +38,9 @@ fi
 # doesn't need the packaged app; a real deploy does.
 (cd server && bun install --frozen-lockfile && bun run typecheck && ROLLTOP_WITHOUT_DOWNLOAD=1 bunx cf deploy --dry-run)
 
+step "server: integration tests against cf dev"
+scripts/test-server.sh
+
 # After the builds above, which download the crates it reads.
 step "third-party licences: check that the lists are up to date"
 scripts/licences.ts --check

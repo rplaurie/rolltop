@@ -7,7 +7,7 @@ import { defineWranglerConfig } from "wrangler/experimental-config";
 export default defineWranglerConfig({
   build: {
     command: "../scripts/build-site.sh && worker-build --release",
-    watchDir: ["src", "index.template.html"],
+    watchDir: ["src", "../core/rolltop-wire/src", "index.template.html"],
   },
   assetsDirectory: "public",
 });

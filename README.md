@@ -34,17 +34,27 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the server's integration tests, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
+| `scripts/test-server.sh` | Runs only the server's integration tests: sign-up, sign-in and the rest with the real protocol, against `cf dev` with a temporary local database and throwaway secrets. Uses the Worker that was last built. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
-| `cd server && bunx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. |
+| `cd server && bunx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. Accounts need [two more steps](#accounts-in-cf-dev). |
 
 `bun run deploy` and `cf dev` fail if `build/Rolltop-<version>.zip` is missing. Run `scripts/package-app.sh` first, or for `cf dev` and dry runs put `ROLLTOP_WITHOUT_DOWNLOAD=1` before the command to go without the download.
 
 Letters are encrypted with Signal's [libsignal](https://github.com/signalapp/libsignal), which Cargo fetches from GitHub at a pinned release. Its build needs `protoc`, so the first build of `core/` also downloads a pinned one into `core/target/tools`. To use your own, set `PROTOC` to its path. `core/rolltop-protocol/src/lib.rs` describes the protocol.
 
 After changing the Rust FFI surface, rerun `scripts/build-core.sh` so the Swift bindings match the library.
+
+### Accounts in `cf dev`
+
+Without its secrets, the Worker answers every account request with `{"error":"unavailable"}`. To try accounts locally, make secrets for local use and create the tables in the local database. The database `id` must be the one in `server/cloudflare.config.ts`:
+
+```sh
+cargo run --manifest-path server/Cargo.toml --example new-secrets > server/.dev.vars
+cd server && bunx cf d1 migrations apply <uuid> --local
+```
 
 ## Deploy the Worker
 
@@ -89,9 +99,56 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
    curl https://rolltop.infopanel.org/health
    ```
 
+7. Turn on accounts, as described below. Until then, only the download page works.
+
 Later deploys need only `bun run publish`. To release a new version, change `version` in `core/Cargo.toml` first. `bun run deploy` is enough if the app hasn't changed, but it can't tell when the zip is older than the code.
 
-Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database.
+Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database. `bunx cf d1 migrations list <uuid>` shows those that haven't been applied.
+
+### Turn on accounts
+
+Accounts need the tables from `server/migrations/` and two Worker secrets:
+
+| Secret | What it is for |
+|---|---|
+| `LOOKUP_PEPPER` | Turns a name and address into the id that an account is stored under. A stolen database can't be searched for names without it. |
+| `OPAQUE_SERVER_SETUP` | The server's part of every password check. |
+
+**If either is lost or replaced, everyone is locked out for good.** No password or recovery key works any more, and neither value can be worked out from the database. Notes that are already on someone's Mac stay readable there. Cloudflare never shows a secret again, so keep your own copy.
+
+Do this once, from the repository root:
+
+1. Create the tables, if you haven't yet:
+
+   ```sh
+   (cd server && bunx cf d1 migrations apply <uuid>)
+   ```
+
+2. Make the secrets, in a file outside the repository that only you can read:
+
+   ```sh
+   (umask 077 && cargo run --manifest-path server/Cargo.toml --example new-secrets > ~/rolltop-secrets.env)
+   ```
+
+3. Save both lines of that file in your password manager.
+
+4. Deploy with them. Later deploys keep them, so never pass `--secrets-file` again unless you are restoring your saved copy:
+
+   ```sh
+   bun run deploy --secrets-file ~/rolltop-secrets.env
+   ```
+
+5. Check that accounts are on. This asks to end a session that doesn't exist, so the right answer is `{"error":"unauthorized"}`. `unavailable` means that a secret is missing or malformed, and `internal` that the tables are missing:
+
+   ```sh
+   curl -X POST -H "Authorization: Bearer $(printf 'A%.0s' {1..43})" https://rolltop.infopanel.org/auth/sign-out
+   ```
+
+6. Delete the file:
+
+   ```sh
+   rm ~/rolltop-secrets.env
+   ```
 
 ## The window
 

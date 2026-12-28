@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# Runs the server's integration tests, server/tests/, against the Worker in `cf dev`.
+#
+# Each run gets its own folder, database, secrets and ports, so several can run at the
+# same time and nothing is left behind. It never contacts Cloudflare: the database has a
+# made-up id, whatever cloudflare.config.ts says.
+#
+# It tests the Worker that is in server/build. Build that first, for example with
+# `bun run deploy --dry-run`; scripts/test.sh does.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+server="$root/server"
+export CF_SEND_TELEMETRY=false
+
+if [[ ! -f "$server/build/index.js" || ! -d "$server/node_modules" ]]; then
+  echo "error: server/build or server/node_modules is missing. Run scripts/test.sh, which makes both." >&2
+  exit 1
+fi
+
+temp="$(mktemp -d "${TMPDIR:-/tmp}/rolltop-test-server.XXXXXX")"
+pids=()
+clean_up() {
+  # cf stops the processes it started.
+  for pid in ${pids[@]+"${pids[@]}"}; do kill "$pid" 2>/dev/null || true; done
+  for pid in ${pids[@]+"${pids[@]}"}; do wait "$pid" 2>/dev/null || true; done
+  rm -rf "$temp"
+}
+trap clean_up EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
+# Workers that run locally find each other here. These shouldn't.
+export CLOUDFLARE_DEV_REGISTRY_PATH="$temp/registry"
+database="00000000-0000-4000-8000-000000000000"
+
+# A project that uses the real configuration and build, but has its own state.
+make_project() {
+  local project="$temp/$1"
+  mkdir "$project"
+  ln -s "$server/build" "$server/public" "$server/node_modules" "$project/"
+  cp "$server/package.json" "$project/"
+  cat > "$project/cloudflare.config.ts" <<TS
+import { bindings } from "cf/config";
+import config from "$server/cloudflare.config.ts";
+const { worker } = config;
+const DB = bindings.d1({ name: "test", id: "$database" });
+export default { ...config, worker: { ...worker, env: { ...worker.env, DB } } };
+TS
+  cat > "$project/wrangler.config.ts" <<'TS'
+import { defineWranglerConfig } from "wrangler/experimental-config";
+export default defineWranglerConfig({ assetsDirectory: "public" });
+TS
+}
+
+start_server() {
+  cd "$temp/$1"
+  # Not `bunx`, which doesn't pass signals on.
+  node node_modules/.bin/cf dev --port 0 --inspector-port 0 > "$temp/$1.log" 2>&1 &
+  pids+=($!)
+  cd "$root"
+}
+
+# Prints the server's address once it answers.
+address_of() {
+  local log="$temp/$1.log" pid="$2" url
+  for _ in $(seq 1 300); do
+    url="$(sed -n 's/.*Ready on \(http:[^ ]*\).*/\1/p' "$log" | head -n 1)"
+    if [[ -n "$url" ]] && curl -fs -o /dev/null "$url/health"; then
+      echo "$url"
+      return
+    fi
+    kill -0 "$pid" 2>/dev/null || break
+    sleep 0.1
+  done
+  echo "error: cf dev didn't start:" >&2
+  cat "$log" >&2
+  return 1
+}
+
+make_project full
+make_project without-secrets
+cargo run --quiet --manifest-path "$server/Cargo.toml" --locked --example new-secrets > "$temp/full/.dev.vars"
+(cd "$temp/full" && node node_modules/.bin/cf d1 migrations apply "$database" \
+  --local --dir "$server/migrations" > "$temp/migrations.log" 2>&1) || {
+  cat "$temp/migrations.log" >&2
+  exit 1
+}
+
+start_server full
+start_server without-secrets
+url="$(address_of full "${pids[0]}")"
+url_without_secrets="$(address_of without-secrets "${pids[1]}")"
+
+if ! ROLLTOP_TEST_SERVER="$url" \
+  ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets" \
+  ROLLTOP_TEST_DATABASE="$database" \
+  ROLLTOP_TEST_LOG="$temp/full.log" \
+  cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts -- --ignored; then
+  echo "The server's log:" >&2
+  grep -v " 200 OK\| 4[0-9][0-9] " "$temp/full.log" >&2 || true
+  exit 1
+fi

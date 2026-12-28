@@ -12,9 +12,33 @@ publish = false
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
+base64 = "0.23.1"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc"] }
+futures-util = { version = "0.3.34", default-features = false }
+hmac = "0.12.1"
+rand = { version = "0.8.5", default-features = false, features = ["getrandom"] }
+# Without the default features there is no Argon2id in the Worker.
+rolltop-wire = { path = "../core/rolltop-wire", default-features = false }
 serde = { version = "1", features = ["derive"] }
+serde_json = "1.0.157"
+sha2 = "0.10.9"
+subtle = { version = "2.6.1", default-features = false }
 worker = { version = "0.10", features = ["d1"] }
+
+# For the integration tests, which play the app's part.
+[dev-dependencies]
+rolltop-crypto = { path = "../core/rolltop-crypto" }
+rolltop-wire = { path = "../core/rolltop-wire" }
+ureq = { version = "3.6.1", default-features = false, features = ["json"] }
+
 
 [profile.release]
 lto = true
 codegen-units = 1
+
+# Argon2id takes many seconds per password without optimization.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

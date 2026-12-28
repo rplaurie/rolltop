@@ -1,9 +1,16 @@
 //! Rolltop backend. Stores only ciphertext.
 
+use rand::RngCore;
+use rolltop_wire::account::path;
+use rolltop_wire::opaque::OsRng;
 use serde::Serialize;
 use worker::*;
 
+mod accounts;
+mod api;
+mod db;
 mod mailbox;
+pub mod secrets;
 
 pub use mailbox::Mailbox;
 
@@ -21,10 +28,45 @@ pub fn health() -> Health {
     }
 }
 
+/// From the operating system, or in a Worker from `crypto.getRandomValues`.
+fn random_bytes<const N: usize>() -> [u8; N] {
+    let mut bytes = [0; N];
+    OsRng.fill_bytes(&mut bytes);
+    bytes
+}
+
 #[event(fetch)]
 async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
     Router::new()
         .get("/health", |_, _| Response::from_json(&health()))
+        .post_async(path::SIGN_UP_START, |req, ctx| {
+            api::public(req, ctx, accounts::sign_up_start)
+        })
+        .post_async(path::SIGN_UP_FINISH, |req, ctx| {
+            api::public(req, ctx, accounts::sign_up_finish)
+        })
+        .post_async(path::SIGN_IN_START, |req, ctx| {
+            api::public(req, ctx, accounts::sign_in_start)
+        })
+        .post_async(path::SIGN_IN_FINISH, |req, ctx| {
+            api::public(req, ctx, accounts::sign_in_finish)
+        })
+        .post_async(path::RESET_PASSWORD_START, |req, ctx| {
+            api::public(req, ctx, accounts::reset_password_start)
+        })
+        .post_async(path::RESET_PASSWORD_FINISH, |req, ctx| {
+            api::public(req, ctx, accounts::reset_password_finish)
+        })
+        // Every route from here on needs a session.
+        .post_async(path::SIGN_OUT, |req, ctx| {
+            api::with_session(req, ctx, accounts::sign_out)
+        })
+        .post_async(path::CHANGE_PASSWORD_START, |req, ctx| {
+            api::with_session(req, ctx, accounts::change_password_start)
+        })
+        .post_async(path::CHANGE_PASSWORD_FINISH, |req, ctx| {
+            api::with_session(req, ctx, accounts::change_password_finish)
+        })
         // Everything that isn't an API route. `/*path` doesn't match `/` itself.
         .or_else_any_method_async("/", static_file)
         .or_else_any_method_async("/*path", static_file)
