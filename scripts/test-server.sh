@@ -96,7 +96,7 @@ if ! ROLLTOP_TEST_SERVER="$url" \
   ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets" \
   ROLLTOP_TEST_DATABASE="$database" \
   ROLLTOP_TEST_LOG="$temp/full.log" \
-  cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts -- --ignored; then
+  cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault -- --ignored; then
   echo "The server's log:" >&2
   grep -v " 200 OK\| 4[0-9][0-9] " "$temp/full.log" >&2 || true
   exit 1

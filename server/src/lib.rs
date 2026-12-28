@@ -3,6 +3,7 @@
 use rand::RngCore;
 use rolltop_wire::account::path;
 use rolltop_wire::opaque::OsRng;
+use rolltop_wire::vault::{MAX_PUSH_BODY, path as vault_path};
 use serde::Serialize;
 use worker::*;
 
@@ -12,6 +13,7 @@ mod db;
 mod mailbox;
 mod rate_limit;
 pub mod secrets;
+mod vault;
 
 pub use mailbox::Mailbox;
 
@@ -67,6 +69,12 @@ async fn fetch(req: Request, env: Env, _ctx: Context) -> Result<Response> {
         })
         .post_async(path::CHANGE_PASSWORD_FINISH, |req, ctx| {
             api::with_session(req, ctx, accounts::change_password_finish)
+        })
+        .post_async(vault_path::PULL, |req, ctx| {
+            api::with_session(req, ctx, vault::pull)
+        })
+        .post_async(vault_path::PUSH, |req, ctx| {
+            api::with_session_and_limit(req, ctx, MAX_PUSH_BODY, vault::push)
         })
         // Everything that isn't an API route. `/*path` doesn't match `/` itself.
         .or_else_any_method_async("/", static_file)

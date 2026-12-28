@@ -1,10 +1,11 @@
-//! Account queries. The tables are described in `migrations/`.
+//! Access to the database, and the account queries. The tables are described in
+//! `migrations/`.
 //!
 //! D1 runs a batch in one transaction. Statements that change nothing don't fail,
 //! so where a batch depends on a condition, each of its statements checks it.
 //!
 //! Every query goes to the primary database, so it sees all earlier writes. Keep it
-//! that way for sessions and attempts if read replication is ever turned on.
+//! that way for sessions, attempts and the vault if read replication is ever turned on.
 
 use rolltop_wire::account::{AccountId, AttemptId, SessionToken};
 use serde::Deserialize;
@@ -355,9 +356,13 @@ pub fn blob(bytes: &[u8]) -> JsValue {
 
 /// The first row that a statement of a batch returned.
 pub fn row<T: DeserializeOwned>(results: &[D1Result], statement: usize) -> Result<Option<T>> {
+    Ok(rows(results, statement)?.into_iter().next())
+}
+
+/// All rows that a statement of a batch returned.
+pub fn rows<T: DeserializeOwned>(results: &[D1Result], statement: usize) -> Result<Vec<T>> {
     // The error could quote the value, so don't pass it on to the log.
-    let rows = results[statement]
+    results[statement]
         .results::<T>()
-        .map_err(|_| Failure::Internal("a database row doesn't have the expected form".into()))?;
-    Ok(rows.into_iter().next())
+        .map_err(|_| Failure::Internal("a database row doesn't have the expected form".into()))
 }

@@ -1,4 +1,4 @@
-//! The one error every account route answers with.
+//! The one error every route answers with.
 
 use serde::{Deserialize, Serialize};
 
@@ -32,6 +32,10 @@ pub enum ApiError {
     /// Too many attempts. Trying again before then fails too.
     #[error("too many attempts; try again in {retry_after_seconds} seconds")]
     RateLimited { retry_after_seconds: u32 },
+    /// Pull: the cursor is ahead of everything the server has. That happens only if the
+    /// server's database went back to a backup. Pull again from 0.
+    #[error("the server is behind this Mac; syncing starts over")]
+    CursorAhead,
     /// Accounts are turned off, for example because a server secret is missing.
     #[error("accounts aren't available right now")]
     Unavailable,
@@ -50,7 +54,7 @@ impl ApiError {
         match self {
             Self::InvalidRequest => 400,
             Self::Unauthorized | Self::InvalidCredentials | Self::InvalidRecovery => 401,
-            Self::IdentityTaken => 409,
+            Self::IdentityTaken | Self::CursorAhead => 409,
             Self::AttemptExpired => 410,
             Self::RateLimited { .. } => 429,
             Self::Internal | Self::Unknown => 500,

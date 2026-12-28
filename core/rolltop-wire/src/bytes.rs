@@ -59,6 +59,12 @@ macro_rules! bounded_bytes {
             pub fn as_bytes(&self) -> &[u8] {
                 &self.0
             }
+
+            /// Length in bytes, which is never 0.
+            #[allow(clippy::len_without_is_empty)]
+            pub fn len(&self) -> usize {
+                self.0.len()
+            }
         }
 
         $crate::bytes::text_form!($name, $name::new);

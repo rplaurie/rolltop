@@ -4,7 +4,8 @@
 //! [`CurrentSession`], so a route that works on an account can't forget to check it.
 //!
 //! Logs name the route and what failed inside the server. They must never contain
-//! request bodies, tokens, identities, lookup ids or IP addresses.
+//! request bodies, tokens, identities, lookup ids, record ids, ciphertext or IP
+//! addresses.
 
 use futures_util::StreamExt;
 use rolltop_wire::ApiError;
@@ -17,7 +18,8 @@ use crate::db::{CurrentSession, Db};
 use crate::rate_limit::Network;
 use crate::secrets::Secrets;
 
-/// Longest request body, in bytes. The longest valid one is under 3 KB.
+/// Longest request body in bytes, unless the route has its own limit. The longest valid
+/// one is under 3 KB.
 const MAX_BODY: usize = 8 * 1024;
 
 pub type ApiResult<T> = Result<T, Failure>;
@@ -80,7 +82,7 @@ pub async fn public<B: DeserializeOwned, A: Serialize>(
     let path = request.path();
     let result = async {
         let server = Server::new(&context.env, &request)?;
-        let body = read_body(&mut request).await?;
+        let body = read_body(&mut request, MAX_BODY).await?;
         route(&server, body).await
     };
     respond(&path, result.await)
@@ -89,8 +91,18 @@ pub async fn public<B: DeserializeOwned, A: Serialize>(
 /// Runs a route that needs a session. Without one it answers `Unauthorized`, whatever
 /// the body is.
 pub async fn with_session<B: DeserializeOwned, A: Serialize>(
+    request: Request,
+    context: RouteContext<()>,
+    route: impl AsyncFn(&Server, CurrentSession, B) -> ApiResult<A>,
+) -> worker::Result<Response> {
+    with_session_and_limit(request, context, MAX_BODY, route).await
+}
+
+/// Like [`with_session`], for a route whose request body can be up to `max_body` bytes.
+pub async fn with_session_and_limit<B: DeserializeOwned, A: Serialize>(
     mut request: Request,
     context: RouteContext<()>,
+    max_body: usize,
     route: impl AsyncFn(&Server, CurrentSession, B) -> ApiResult<A>,
 ) -> worker::Result<Response> {
     let path = request.path();
@@ -99,7 +111,7 @@ pub async fn with_session<B: DeserializeOwned, A: Serialize>(
         let token = bearer_token(&request)?.ok_or(ApiError::Unauthorized)?;
         let session = server.db.session(token).await?;
         let session = session.ok_or(ApiError::Unauthorized)?;
-        let body = read_body(&mut request).await?;
+        let body = read_body(&mut request, max_body).await?;
         route(&server, session, body).await
     };
     respond(&path, result.await)
@@ -113,13 +125,13 @@ fn bearer_token(request: &Request) -> ApiResult<Option<SessionToken>> {
         .and_then(SessionToken::from_text))
 }
 
-async fn read_body<B: DeserializeOwned>(request: &mut Request) -> ApiResult<B> {
+async fn read_body<B: DeserializeOwned>(request: &mut Request, max: usize) -> ApiResult<B> {
     // `stream` fails if there is no body.
     let mut stream = request.stream().map_err(|_| ApiError::InvalidRequest)?;
     let mut body = Vec::new();
     while let Some(chunk) = stream.next().await {
         body.extend(chunk.map_err(|_| ApiError::InvalidRequest)?);
-        if body.len() > MAX_BODY {
+        if body.len() > max {
             return Err(ApiError::InvalidRequest.into());
         }
     }
