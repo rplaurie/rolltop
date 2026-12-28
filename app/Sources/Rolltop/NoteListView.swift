@@ -62,7 +62,11 @@ struct NoteListView: View {
             }
         }
         .overlay {
-            if model.notes.isEmpty { emptyMessage }
+            switch EmptyNoteList(model) {
+            case .newNoteButton: NewNoteButton(model: model, font: font)
+            case .message(let headline, let hint): emptyMessage(headline, hint)
+            case nil: EmptyView()
+            }
         }
         .background(Color(nsColor: Palette.paper))
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
@@ -120,9 +124,8 @@ struct NoteListView: View {
         }
     }
 
-    private var emptyMessage: some View {
-        let (headline, hint) = emptyTexts
-        return VStack(spacing: 8) {
+    private func emptyMessage(_ headline: String, _ hint: String) -> some View {
+        VStack(spacing: 8) {
             Text(headline)
                 .font(Font(font.font(size: 19)))
                 .foregroundStyle(Color(nsColor: Palette.text))
@@ -134,16 +137,6 @@ struct NoteListView: View {
         .multilineTextAlignment(.center)
         .padding(.horizontal, 48)
         .allowsHitTesting(false)
-    }
-
-    private var emptyTexts: (headline: String, hint: String) {
-        if model.isSearching { return ("No matches", "No note contains “\(model.searchText)”.") }
-        switch model.sidebarSelection {
-        case .allNotes, .recentNotes: return ("No notes yet", "Press ⌘N to write your first one.")
-        case .folder: return ("No notes in this folder", "Press ⌘N to write one.")
-        case .inbox: return ("No letters yet", "Letters you receive will be here.")
-        case .sent: return ("No letters yet", "Letters you send will be here.")
-        }
     }
 }
 
