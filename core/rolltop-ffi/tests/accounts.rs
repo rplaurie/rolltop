@@ -271,10 +271,10 @@ fn wrong_passwords_and_missing_accounts() {
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_password_can_be_typed_composed_or_decomposed() {
     let (app, name) = (App::new(), new_name());
-    let pending = app.prepare(&name, "Cafe\u{301} Zoe\u{308}").unwrap();
+    let pending = app.prepare(&name, "Cafe\u{301} with Zoe\u{308}").unwrap();
     block_on(pending.finish()).unwrap();
-    app.sign_in(&name, "Caf\u{e9} Zo\u{eb}").unwrap();
-    assert!(app.sign_in(&name, "Cafe Zoe").is_err());
+    app.sign_in(&name, "Caf\u{e9} with Zo\u{eb}").unwrap();
+    assert!(app.sign_in(&name, "Cafe with Zoe").is_err());
 }
 
 #[test]

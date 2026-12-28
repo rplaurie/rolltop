@@ -30,16 +30,14 @@ import Testing
 
     private func open(_ screen: AccountFlow.Screen, closing: Closing = Closing()) async throws -> KeyWindow {
         flow.open(screen)
-        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 500, height: 600), styleMask: [.titled, .closable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: AccountWindow(flow: flow, settings: settings) {
+        let view = AccountWindow(flow: flow, settings: settings) {
             closing.questions.append($0)
             return closing.answer
         } close: {
             closing.count += 1
-        })
-        try await window.showOffScreen()
-        try await window.settle()
+        }
+        let window = try await KeyWindow.open(view, width: 500, height: 600)
+        try await waitForField(in: window)
         return window
     }
 
@@ -48,9 +46,15 @@ import Testing
         return all(in: window.contentView!).compactMap { $0 as? NSTextField }.filter(\.isEditable)
     }
 
+    /// Every screen that these tests open starts in a field.
+    private func waitForField(in window: KeyWindow) async throws {
+        for _ in 0..<200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
+        try await window.settle()
+    }
+
     /// Types into the field that has the focus, as the keyboard does.
     private func type(_ text: String, in window: KeyWindow) async throws {
-        for _ in 0..<200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
+        try await waitForField(in: window)
         let editor = try #require(window.firstResponder as? NSTextView, "\(String(describing: flow.screen)) \(text)")
         editor.insertText(text, replacementRange: editor.selectedRange())
         try await window.settle()
@@ -115,6 +119,20 @@ import Testing
         #expect(try mayClose())
         #expect(closing.questions.count == 2)
         #expect(flow.recoveryWords.isEmpty)
+    }
+
+    @Test func openingItAgainStartsInTheFirstField() async throws {
+        let window = try await open(.signIn)
+        defer { window.close() }
+        try await type("Ada", in: window)
+        #expect(window.delegate!.windowShouldClose!(window))
+        window.close()
+        try await window.settle()
+        flow.open(.signUp)
+        try await window.showOffScreen()
+        try await window.settle()
+        try await type("Grace", in: window)
+        #expect(flow.name == "Grace")
     }
 
     @Test func escapeCancels() async throws {

@@ -100,12 +100,7 @@ import Testing
     }
 
     private func listWindow() async throws -> KeyWindow {
-        let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = NSHostingView(rootView: List(model: model))
-        try await window.showOffScreen()
-        try await window.settle()
-        return window
+        try await KeyWindow.open(List(model: model), width: 600, height: 400)
     }
 
     private struct List: View {
@@ -134,28 +129,44 @@ final class KeyWindow: NSWindow {
         }
     }
 
-    override var isKeyWindow: Bool { true }
-    override var isMainWindow: Bool { true }
+    override var isKeyWindow: Bool { Self.current === self }
+    override var isMainWindow: Bool { isKeyWindow }
     override var canBecomeKey: Bool { true }
 
     var middle: NSPoint { NSPoint(x: contentLayoutRect.midX, y: contentLayoutRect.midY) }
 
     /// The one that is open. Several would take the keyboard focus from each other.
-    private static var shown: KeyWindow?
+    private static var current: KeyWindow?
+
+    /// A window with `view`, off the screen. Close it at the end, or the next test waits
+    /// for that.
+    static func open(_ view: some View, width: CGFloat, height: CGFloat) async throws -> KeyWindow {
+        let window = KeyWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled, .closable],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        try await window.showOffScreen()
+        window.contentView = NSHostingView(rootView: view)
+        try await window.settle()
+        return window
+    }
 
     /// Clicks do nothing in a window that isn't open at all. Waits until the other tests
-    /// have closed theirs, so close it at the end.
+    /// have closed theirs.
     func showOffScreen() async throws {
-        while Self.shown != nil { try await Task.sleep(for: .milliseconds(10)) }
-        Self.shown = self
+        while Self.current != nil { try await Task.sleep(for: .milliseconds(10)) }
+        Self.current = self
         alphaValue = 0
         ignoresMouseEvents = true
         setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
         orderBack(nil)
+        // It only pretends to be the key window, so nothing else says this.
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: self)
     }
 
     override func close() {
-        if Self.shown === self { Self.shown = nil }
+        if Self.current === self { Self.current = nil }
         super.close()
     }
 

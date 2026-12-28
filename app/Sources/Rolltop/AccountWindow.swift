@@ -22,8 +22,6 @@ struct AccountWindow: View {
     @FocusState private var focus: Focus?
     @State private var contentHeight: CGFloat = 400
     @State private var hasCopied = false
-    /// Whether the window is there. It can't give a field the focus before.
-    @State private var hasWindow = false
     @State private var windowReader = WindowReader.ReaderView()
 
     var body: some View {
@@ -36,14 +34,13 @@ struct AccountWindow: View {
         .foregroundStyle(Color(nsColor: Palette.text))
         .onSubmit { flow.submit() }
         .background(WindowCloseGuard(mayClose: stop))
-        .background(WindowReader(view: windowReader) { hasWindow = true })
+        .background(WindowReader(view: windowReader, onOpen: startScreen))
         .containerBackground(Color(nsColor: Palette.paper), for: .window)
         .toolbarBackground(.hidden, for: .windowToolbar)
         .onChange(of: flow.screen) {
             hasCopied = false
             startScreen()
         }
-        .onChange(of: hasWindow, startScreen)
         .onChange(of: flow.isWorking) {
             if flow.isWorking { AccessibilityNotification.Announcement(progress).post() }
         }
@@ -386,18 +383,29 @@ struct AccountWindow: View {
 /// Reaches the window for what SwiftUI can't do in it.
 private struct WindowReader: NSViewRepresentable {
     let view: ReaderView
-    let onWindow: () -> Void
+    /// Called when the window is there, and when it opens again without a keyboard focus.
+    /// Before that, no field can get it.
+    let onOpen: () -> Void
 
     func makeNSView(context: Context) -> ReaderView { view }
-    func updateNSView(_ view: ReaderView, context: Context) { view.onWindow = onWindow }
+    func updateNSView(_ view: ReaderView, context: Context) { view.onOpen = onOpen }
 
     final class ReaderView: NSView {
-        var onWindow: () -> Void = {}
+        var onOpen: () -> Void = {}
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
+            NotificationCenter.default.removeObserver(self)
+            guard let window else { return }
+            NotificationCenter.default.addObserver(
+                self, selector: #selector(windowBecameKey), name: NSWindow.didBecomeKeyNotification, object: window
+            )
             // Not in the middle of an update.
-            if window != nil { DispatchQueue.main.async { self.onWindow() } }
+            DispatchQueue.main.async { self.onOpen() }
+        }
+
+        @objc private func windowBecameKey() {
+            if let window, window.firstResponder === window { onOpen() }
         }
 
         /// Turns off macOS's suggestions in all text fields, so that it can't learn or
