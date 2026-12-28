@@ -1,5 +1,6 @@
 import AppKit
 @testable import RolltopEditor
+import SwiftUI
 import Testing
 
 /// Drives the real text view, without a window.
@@ -56,6 +57,28 @@ import Testing
         #expect(textView.selectedRange() == NSRange(location: 8, length: 5))
         textView.perform(.heading(2))
         #expect(textView.string == "## hello **world**")
+    }
+
+    @Test func undoAndRedoUpdateTheBinding() throws {
+        var saved = "one"
+        let coordinator = MarkdownEditor.Coordinator(text: Binding(get: { saved }, set: { saved = $0 }))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 900, height: 600), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        let textView = makeTextView("one")
+        textView.delegate = coordinator
+        window.contentView?.addSubview(textView)
+        let undoManager = try #require(textView.undoManager)
+
+        textView.setSelectedRange(NSRange(location: 0, length: 3))
+        textView.perform(.bold)
+        #expect(saved == "**one**")
+        // The undo manager closes its group when the run loop turns.
+        RunLoop.main.run(until: Date())
+        undoManager.undo()
+        #expect(textView.string == "one")
+        #expect(saved == "one")
+        undoManager.redo()
+        #expect(saved == "**one**")
     }
 
     @Test func enterContinuesLists() {

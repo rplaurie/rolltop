@@ -59,6 +59,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         textView.setStyle(style)
         if textView.string != text, !textView.hasMarkedText() {
             let selection = textView.selectedRange()
+            textView.emojiPicker?.end()
             textView.string = text
             let length = (text as NSString).length
             let location = min(selection.location, length)

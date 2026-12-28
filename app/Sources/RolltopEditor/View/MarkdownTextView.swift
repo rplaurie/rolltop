@@ -3,8 +3,8 @@ import AppKit
 /// The editor's TextKit 2 text view. Its text storage holds the Markdown
 /// source; styling is display attributes only.
 ///
-/// Later features (the emoji picker, focus mode) can subclass it or reach it
-/// through `MarkdownEditorController.textView`.
+/// Later features (focus mode) can subclass it or reach it through
+/// `MarkdownEditorController.textView`.
 open class MarkdownTextView: NSTextView {
     /// Applies the live styling. Set by `MarkdownEditor`.
     var styler: MarkdownStyler? {
@@ -13,6 +13,18 @@ open class MarkdownTextView: NSTextView {
             applyStyle()
         }
     }
+
+    /// Runs the `:shortcode:` emoji picker. Set by `configure(style:)`.
+    private(set) var emojiPicker: EmojiPickerController?
+
+    /// True from `shouldChangeText` to `didChangeText`, while the text and the
+    /// selection can disagree.
+    private var isChangingText = false
+    /// True during `insertText`, which tells the emoji picker itself.
+    private var isInsertingText = false
+
+    /// Whether an edit is under way.
+    var isEditingText: Bool { isChangingText || isInsertingText }
 
     public var editorStyle: EditorStyle {
         styler?.style ?? .standard
@@ -37,6 +49,33 @@ open class MarkdownTextView: NSTextView {
         textContainer?.widthTracksTextView = true
         textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         styler = MarkdownStyler(style: style)
+        emojiPicker = EmojiPickerController(textView: self)
+        observeUndo()
+    }
+
+    // MARK: - Undo
+
+    /// Whether the text changed without `didChangeText` being called since.
+    private var hasUnreportedChange = false
+
+    /// With TextKit 2, AppKit changes the text on undo and redo without
+    /// calling `didChangeText`, so the delegate (and the text binding) would
+    /// miss it. This reports those changes.
+    private func observeUndo() {
+        let center = NotificationCenter.default
+        center.addObserver(self, selector: #selector(noteTextStorageEdit), name: NSTextStorage.didProcessEditingNotification, object: textStorage)
+        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
+            center.addObserver(self, selector: #selector(didUndoOrRedo), name: name, object: nil)
+        }
+    }
+
+    @objc private func noteTextStorageEdit(_ notification: Notification) {
+        if textStorage?.editedMask.contains(.editedCharacters) == true { hasUnreportedChange = true }
+    }
+
+    @objc private func didUndoOrRedo(_ notification: Notification) {
+        guard hasUnreportedChange, notification.object as? UndoManager === undoManager else { return }
+        didChangeText()
     }
 
     func setStyle(_ style: EditorStyle) {
@@ -58,6 +97,8 @@ open class MarkdownTextView: NSTextView {
     // MARK: - Layout
 
     open override func setFrameSize(_ newSize: NSSize) {
+        // The text moves under the popover. The height changes while typing.
+        if newSize.width != frame.width { emojiPicker?.end() }
         super.setFrameSize(newSize)
         updateTextContainerInset()
     }
@@ -129,6 +170,56 @@ open class MarkdownTextView: NSTextView {
             return
         }
         super.insertNewline(sender)
+    }
+
+    // MARK: - Emoji picker
+
+    open override func insertText(_ string: Any, replacementRange: NSRange) {
+        isInsertingText = true
+        super.insertText(string, replacementRange: replacementRange)
+        isInsertingText = false
+        let inserted = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        emojiPicker?.didType(inserted)
+    }
+
+    open override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        emojiPicker?.end()
+    }
+
+    open override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        let shouldChange = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+        // Attribute-only changes (nil strings) leave the text alone.
+        if shouldChange, replacementStrings != nil { isChangingText = true }
+        return shouldChange
+    }
+
+    open override func didChangeText() {
+        isChangingText = false
+        hasUnreportedChange = false
+        super.didChangeText()
+        if !isInsertingText { emojiPicker?.refresh() }
+    }
+
+    open override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
+        if !isEditingText { emojiPicker?.refresh() }
+    }
+
+    open override func doCommand(by selector: Selector) {
+        if emojiPicker?.handle(selector) == true { return }
+        super.doCommand(by: selector)
+    }
+
+    open override func resignFirstResponder() -> Bool {
+        let resigned = super.resignFirstResponder()
+        if resigned { emojiPicker?.end() }
+        return resigned
+    }
+
+    open override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        emojiPicker?.end()
     }
 
     // MARK: - Links

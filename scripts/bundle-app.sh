@@ -13,6 +13,8 @@ app="build/Rolltop.app"
 rm -rf "$app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp "$bin_dir/Rolltop" "$app/Contents/MacOS/Rolltop"
+# SwiftPM resource bundles. EditorResources looks for them in Contents/Resources.
+cp -R "$bin_dir"/*.bundle "$app/Contents/Resources/"
 
 version="$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -n 1)"
 

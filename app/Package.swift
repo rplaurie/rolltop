@@ -27,7 +27,10 @@ let package = Package(
         ),
         // The Markdown note editor. Its parsing and editing logic is plain
         // Swift, so RolltopEditorTests covers it without a UI.
-        .target(name: "RolltopEditor"),
+        .target(
+            name: "RolltopEditor",
+            resources: [.copy("Resources/emoji.json"), .copy("Resources/gemoji-LICENSE.txt")]
+        ),
         .executableTarget(
             name: "Rolltop",
             dependencies: ["RolltopCore", "RolltopEditor"]
