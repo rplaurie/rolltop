@@ -1,5 +1,5 @@
-//! The app's side of accounts. [`Client`] has a method for each flow that the
-//! `rolltop_wire` documentation describes.
+//! The app's side of accounts, and the requests for syncing. [`Client`] has a method for
+//! each flow that the `rolltop_wire` documentation describes.
 //!
 //! Every method blocks: it waits for the network, and one that takes a password also
 //! runs Argon2id, about half a second and 256 MiB each time. `rolltop-ffi` runs them on
@@ -20,6 +20,7 @@
 //! it before the account exists. That is why sign-up has two steps.
 
 mod password;
+mod sync;
 mod tls;
 mod transport;
 

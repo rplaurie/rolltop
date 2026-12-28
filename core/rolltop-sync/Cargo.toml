@@ -8,3 +8,11 @@ license.workspace = true
 publish.workspace = true
 
 [dependencies]
+rolltop-client.workspace = true
+rolltop-vault.workspace = true
+rolltop-wire.workspace = true
+thiserror = "2.0.27"
+
+[dev-dependencies]
+rolltop-crypto.workspace = true
+tempfile = "3.27.0"

@@ -2382,15 +2382,26 @@ dependencies = [
 [[package]]
 name = "rolltop-sync"
 version = "0.1.0"
+dependencies = [
+ "rolltop-client",
+ "rolltop-crypto",
+ "rolltop-vault",
+ "rolltop-wire",
+ "tempfile",
+ "thiserror",
+]
 
 [[package]]
 name = "rolltop-vault"
 version = "0.1.0"
 dependencies = [
+ "base64",
  "rolltop-crypto",
+ "rolltop-wire",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "tempfile",
  "thiserror",
  "uuid",

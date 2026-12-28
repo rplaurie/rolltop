@@ -15,6 +15,8 @@ pub mod recovery;
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
+use hkdf::HkdfExtract;
+use sha2::Sha256;
 use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 pub use account::AccountMasterKey;
@@ -200,6 +202,20 @@ pub fn reseal_record(
     Ok(seal_record(new_key, record_id, version, &plaintext))
 }
 
+/// Computes a record id from `input`, the same on every Mac that has the vault key. The
+/// server sees record ids, so without the key nobody can test a guess at the input.
+pub fn derive_record_id(key: &RecordKey, input: &[&[u8]]) -> [u8; 16] {
+    let id_key = account::derive_key(&key.0, "rolltop v1 derived record id");
+    // HKDF's first step is HMAC-SHA256 with the salt as the key.
+    let mut mac = HkdfExtract::<Sha256>::new(Some(id_key.as_slice()));
+    for part in input {
+        mac.input_ikm(&(part.len() as u64).to_be_bytes());
+        mac.input_ikm(part);
+    }
+    let (mac, _) = mac.finalize();
+    mac[..16].try_into().expect("SHA-256 is longer")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -276,6 +292,22 @@ mod tests {
             reseal_record(&new, &old, &ID, 4, &sealed),
             Err(CryptoError::Authentication)
         );
+    }
+
+    #[test]
+    fn derived_record_ids_depend_on_the_key_and_every_part() {
+        let key = RecordKey::from_bytes([1; 32]);
+        let id = derive_record_id(&key, &[b"ab", b"c"]);
+        // Two versions of the app have to agree, so this can't change.
+        assert_eq!(
+            id,
+            [
+                143, 43, 147, 198, 114, 217, 244, 5, 36, 225, 77, 6, 141, 110, 47, 115
+            ]
+        );
+        assert_ne!(id, derive_record_id(&key, &[b"a", b"bc"]));
+        let other = RecordKey::from_bytes([2; 32]);
+        assert_ne!(id, derive_record_id(&other, &[b"ab", b"c"]));
     }
 
     #[test]

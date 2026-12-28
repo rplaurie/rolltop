@@ -17,13 +17,23 @@ use crate::{Error, Result, tls};
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 /// For a whole request, from looking up the host to the end of the answer.
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
-/// Longest answer that is read, in bytes. Real ones are under 2 KB.
+/// Longest answer about an account, in bytes. Real ones are under 2 KB.
 const MAX_ANSWER: u64 = 64 * 1024;
+
+/// What one request may take.
+#[derive(Clone, Copy)]
+pub(crate) struct Limits {
+    /// For the whole request.
+    pub time: Duration,
+    /// Longest answer that is read, in bytes.
+    pub answer: u64,
+}
 
 pub(crate) struct Transport {
     agent: ureq::Agent,
     /// Without a slash at the end.
     server: String,
+    timeout: Duration,
 }
 
 impl Transport {
@@ -54,6 +64,7 @@ impl Transport {
         Ok(Self {
             agent: ureq::Agent::with_parts(config, tls::connector(tls), DefaultResolver::default()),
             server: server.trim_end_matches('/').to_owned(),
+            timeout,
         })
     }
 
@@ -63,12 +74,29 @@ impl Transport {
         token: Option<&SessionToken>,
         body: &impl Serialize,
     ) -> Result<A> {
+        let limits = Limits {
+            time: self.timeout,
+            answer: MAX_ANSWER,
+        };
+        self.post_within(limits, path, token, body)
+    }
+
+    pub fn post_within<A: DeserializeOwned>(
+        &self,
+        limits: Limits,
+        path: &str,
+        token: Option<&SessionToken>,
+        body: &impl Serialize,
+    ) -> Result<A> {
         // Bodies and answers can hold a recovery proof or a session token.
         let body = Zeroizing::new(serde_json::to_vec(body).expect("the bodies are plain data"));
         let mut request = self
             .agent
             .post(format!("{}{path}", self.server))
-            .header("Content-Type", "application/json");
+            .header("Content-Type", "application/json")
+            .config()
+            .timeout_global(Some(limits.time))
+            .build();
         if let Some(token) = token {
             let value = Zeroizing::new(format!("Bearer {}", token.to_text()));
             request = request.header("Authorization", value.as_str());
@@ -78,7 +106,7 @@ impl Transport {
         let answer = response
             .body_mut()
             .with_config()
-            .limit(MAX_ANSWER)
+            .limit(limits.answer)
             .read_to_vec();
         let answer = Zeroizing::new(answer.map_err(no_answer)?);
         // serde's message could quote the answer, so it is dropped.

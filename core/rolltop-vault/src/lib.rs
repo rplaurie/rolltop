@@ -11,8 +11,14 @@
 //!
 //! [`Vault::change_key`] moves a vault to another key. Its docs say how to switch
 //! the key in the Keychain along with it.
+//!
+//! [`sync`] keeps track of what an account's server has, and takes in what other Macs
+//! changed. Without an account it stores nothing and changes nothing.
 
+mod history;
+mod merge;
 mod search;
+pub mod sync;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
@@ -26,6 +32,7 @@ use uuid::Uuid;
 pub use rolltop_crypto::{KEY_LEN, RecordKey as VaultKey};
 pub use uuid;
 
+use crate::history::History;
 use crate::search::SearchIndex;
 
 /// Most bytes of UTF-8 text a note may hold, title and body together (1 MiB).
@@ -33,7 +40,7 @@ use crate::search::SearchIndex;
 pub const MAX_NOTE_BYTES: usize = 1024 * 1024;
 
 /// SQLite `user_version` of the current schema.
-const SCHEMA_VERSION: i64 = 1;
+const SCHEMA_VERSION: i64 = 2;
 /// Record id and version under which the key check value is sealed. Real records
 /// use random v4 ids, which are never nil.
 const KEY_CHECK_ID: Uuid = Uuid::nil();
@@ -64,6 +71,10 @@ pub enum VaultError {
     /// changed outside the app or is damaged.
     #[error("record {0} is damaged or was changed outside the app")]
     Tampered(Uuid),
+    /// The vault isn't syncing with this account, or no longer: its key changed, for
+    /// example.
+    #[error("the vault isn't syncing with this account")]
+    NotSyncing,
     /// SQLite failed.
     #[error("storage error: {0}")]
     Storage(#[from] rusqlite::Error),
@@ -112,6 +123,8 @@ pub struct Entry {
     /// have. `None` for folders and for notes last edited before the vault stored
     /// dates.
     pub edited_at: Option<SystemTime>,
+    /// For a conflict copy: the note it is a copy of, which may be deleted by now.
+    pub conflict_of: Option<Uuid>,
 }
 
 /// A note with its Markdown body.
@@ -126,10 +139,20 @@ pub struct Note {
     pub created_at: Option<SystemTime>,
     /// See [`Entry::edited_at`].
     pub edited_at: Option<SystemTime>,
+    /// See [`Entry::conflict_of`].
+    pub conflict_of: Option<Uuid>,
 }
 
-/// The plaintext inside a record's ciphertext.
-#[derive(Serialize, Deserialize)]
+/// What [`Vault::save_note`] did.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SavedNote {
+    pub note: Note,
+    /// The conflict copy that keeps the text a sync had put into the note meanwhile.
+    pub conflict_copy: Option<Uuid>,
+}
+
+/// The plaintext inside the ciphertext of a note or folder.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Payload {
     kind: Kind,
     parent_id: Option<Uuid>,
@@ -141,6 +164,27 @@ struct Payload {
     created_at: Option<Millis>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     edited_at: Option<Millis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    conflict_of: Option<Uuid>,
+    /// Empty until the record has been sent to a server.
+    #[serde(default, skip_serializing_if = "History::is_empty")]
+    history: History,
+}
+
+impl Payload {
+    /// One without a body or dates.
+    fn new(kind: Kind, parent_id: Option<Uuid>, title: &str) -> Self {
+        Self {
+            kind,
+            parent_id,
+            title: title.to_owned(),
+            body: String::new(),
+            created_at: None,
+            edited_at: None,
+            conflict_of: None,
+            history: History::default(),
+        }
+    }
 }
 
 /// A date as stored: whole milliseconds since the Unix epoch.
@@ -174,6 +218,23 @@ struct Node {
     version: u64,
     created_at: Option<Millis>,
     edited_at: Option<Millis>,
+    conflict_of: Option<Uuid>,
+}
+
+impl Node {
+    /// Shows the record in its stored parent. [`Vault::repair_tree`] checks that.
+    fn new(payload: &Payload, version: u64) -> Self {
+        Self {
+            kind: payload.kind,
+            stored_parent: payload.parent_id,
+            parent: payload.parent_id,
+            title: payload.title.clone(),
+            version,
+            created_at: payload.created_at,
+            edited_at: payload.edited_at,
+            conflict_of: payload.conflict_of,
+        }
+    }
 }
 
 /// An open, unlocked vault.
@@ -187,6 +248,8 @@ pub struct Vault {
     index: SearchIndex,
     /// The current time. Tests replace it.
     clock: Box<dyn Fn() -> SystemTime + Send>,
+    /// Makes the ids of new records. Tests replace it.
+    new_id: Box<dyn FnMut() -> Uuid + Send>,
 }
 
 impl std::fmt::Debug for Vault {
@@ -235,6 +298,7 @@ impl Vault {
             unreadable: HashSet::new(),
             index: SearchIndex::default(),
             clock: Box::new(SystemTime::now),
+            new_id: Box::new(Uuid::new_v4),
         };
         vault.load()?;
         Ok(vault)
@@ -258,6 +322,7 @@ impl Vault {
                  value BLOB NOT NULL
              ) WITHOUT ROWID;",
         )?;
+        tx.execute_batch(sync::SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         tx.commit()?;
         Ok(())
@@ -300,6 +365,12 @@ impl Vault {
     ///
     /// A damaged record can't be moved. It is kept as it is and stays in
     /// [`Vault::unreadable_records`], so one damaged note doesn't block signing in.
+    ///
+    /// **Syncing starts over.** The records are the same, but every ciphertext is new, so
+    /// nothing on a server matches any more. Another key means another account, whose
+    /// server has none of this. So this also forgets what was synced: the next sync gets
+    /// everything the account has and sends every record of this vault. Deletions that no
+    /// server has heard of yet are forgotten too.
     ///
     /// No other `Vault` may have the file open: it would go on writing records with
     /// the old key. This isn't a way to lock out someone who has the old key, because
@@ -382,18 +453,7 @@ impl Vault {
             match decrypt_payload(&self.key, id, &kind, version, &sealed) {
                 Ok((payload, version)) => {
                     self.index.insert(id, &payload.title, &payload.body);
-                    self.nodes.insert(
-                        id,
-                        Node {
-                            kind: payload.kind,
-                            stored_parent: payload.parent_id,
-                            parent: payload.parent_id,
-                            title: payload.title,
-                            version,
-                            created_at: payload.created_at,
-                            edited_at: payload.edited_at,
-                        },
-                    );
+                    self.nodes.insert(id, Node::new(&payload, version));
                 }
                 Err(_) => {
                     self.unreadable.insert(id);
@@ -406,29 +466,40 @@ impl Vault {
         Ok(())
     }
 
-    /// Puts records whose parent is missing, isn't a folder, or forms a cycle at
-    /// the top level, in memory only.
+    /// Works out where each record is shown, in memory only. Records whose parent is
+    /// missing or isn't a folder are at the top level. Of folders that are inside each
+    /// other, the one with the lowest id is.
+    ///
+    /// This depends on the records alone, so Macs with the same records show the same
+    /// tree.
     fn repair_tree(&mut self) {
-        let ids: Vec<Uuid> = self.nodes.keys().copied().collect();
-        for id in &ids {
-            let parent = self.nodes[id].parent;
-            if let Some(p) = parent {
-                if self.nodes.get(&p).is_none_or(|n| n.kind != Kind::Folder) {
-                    self.nodes.get_mut(id).unwrap().parent = None;
-                }
-            }
-        }
-        for id in &ids {
-            let mut seen = HashSet::from([*id]);
-            let mut current = *id;
-            while let Some(p) = self.nodes[&current].parent {
-                if !seen.insert(p) {
-                    // `current` closes a loop: detach it.
-                    self.nodes.get_mut(&current).unwrap().parent = None;
+        let is_folder = |id: &Uuid| self.nodes.get(id).is_some_and(|n| n.kind == Kind::Folder);
+        let mut parents: HashMap<Uuid, Option<Uuid>> = (self.nodes.iter())
+            .map(|(id, node)| (*id, node.stored_parent.filter(is_folder)))
+            .collect();
+        let mut at_top = Vec::new();
+        let mut seen = HashSet::new();
+        for start in parents.keys() {
+            let mut path = Vec::new();
+            let mut next = Some(*start);
+            while let Some(id) = next {
+                if !seen.insert(id) {
+                    // Either an earlier path went on from here, or this one has come
+                    // back to where it was.
+                    if let Some(first) = path.iter().position(|p| *p == id) {
+                        at_top.extend(path[first..].iter().min().copied());
+                    }
                     break;
                 }
-                current = p;
+                path.push(id);
+                next = parents[&id];
             }
+        }
+        for id in at_top {
+            parents.insert(id, None);
+        }
+        for (id, node) in &mut self.nodes {
+            node.parent = parents[id];
         }
     }
 
@@ -445,6 +516,7 @@ impl Vault {
             version: node.version,
             created_at: node.created_at.map(Into::into),
             edited_at: node.edited_at.map(Into::into),
+            conflict_of: node.conflict_of,
         }
     }
 
@@ -506,15 +578,19 @@ impl Vault {
     }
 
     /// Seals `payload` as the next version of `id` (version 1 for a new record)
-    /// and writes it, then updates the in-memory state.
-    fn write(&mut self, id: Uuid, payload: Payload) -> Result<u64> {
+    /// and writes it, then updates the in-memory state. Sets the payload's history.
+    fn write(&mut self, id: Uuid, mut payload: Payload) -> Result<u64> {
         let previous = self.nodes.get(&id).map(|n| n.version);
-        let version = previous.map_or(1, |v| v + 1);
-        let plain = serde_json::to_vec(&payload).expect("payload serializes");
-        let sealed = seal_record(&self.key, id.as_bytes(), version, &plain);
+        let tx = self.conn.transaction()?;
+        payload.history = sync::before_change(&tx, &self.key, id)?.unwrap_or_default();
+        let version = match previous {
+            Some(version) => version,
+            None => sync::remove_marker(&tx, id)?,
+        } + 1;
+        let sealed = seal_payload(&self.key, id, version, &payload);
         match previous {
             None => {
-                self.conn.execute(
+                tx.execute(
                     "INSERT INTO records (id, kind, version, ciphertext) VALUES (?1, ?2, ?3, ?4)",
                     params![
                         id.as_bytes(),
@@ -525,7 +601,7 @@ impl Vault {
                 )?;
             }
             Some(prev) => {
-                let changed = self.conn.execute(
+                let changed = tx.execute(
                     "UPDATE records SET version = ?2, ciphertext = ?3 WHERE id = ?1 AND version = ?4",
                     params![id.as_bytes(), version_to_sql(version), sealed, version_to_sql(prev)],
                 )?;
@@ -534,19 +610,9 @@ impl Vault {
                 }
             }
         }
+        tx.commit()?;
         self.index.insert(id, &payload.title, &payload.body);
-        self.nodes.insert(
-            id,
-            Node {
-                kind: payload.kind,
-                stored_parent: payload.parent_id,
-                parent: payload.parent_id,
-                title: payload.title,
-                version,
-                created_at: payload.created_at,
-                edited_at: payload.edited_at,
-            },
-        );
+        self.nodes.insert(id, Node::new(&payload, version));
         Ok(version)
     }
 
@@ -554,16 +620,8 @@ impl Vault {
     pub fn create_folder(&mut self, parent_id: Option<Uuid>, title: &str) -> Result<Entry> {
         check_size(title, "")?;
         self.require_folder(parent_id)?;
-        let id = Uuid::new_v4();
-        let payload = Payload {
-            kind: Kind::Folder,
-            parent_id,
-            title: title.to_owned(),
-            body: String::new(),
-            created_at: None,
-            edited_at: None,
-        };
-        self.write(id, payload)?;
+        let id = (self.new_id)();
+        self.write(id, Payload::new(Kind::Folder, parent_id, title))?;
         self.get_entry(id)
     }
 
@@ -576,25 +634,30 @@ impl Vault {
     ) -> Result<Note> {
         check_size(title, body)?;
         self.require_folder(parent_id)?;
-        let id = Uuid::new_v4();
+        let id = (self.new_id)();
         let now = Some(self.now());
         let payload = Payload {
-            kind: Kind::Note,
-            parent_id,
-            title: title.to_owned(),
             body: body.to_owned(),
             created_at: now,
             edited_at: now,
+            ..Payload::new(Kind::Note, parent_id, title)
         };
-        let version = self.write(id, payload)?;
+        self.write(id, payload)?;
+        self.note_with_text(id, title, body)
+    }
+
+    /// The note `id` as it is now, whose text is known to be this.
+    fn note_with_text(&self, id: Uuid, title: &str, body: &str) -> Result<Note> {
+        let node = self.node(id)?;
         Ok(Note {
             id,
-            parent_id,
+            parent_id: node.parent,
             title: title.to_owned(),
             body: body.to_owned(),
-            version,
-            created_at: now.map(Into::into),
-            edited_at: now.map(Into::into),
+            version: node.version,
+            created_at: node.created_at.map(Into::into),
+            edited_at: node.edited_at.map(Into::into),
+            conflict_of: node.conflict_of,
         })
     }
 
@@ -610,20 +673,14 @@ impl Vault {
             return Err(VaultError::NotANote(id));
         }
         let payload = self.read_payload(id)?;
-        let node = self.node(id)?;
-        Ok(Note {
-            id,
-            parent_id: node.parent,
-            title: payload.title,
-            body: payload.body,
-            version: node.version,
-            created_at: node.created_at.map(Into::into),
-            edited_at: node.edited_at.map(Into::into),
-        })
+        self.note_with_text(id, &payload.title, &payload.body)
     }
 
     /// Replaces a note's title and body. The edited date changes only if one of
     /// them does.
+    ///
+    /// This overwrites whatever is there. An editor in a vault that syncs must use
+    /// [`Vault::save_note`] instead.
     pub fn update_note(&mut self, id: Uuid, title: &str, body: &str) -> Result<Note> {
         check_size(title, body)?;
         let node = self.node(id)?;
@@ -632,6 +689,7 @@ impl Vault {
         }
         let (stored_parent, parent) = (node.stored_parent, node.parent);
         let (created_at, last_edited_at) = (node.created_at, node.edited_at);
+        let conflict_of = node.conflict_of;
         let edited_at = match self.stored_payload(id) {
             Ok(old) if old.title == title && old.body == body => last_edited_at,
             Err(VaultError::Storage(e)) => return Err(e.into()),
@@ -639,23 +697,53 @@ impl Vault {
             _ => Some(self.now()),
         };
         let payload = Payload {
-            kind: Kind::Note,
-            parent_id: stored_parent,
-            title: title.to_owned(),
             body: body.to_owned(),
             created_at,
             edited_at,
+            conflict_of,
+            ..Payload::new(Kind::Note, stored_parent, title)
         };
-        let version = self.write(id, payload)?;
+        self.write(id, payload)?;
         self.nodes.get_mut(&id).unwrap().parent = parent;
-        Ok(Note {
-            id,
-            parent_id: parent,
-            title: title.to_owned(),
-            body: body.to_owned(),
-            version,
-            created_at: created_at.map(Into::into),
-            edited_at: edited_at.map(Into::into),
+        self.note_with_text(id, title, body)
+    }
+
+    /// Saves what the user typed into a note, whose body was `loaded_body` when the
+    /// editor last loaded or saved it. Nothing is lost if a sync changed the note since:
+    ///
+    /// - The body is still `loaded_body`: this is [`Vault::update_note`].
+    /// - Another Mac's text came in: the typed text keeps the note, and the other becomes
+    ///   a conflict copy beside it. If nothing was typed, the other text stays, and is
+    ///   returned.
+    /// - The note was deleted: it comes back with the typed text.
+    pub fn save_note(
+        &mut self,
+        id: Uuid,
+        loaded_body: &str,
+        title: &str,
+        body: &str,
+    ) -> Result<SavedNote> {
+        check_size(title, body)?;
+        let mut conflict_copy = None;
+        let note = match self.stored_payload(id) {
+            Ok(stored) if stored.kind != Kind::Note => return Err(VaultError::NotANote(id)),
+            Ok(stored) if stored.body != loaded_body && stored.body != body => {
+                if body == loaded_body {
+                    self.note_with_text(id, &stored.title, &stored.body)?
+                } else {
+                    conflict_copy = self.keep_conflict_copy(id)?;
+                    self.update_note(id, title, body)?
+                }
+            }
+            Err(VaultError::NotFound(_)) if body != loaded_body => {
+                self.bring_back(id, title, body)?
+            }
+            // `update_note` replaces a damaged copy, and reports anything else.
+            _ => self.update_note(id, title, body)?,
+        };
+        Ok(SavedNote {
+            note,
+            conflict_copy,
         })
     }
 
@@ -667,15 +755,7 @@ impl Vault {
             return Err(VaultError::NotAFolder(id));
         }
         let (stored_parent, parent) = (node.stored_parent, node.parent);
-        let payload = Payload {
-            kind: Kind::Folder,
-            parent_id: stored_parent,
-            title: title.to_owned(),
-            body: String::new(),
-            created_at: None,
-            edited_at: None,
-        };
-        self.write(id, payload)?;
+        self.write(id, Payload::new(Kind::Folder, stored_parent, title))?;
         self.nodes.get_mut(&id).unwrap().parent = parent;
         self.get_entry(id)
     }
@@ -699,16 +779,41 @@ impl Vault {
         }
         let mut payload = self.read_payload(id)?;
         payload.parent_id = parent_id;
+        self.settle_loop(id)?;
         self.write(id, payload)?;
         self.get_entry(id)
     }
 
+    /// If folder `id` is in a loop, stores that the loop's top folder is at the top
+    /// level. Otherwise that folder would jump back into the other once `id` leaves.
+    fn settle_loop(&mut self, id: Uuid) -> Result<()> {
+        let stored_parent = |id: Uuid| self.nodes.get(&id).and_then(|node| node.stored_parent);
+        let mut top = None;
+        let mut seen = HashSet::new();
+        let mut next = stored_parent(id);
+        while let Some(folder) = next.filter(|folder| *folder != id && seen.insert(*folder)) {
+            if self.nodes.get(&folder).is_some_and(|n| n.parent.is_none()) {
+                top = Some(folder);
+            }
+            next = stored_parent(folder);
+        }
+        if let (Some(top), true) = (top, next == Some(id)) {
+            let mut payload = self.read_payload(top)?;
+            payload.parent_id = None;
+            self.write(top, payload)?;
+        }
+        Ok(())
+    }
+
     /// Deletes a note, or a folder with everything inside it. Also removes records
-    /// listed by [`Vault::unreadable_records`].
+    /// listed by [`Vault::unreadable_records`]; if an account has a good copy of such a
+    /// record, the next sync brings it back.
     pub fn delete(&mut self, id: Uuid) -> Result<()> {
         if self.unreadable.contains(&id) {
-            self.conn
-                .execute("DELETE FROM records WHERE id = ?1", params![id.as_bytes()])?;
+            let tx = self.conn.transaction()?;
+            tx.execute("DELETE FROM records WHERE id = ?1", params![id.as_bytes()])?;
+            sync::forget_record(&tx, id)?;
+            tx.commit()?;
             self.unreadable.remove(&id);
             return Ok(());
         }
@@ -729,6 +834,7 @@ impl Vault {
         {
             let mut stmt = tx.prepare("DELETE FROM records WHERE id = ?1")?;
             for d in &doomed {
+                sync::before_delete(&tx, &self.key, *d, &self.nodes[d])?;
                 stmt.execute(params![d.as_bytes()])?;
             }
         }
@@ -738,6 +844,17 @@ impl Vault {
             self.index.remove(d);
         }
         Ok(())
+    }
+
+    /// Replaces the clock and the source of new ids, so that a test can be repeated.
+    #[doc(hidden)]
+    pub fn replace_clock_and_ids(
+        &mut self,
+        clock: impl Fn() -> SystemTime + Send + 'static,
+        new_id: impl FnMut() -> Uuid + Send + 'static,
+    ) {
+        self.clock = Box::new(clock);
+        self.new_id = Box::new(new_id);
     }
 
     /// Lists the notes and folders directly inside `parent_id`, or at the top level
@@ -822,6 +939,7 @@ fn reseal_all(tx: &Transaction<'_>, old_key: &RecordKey, new_key: &RecordKey) ->
         "UPDATE meta SET value = ?1 WHERE name = 'key_check'",
         params![key_check],
     )?;
+    sync::forget_all(tx)?;
 
     // Collected first, because SQLite may return a row again if it changes during
     // the query.
@@ -846,6 +964,11 @@ fn reseal_all(tx: &Transaction<'_>, old_key: &RecordKey, new_key: &RecordKey) ->
         }
     }
     Ok(unreadable)
+}
+
+fn seal_payload(key: &RecordKey, id: Uuid, version: u64, payload: &impl Serialize) -> Vec<u8> {
+    let plain = serde_json::to_vec(payload).expect("payload serializes");
+    seal_record(key, id.as_bytes(), version, &plain)
 }
 
 /// Authenticates and parses one stored record. The kind column must match the

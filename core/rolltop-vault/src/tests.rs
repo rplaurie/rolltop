@@ -400,15 +400,7 @@ fn orphans_and_stored_cycles_show_at_top_level() {
     // Rewrite a's payload so a and b form a loop, as a bad sync merge might.
     {
         let conn = Connection::open(&path).unwrap();
-        let payload = serde_json::to_vec(&Payload {
-            kind: Kind::Folder,
-            parent_id: Some(b.id),
-            title: "a".into(),
-            body: String::new(),
-            created_at: None,
-            edited_at: None,
-        })
-        .unwrap();
+        let payload = serde_json::to_vec(&Payload::new(Kind::Folder, Some(b.id), "a")).unwrap();
         let sealed = seal_record(&key(), a.id.as_bytes(), 1, &payload);
         conn.execute(
             "UPDATE records SET ciphertext = ?2 WHERE id = ?1",
