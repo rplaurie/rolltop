@@ -1,0 +1,22 @@
+# kban project link + key: never commit
+.kban
+.kanban
+
+# Rust
+target/
+
+# Swift
+.build/
+*.xcodeproj/xcuserdata/
+DerivedData/
+
+# Build output
+build/
+dist/
+
+# Cloudflare
+.wrangler/
+.dev.vars
+node_modules/
+
+.DS_Store
