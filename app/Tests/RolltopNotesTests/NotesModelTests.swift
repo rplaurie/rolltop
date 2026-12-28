@@ -10,6 +10,7 @@ import Testing
     private let directory: TemporaryDirectory
     private let vault: TestVault
     private let scheduler = ManualScheduler()
+    private let settings = SettingsDomain()
 
     init() throws {
         directory = try TemporaryDirectory()
@@ -17,7 +18,17 @@ import Testing
         vault = TestVault(try Vault.open(path: path, key: Data(repeating: 1, count: 32)))
     }
 
-    private func makeModel() -> NotesModel { NotesModel(vault: vault, scheduler: scheduler) }
+    /// A model that sorts by title, so that the order doesn't depend on the clock.
+    private func makeModel() -> NotesModel {
+        let model = launchModel()
+        model.sort(by: .title)
+        return model
+    }
+
+    /// A model as a newly launched app makes it, with the saved order.
+    private func launchModel() -> NotesModel {
+        NotesModel(vault: vault, scheduler: scheduler, defaults: settings.defaults)
+    }
 
     /// A model with `id` open, or else the first note of All Notes.
     private func makeModel(opening id: UUID?) throws -> NotesModel {
@@ -126,6 +137,110 @@ import Testing
         #expect(model.text == "")
         model.closeNote()
         #expect(model.listSelection == a)
+    }
+
+    // MARK: Sorting
+
+    /// Notes "a", "b" and "c" in `folder`, edited in that order.
+    private func addDatedNotes(in folder: UUID? = nil) throws -> [UUID] {
+        let ids = try ["a", "b", "c"].map { try vault.add($0, in: folder) }
+        for (minute, id) in ids.enumerated() {
+            vault.editedAt[id] = Date(timeIntervalSince1970: Double(minute) * 60)
+        }
+        return ids
+    }
+
+    @Test func startsWithTheLastEditedNoteFirst() throws {
+        let ids = try addDatedNotes()
+        let model = launchModel()
+        #expect(model.order == NoteOrder())
+        #expect(model.notes.map(\.id) == ids.reversed())
+    }
+
+    @Test func oneOrderAppliesToAllNotesAndEveryFolder() throws {
+        let folder = try vault.addFolder("Folder")
+        let ids = try addDatedNotes(in: folder)
+        let model = launchModel()
+        model.sort(by: .title)
+        #expect(model.notes.map(\.id) == ids)
+        model.selectSidebar(.folder(folder))
+        #expect(model.notes.map(\.id) == ids)
+        model.sort(by: .title)
+        #expect(model.notes.map(\.id) == ids.reversed())
+        model.selectSidebar(.allNotes)
+        #expect(model.notes.map(\.id) == ids.reversed())
+    }
+
+    @Test func theOrderSurvivesARelaunch() throws {
+        let ids = try addDatedNotes()
+        let model = launchModel()
+        model.sort(by: .edited)
+        #expect(launchModel().order == model.order)
+        #expect(launchModel().notes.map(\.id) == ids)
+        model.sort(by: .title)
+        #expect(launchModel().order == model.order)
+        #expect(!launchModel().order.isReversed)
+    }
+
+    @Test func recentNotesAndSearchResultsKeepTheirOwnOrder() throws {
+        let ids = try addDatedNotes()
+        let more = try ["x match", "match", "y\nmatch"].map { try vault.add($0) }
+        let model = launchModel()
+        #expect(model.isListSortable)
+
+        let results = vault.search(query: "match").map(\.id)
+        #expect(Set(results) == Set(more))
+        for key in NoteOrder.Key.allCases + NoteOrder.Key.allCases.reversed() {
+            model.sort(by: key)
+            model.selectSidebar(.recentNotes)
+            #expect(!model.isListSortable)
+            #expect(model.notes.map(\.id).suffix(3) == ids.reversed())
+            model.searchText = "match"
+            #expect(!model.isListSortable)
+            #expect(model.notes.map(\.id) == results)
+            model.selectSidebar(.allNotes)
+            #expect(model.isListSortable)
+        }
+        model.selectSidebar(.inbox)
+        #expect(!model.isListSortable)
+    }
+
+    @Test func sortingKeepsTheHighlight() throws {
+        let ids = try addDatedNotes()
+        let model = launchModel()
+        model.selectNote(ids[0])
+        for key in NoteOrder.Key.allCases + NoteOrder.Key.allCases {
+            model.sort(by: key)
+            #expect(model.listSelection == ids[0])
+        }
+
+        // Also under an open note, whose text isn't touched.
+        model.openNote(ids[1])
+        try type("b, unsaved", into: model)
+        model.sort(by: .edited)
+        #expect(model.openNoteID == ids[1])
+        #expect(model.text == "b, unsaved")
+        #expect(model.listSelection == ids[1])
+    }
+
+    @Test func theListKeepsItsOrderDuringARename() throws {
+        let folder = try vault.addFolder("Folder")
+        let ids = try addDatedNotes()
+        let model = launchModel()
+        model.beginRenaming(ids[0])
+        model.renameText = "z"
+        #expect(model.move(ids[2], to: folder))
+        #expect(model.notes.map(\.id) == ids.reversed())
+        // The rename is an edit, which counts when it's done.
+        model.commitRenaming()
+        #expect(model.notes.map(\.id) == [ids[0], ids[2], ids[1]])
+
+        // Choosing an order finishes the rename first.
+        model.beginRenaming(ids[1])
+        model.renameText = "zz"
+        model.sort(by: .title)
+        #expect(model.renamingID == nil)
+        #expect(model.notes.map(\.title) == ["c", "z", "zz"])
     }
 
     // MARK: Recent Notes

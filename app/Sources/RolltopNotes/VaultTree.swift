@@ -18,7 +18,7 @@ struct VaultTree {
     init(reading vault: any VaultProtocol) throws {
         var pending: [UUID?] = [nil]
         while let parent = pending.popLast() {
-            let list = try vault.children(parentId: parent).sorted(by: Self.titleOrder)
+            let list = try vault.children(parentId: parent).sorted { NoteOrder.titlesAscend($0, $1) }
             children[parent] = list
             for entry in list {
                 entries[entry.id] = entry
@@ -37,12 +37,14 @@ struct VaultTree {
         }
     }
 
+    /// Every note, in no particular order.
     var allNotes: [Entry] {
-        entries.values.filter { $0.kind == .note }.sorted(by: Self.titleOrder)
+        entries.values.filter { $0.kind == .note }
     }
 
+    /// The notes directly in `folder`, in no particular order.
     func notes(in folder: UUID) -> [Entry] {
-        (children[folder] ?? []).filter { $0.kind == .note }.sorted(by: Self.titleOrder)
+        (children[folder] ?? []).filter { $0.kind == .note }
     }
 
     mutating func update(_ id: UUID, title: String, editedAt: Date?) {
@@ -75,13 +77,5 @@ struct VaultTree {
             current = entries[folder]?.parentId
         }
         return ancestors
-    }
-
-    private static func titleOrder(_ a: Entry, _ b: Entry) -> Bool {
-        switch a.title.localizedStandardCompare(b.title) {
-        case .orderedAscending: true
-        case .orderedDescending: false
-        case .orderedSame: a.id.uuidString < b.id.uuidString
-        }
     }
 }

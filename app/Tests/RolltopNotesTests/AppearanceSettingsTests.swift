@@ -5,16 +5,8 @@ import Testing
 
 @MainActor
 @Suite struct AppearanceSettingsTests {
-    /// Saved settings in a file of their own. A named domain would leave a file
-    /// in the user's Preferences folder, even after its removal.
-    private final class Domain {
-        private let directory = try! TemporaryDirectory()
-        /// The settings as a newly launched app reads them.
-        var defaults: UserDefaults { UserDefaults(suiteName: directory.url.appending(path: "settings").path)! }
-    }
-
     @Test func startsWithTheDefaults() {
-        let domain = Domain()
+        let domain = SettingsDomain()
         let settings = AppearanceSettings(defaults: domain.defaults, setAppearance: { _ in })
         #expect(settings.font == .sourceSerif)
         #expect(settings.textSize == 17)
@@ -23,7 +15,7 @@ import Testing
     }
 
     @Test func choicesSurviveARelaunch() {
-        let domain = Domain()
+        let domain = SettingsDomain()
         let settings = AppearanceSettings(defaults: domain.defaults, setAppearance: { _ in })
         settings.font = .plexMono
         settings.textSize = 21
@@ -37,7 +29,7 @@ import Testing
     }
 
     @Test func ignoresUnusableSavedValues() {
-        let domain = Domain()
+        let domain = SettingsDomain()
         domain.defaults.set("comic-sans", forKey: "editorFont")
         domain.defaults.set(900, forKey: "editorTextSize")
         domain.defaults.set("sepia", forKey: "theme")
@@ -48,7 +40,7 @@ import Testing
     }
 
     @Test func keepsTheTextSizeWholeAndInRange() {
-        let domain = Domain()
+        let domain = SettingsDomain()
         let settings = AppearanceSettings(defaults: domain.defaults, setAppearance: { _ in })
         settings.textSize = 18.4
         #expect(settings.textSize == 18)
@@ -59,7 +51,7 @@ import Testing
 
     @Test func themeSetsTheAppsAppearance() {
         var applied: [NSAppearance.Name?] = []
-        let domain = Domain()
+        let domain = SettingsDomain()
         let settings = AppearanceSettings(defaults: domain.defaults, setAppearance: { applied.append($0?.name) })
         settings.applyTheme()
         settings.theme = .dark

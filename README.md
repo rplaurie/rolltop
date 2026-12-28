@@ -91,6 +91,8 @@ The window has two panes. The navigation pane has the search field, All Notes, R
 
 Clicking a note opens it in place of the list. The back button or ⌘[ saves it and returns to the list, at the same place.
 
+The control at the top right of the list, or View > Sort By, sorts by last edited, date created or title. Choosing the current one again reverses the order. One choice applies to All Notes and every folder. Recent Notes always has the newest edit first, and search results the best match.
+
 | Shortcut | What it does |
 |---|---|
 | ↑, ↓ and Return | Choose and open a note in the list |
@@ -104,7 +106,7 @@ Clicking a note opens it in place of the list. The back button or ⌘[ saves it 
 
 The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither. Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.
 
-The font, text size and theme are ordinary preferences, saved in `UserDefaults`.
+The font, text size, theme and sort order are ordinary preferences, saved in `UserDefaults`.
 
 ## Third-party data
 

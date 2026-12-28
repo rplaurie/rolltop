@@ -28,11 +28,7 @@ struct NoteListView: View {
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
-                    Text(title)
-                        .font(Font(font.font(.bold, size: 28)))
-                        .foregroundStyle(Color(nsColor: Palette.text))
-                        .lineLimit(1)
-                        .accessibilityAddTraits(.isHeader)
+                    header
                         .padding(.horizontal, NoteRow.inset)
                         .padding(.top, 56)
                         .padding(.bottom, 20)
@@ -59,6 +55,11 @@ struct NoteListView: View {
             .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat], action: handleKey)
             .onChange(of: model.listSelection) { reveal(in: proxy) }
             .onChange(of: model.openNoteID) { reveal(in: proxy) }
+            .onChange(of: model.order) { reveal(in: proxy) }
+            .onChange(of: model.renamingID) { old, new in
+                // The new name or edited date may have moved the note.
+                if new == nil, old == model.listSelection { reveal(in: proxy) }
+            }
         }
         .overlay {
             if model.notes.isEmpty { emptyMessage }
@@ -66,6 +67,20 @@ struct NoteListView: View {
         .background(Color(nsColor: Palette.paper))
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
             now = .now
+        }
+    }
+
+    private var header: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 16) {
+            Text(title)
+                .font(Font(font.font(.bold, size: 28)))
+                .foregroundStyle(Color(nsColor: Palette.text))
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
+            Spacer(minLength: 0)
+            if model.isListSortable, !model.notes.isEmpty {
+                SortMenu(model: model, font: font)
+            }
         }
     }
 

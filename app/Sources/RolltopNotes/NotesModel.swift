@@ -70,6 +70,8 @@ public final class NotesModel {
 
     /// The notes in the note list: the selected folder's, or the search results.
     public private(set) var notes: [Entry] = []
+    /// How All Notes and the folders are sorted. Other lists have their own order.
+    public private(set) var order: NoteOrder
     /// The note list's highlighted row. While a note is open, that note's.
     public private(set) var listSelection: UUID?
     /// Searches every note while it isn't blank. The results take the open note's
@@ -125,15 +127,22 @@ public final class NotesModel {
 
     @ObservationIgnored private let vault: any VaultProtocol
     @ObservationIgnored private let scheduler: any Scheduler
+    @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var isRevertingSearch = false
     @ObservationIgnored private var savedText = ""
     @ObservationIgnored private var pauseTimer: (any ScheduledAction)?
     @ObservationIgnored private var deadlineTimer: (any ScheduledAction)?
     private var tree = VaultTree()
 
-    public init(vault: any VaultProtocol, scheduler: any Scheduler = TaskScheduler()) {
+    public init(
+        vault: any VaultProtocol,
+        scheduler: any Scheduler = TaskScheduler(),
+        defaults: UserDefaults = .standard
+    ) {
         self.vault = vault
         self.scheduler = scheduler
+        self.defaults = defaults
+        order = NoteOrder(savedIn: defaults)
         refresh()
     }
 
@@ -244,11 +253,32 @@ public final class NotesModel {
     private func listedNotes() -> [Entry] {
         if isSearching { return vault.search(query: searchText).filter { $0.kind == .note } }
         switch sidebarSelection {
-        case .allNotes: return tree.allNotes
+        case .allNotes: return order.sorted(tree.allNotes)
         case .recentNotes: return vault.recentNotes(limit: UInt32(Self.recentNotesLimit))
-        case .folder(let id): return tree.notes(in: id)
+        case .folder(let id): return order.sorted(tree.notes(in: id))
         case .inbox, .sent: return []
         }
+    }
+
+    // MARK: Sorting
+
+    /// Whether `order` applies to the note list.
+    public var isListSortable: Bool {
+        if isSearching { return false }
+        switch sidebarSelection {
+        case .allNotes, .folder: return true
+        case .recentNotes, .inbox, .sent: return false
+        }
+    }
+
+    /// Sorts All Notes and every folder by `key`, or reverses their order if
+    /// they already are.
+    public func sort(by key: NoteOrder.Key) {
+        // The list mustn't move under a name that's still being edited.
+        commitRenaming()
+        order.choose(key)
+        order.save(to: defaults)
+        reloadList()
     }
 
     // MARK: Editing and autosave

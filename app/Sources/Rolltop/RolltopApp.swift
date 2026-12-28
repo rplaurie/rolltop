@@ -16,6 +16,7 @@ struct RolltopApp: App {
         .commands {
             NotesCommands(app: appDelegate.app)
             ZoomCommands(settings: appDelegate.settings)
+            SortCommands(app: appDelegate.app)
             FocusModeCommands(app: appDelegate.app, focusMode: appDelegate.focusMode)
         }
         Settings {

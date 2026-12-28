@@ -99,6 +99,14 @@ final class TemporaryDirectory {
     deinit { try? FileManager.default.removeItem(at: url) }
 }
 
+/// Saved settings in a file of their own. A named domain would leave a file in
+/// the user's Preferences folder, even after its removal.
+final class SettingsDomain {
+    private let directory = try! TemporaryDirectory()
+    /// The settings as a newly launched app reads them.
+    var defaults: UserDefaults { UserDefaults(suiteName: directory.url.appending(path: "settings").path)! }
+}
+
 final class MemoryKeyStore: VaultKeyStore {
     struct Denied: LocalizedError {
         var errorDescription: String? { "Access denied." }

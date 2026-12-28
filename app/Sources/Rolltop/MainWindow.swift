@@ -177,8 +177,3 @@ private struct NotesAlerts: ViewModifier {
         Binding(get: { value != nil }, set: { if !$0 { dismiss() } })
     }
 }
-
-/// What to call a note or folder in the UI.
-func displayTitle(_ title: String) -> String {
-    title.isEmpty ? "New Note" : title
-}
