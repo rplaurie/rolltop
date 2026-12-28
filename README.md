@@ -15,12 +15,14 @@ scripts/   build, bundle and test scripts
 
 ## Build, run and test
 
-Requirements: macOS 15+, the Xcode Command Line Tools (full Xcode isn't needed), Node.js 24 with npm, and Rust with the Wasm target and `worker-build`:
+Requirements: macOS 15+, the Xcode Command Line Tools (full Xcode isn't needed), [bun](https://bun.com/docs/installation) 1.4.4, Node.js 24, and Rust with the Wasm target and `worker-build`:
 
 ```sh
 rustup target add wasm32-unknown-unknown
 cargo install worker-build --locked
 ```
+
+bun installs and starts Cloudflare's tools, but Node.js still runs them: `cf` stops with "cloudflare.config.ts loading is not supported on Bun" if Node.js is missing or you start it with `bunx --bun`.
 
 | Command | What it does |
 |---|---|
@@ -28,9 +30,9 @@ cargo install worker-build --locked
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/bundle-app.sh` | Builds a release `build/Rolltop.app`. Launch it with `open build/Rolltop.app`. |
 | `scripts/package-app.sh` | Runs `bundle-app.sh`, then zips the app into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
-| `cd server && npm ci` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before the commands below. |
-| `cd server && npx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. |
-| `cd server && npx cf deploy --dry-run` | Builds the Worker and checks its configuration without uploading. No Cloudflare login needed. |
+| `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before the commands below. |
+| `cd server && bunx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. |
+| `cd server && bunx cf deploy --dry-run` | Builds the Worker and checks its configuration without uploading. No Cloudflare login needed. |
 
 The last two fail if `build/Rolltop-<version>.zip` is missing. Run `scripts/package-app.sh` first, or put `ROLLTOP_WITHOUT_DOWNLOAD=1` before the command to go without the download.
 
@@ -48,14 +50,14 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
    ```sh
    cd server
-   npm ci
-   npx cf auth login
+   bun install --frozen-lockfile
+   bunx cf auth login
    ```
 
 2. Create the database. The command prints its `uuid`:
 
    ```sh
-   npx cf d1 create --name rolltop
+   bunx cf d1 create --name rolltop
    ```
 
 3. In `server/cloudflare.config.ts`, change the `DB` binding to `bindings.d1({ name, id: "<uuid>" })` and commit it.
@@ -71,8 +73,8 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 5. Check, then deploy. The deploy also creates the `Mailbox` Durable Object class, and the DNS record and certificate for the domain. `--no-provision` makes it fail, instead of creating another database, if the `id` is missing:
 
    ```sh
-   npx cf deploy --dry-run
-   npx cf deploy --no-provision
+   bunx cf deploy --dry-run
+   bunx cf deploy --no-provision
    ```
 
 6. Check that it answers, and that the download on https://rolltop.infopanel.org works. A new certificate can take a few minutes:
@@ -81,7 +83,7 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
    curl https://rolltop.infopanel.org/health
    ```
 
-Later deploys need only steps 4 and 5. Whenever `server/migrations/` has new `.sql` files, apply them before deploying with `npx cf d1 migrations apply <uuid>`, which changes the live database.
+Later deploys need only steps 4 and 5. Whenever `server/migrations/` has new `.sql` files, apply them before deploying with `bunx cf d1 migrations apply <uuid>`, which changes the live database.
 
 ## The window
 

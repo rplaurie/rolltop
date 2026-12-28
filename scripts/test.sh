@@ -20,13 +20,18 @@ if ! command -v worker-build >/dev/null; then
   echo "  rustup target add wasm32-unknown-unknown && cargo install worker-build --locked" >&2
   exit 1
 fi
-if ! command -v npm >/dev/null; then
-  echo "npm not found. Install Node.js 24: https://nodejs.org" >&2
+if ! command -v bun >/dev/null; then
+  echo "bun not found. Install it: https://bun.com/docs/installation" >&2
+  exit 1
+fi
+# bun starts cf, but cf can't load cloudflare.config.ts unless it runs on Node.js.
+if ! command -v node >/dev/null; then
+  echo "node not found. Install Node.js 24: https://nodejs.org" >&2
   exit 1
 fi
 # The dry run builds the Worker and the download page, and uploads nothing. It
 # doesn't need the packaged app; a real deploy does.
-(cd server && npm ci --prefer-offline --no-fund && npm run typecheck && ROLLTOP_WITHOUT_DOWNLOAD=1 npx cf deploy --dry-run)
+(cd server && bun install --frozen-lockfile && bun run typecheck && ROLLTOP_WITHOUT_DOWNLOAD=1 bunx cf deploy --dry-run)
 
 step "core: build static library and Swift bindings"
 scripts/build-core.sh

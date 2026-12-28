@@ -23,11 +23,19 @@ jobs:
             core
             server
 
+      # Cloudflare's cf CLI runs on Node.js; bun installs and starts it.
       - uses: actions/setup-node@v6
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: server/package-lock.json
+
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: server/package.json
+
+      - uses: actions/cache@v6
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/bun.lock') }}
 
       - name: Install worker-build
         run: cargo install worker-build --version 0.10.0 --locked
