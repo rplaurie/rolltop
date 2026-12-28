@@ -57,7 +57,7 @@ private final class SidebarClicks {
     private let outer, inner, other: UUID
     private let model: NotesModel
     private let focusMode = FocusMode(scheduler: NeverScheduler())
-    private let window: KeyWindow
+    private let window: ClickableWindow
 
     init() async throws {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -70,7 +70,7 @@ private final class SidebarClicks {
         model.expandedFolders = [outer]
         NSApplication.shared.setActivationPolicy(.accessory)
         AppOverrides.install()
-        window = KeyWindow(
+        window = ClickableWindow(
             contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 600),
             styleMask: [.titled, .resizable, .fullSizeContentView], backing: .buffered, defer: false
         )
@@ -316,7 +316,7 @@ private func runApp(for time: TimeInterval, _ start: @escaping @MainActor () -> 
 }
 
 /// Takes clicks as the key window does, without taking the user's focus.
-private final class KeyWindow: NSWindow {
+private final class ClickableWindow: NSWindow {
     override var isKeyWindow: Bool { true }
     override var isMainWindow: Bool { true }
 }
