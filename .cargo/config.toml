@@ -1,0 +1,7 @@
+# libsignal's build scripts run protoc. This downloads a pinned one on first use, so
+# nothing has to be installed. A PROTOC already set in the environment wins.
+#
+# In the repository root, not core/, so `cargo --manifest-path core/Cargo.toml` finds
+# it from here too.
+[env]
+PROTOC = { value = "scripts/protoc.sh", relative = true }

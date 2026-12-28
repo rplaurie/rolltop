@@ -42,6 +42,8 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 
 `bun run deploy` and `cf dev` fail if `build/Rolltop-<version>.zip` is missing. Run `scripts/package-app.sh` first, or for `cf dev` and dry runs put `ROLLTOP_WITHOUT_DOWNLOAD=1` before the command to go without the download.
 
+Letters are encrypted with Signal's [libsignal](https://github.com/signalapp/libsignal), which Cargo fetches from GitHub at a pinned release. Its build needs `protoc`, so the first build of `core/` also downloads a pinned one into `core/target/tools`. To use your own, set `PROTOC` to its path. `core/rolltop-protocol/src/lib.rs` describes the protocol.
+
 After changing the Rust FFI surface, rerun `scripts/build-core.sh` so the Swift bindings match the library.
 
 ## Deploy the Worker

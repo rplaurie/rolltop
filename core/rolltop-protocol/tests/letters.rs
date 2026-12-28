@@ -1,0 +1,583 @@
+//! Letters between two and three simulated devices.
+
+mod common;
+
+use common::*;
+use rolltop_protocol::*;
+
+#[test]
+fn two_devices_write_back_and_forth() {
+    let mut ada = Mac::new("ada", 1, 1);
+    let mut ben = Mac::new("ben", 1, 1);
+
+    let peer = ada.start_session(&mut ben).unwrap();
+    assert_eq!(peer.identity_key, ben.identity.identity_key);
+    assert!(peer.first_seen);
+
+    let first = ada.encrypt(&ben, "Dear Ben").unwrap();
+    assert_eq!(first.kind, EnvelopeKind::Handshake);
+    let received = SignalSessions.decrypt(&mut ben.storage, &first).unwrap();
+    assert_eq!(received.letter.letter, b"Dear Ben");
+    assert_eq!(received.sender.identity_key, ada.identity.identity_key);
+    assert!(received.sender.first_seen);
+
+    // Ben can answer without a bundle, and after that no handshake is sent.
+    assert!(
+        !SignalSessions
+            .needs_bundle(&ben.storage, &ada.address, NOW)
+            .unwrap()
+    );
+    for round in 0..20 {
+        let answer = ben.encrypt(&ada, &format!("answer {round}")).unwrap();
+        assert_eq!(answer.kind, EnvelopeKind::Message);
+        assert_eq!(ada.decrypt(&answer).unwrap(), format!("answer {round}"));
+        let letter = ada.encrypt(&ben, &format!("letter {round}")).unwrap();
+        assert_eq!(letter.kind, EnvelopeKind::Message);
+        let received = SignalSessions.decrypt(&mut ben.storage, &letter).unwrap();
+        assert_eq!(received.letter.letter, format!("letter {round}").as_bytes());
+        assert!(!received.sender.first_seen);
+    }
+}
+
+#[test]
+fn a_letter_is_encrypted_for_each_of_the_recipients_devices() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut laptop = Mac::new("ben", 1, 1);
+    let mut desktop = Mac::new("ben", 2, 1);
+    ada.start_session(&mut laptop).unwrap();
+    ada.start_session(&mut desktop).unwrap();
+
+    let to = [laptop.address.clone(), desktop.address.clone()];
+    let envelopes = SignalSessions
+        .encrypt(&mut ada.storage, &to, b"Dear Ben", NOW)
+        .unwrap();
+
+    assert_eq!(envelopes.len(), 2);
+    assert_eq!(envelopes[0].to, laptop.address);
+    assert_eq!(envelopes[1].to, desktop.address);
+    assert_ne!(envelopes[0].ciphertext, envelopes[1].ciphertext);
+    assert_eq!(laptop.decrypt(&envelopes[0]).unwrap(), "Dear Ben");
+    assert_eq!(desktop.decrypt(&envelopes[1]).unwrap(), "Dear Ben");
+
+    // Each device has its own session with Ada, so both can answer.
+    for ben in [&mut laptop, &mut desktop] {
+        let answer = ben.encrypt(&ada, "Dear Ada").unwrap();
+        assert_eq!(ada.decrypt(&answer).unwrap(), "Dear Ada");
+    }
+}
+
+#[test]
+fn an_envelope_opens_only_on_the_device_it_is_for() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut laptop = Mac::new("ben", 1, 1);
+    let mut desktop = Mac::new("ben", 2, 1);
+    ada.start_session(&mut laptop).unwrap();
+    let mut envelope = ada.encrypt(&laptop, "for the laptop").unwrap();
+
+    let error = desktop.decrypt(&envelope).unwrap_err();
+    assert!(matches!(error, ProtocolError::WrongRecipient(to) if to == laptop.address));
+
+    // Nor if the server changes the address.
+    envelope.to = desktop.address.clone();
+    desktop.decrypt(&envelope).unwrap_err();
+    assert!(desktop.inbox().is_empty());
+}
+
+#[test]
+fn encrypting_saves_nothing_if_one_device_has_no_session() {
+    let (mut ada, ben) = connected();
+    let before = ada.storage.records.clone();
+    let stranger = address("ben", 2);
+    let to = [ben.address.clone(), stranger.clone()];
+
+    let error = SignalSessions
+        .encrypt(&mut ada.storage, &to, b"Dear Ben", NOW)
+        .unwrap_err();
+
+    assert!(matches!(error, ProtocolError::NoSession(to) if to == stranger));
+    assert!(ada.storage.records == before);
+}
+
+#[test]
+fn letters_arrive_out_of_order() {
+    // The first ones, which all carry the handshake.
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut ben = Mac::new("ben", 1, 1);
+    ada.start_session(&mut ben).unwrap();
+    let letters = ["one", "two", "three", "four"];
+    let envelopes = letters.map(|letter| ada.encrypt(&ben, letter).unwrap());
+    for i in [2, 0, 3, 1] {
+        assert_eq!(ben.decrypt(&envelopes[i]).unwrap(), letters[i]);
+    }
+
+    // Later ones, across a change of ratchet keys.
+    let old = ada.encrypt(&ben, "written before the answer").unwrap();
+    let answer = ben.encrypt(&ada, "the answer").unwrap();
+    ada.decrypt(&answer).unwrap();
+    let new = ada.encrypt(&ben, "written after the answer").unwrap();
+    assert_eq!(ben.decrypt(&new).unwrap(), "written after the answer");
+    assert_eq!(ben.decrypt(&old).unwrap(), "written before the answer");
+}
+
+#[test]
+fn a_letter_that_arrives_twice_is_saved_once() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut ben = Mac::new("ben", 1, 1);
+    ada.start_session(&mut ben).unwrap();
+    let first = ada.encrypt(&ben, "first").unwrap();
+    ben.decrypt(&first).unwrap();
+    let answer = ben.encrypt(&ada, "answer").unwrap();
+    ada.decrypt(&answer).unwrap();
+    let second = ada.encrypt(&ben, "second").unwrap();
+    ben.decrypt(&second).unwrap();
+
+    for envelope in [&first, &second] {
+        let before = ben.storage.records.clone();
+        let error = ben.decrypt(envelope).unwrap_err();
+        assert!(matches!(error, ProtocolError::AlreadyReceived), "{error}");
+        assert!(ben.storage.records == before);
+    }
+    assert_eq!(ben.inbox(), ["first", "second"]);
+}
+
+#[test]
+fn both_devices_start_a_session_at_the_same_time() {
+    let mut ada = Mac::new("ada", 1, 1);
+    let mut ben = Mac::new("ben", 1, 1);
+    ada.start_session(&mut ben).unwrap();
+    ben.start_session(&mut ada).unwrap();
+    let from_ada = ada.encrypt(&ben, "from Ada").unwrap();
+    let from_ben = ben.encrypt(&ada, "from Ben").unwrap();
+    assert_eq!(ada.decrypt(&from_ben).unwrap(), "from Ben");
+    assert_eq!(ben.decrypt(&from_ada).unwrap(), "from Ada");
+
+    for _ in 0..5 {
+        let letter = ada.encrypt(&ben, "more").unwrap();
+        assert_eq!(ben.decrypt(&letter).unwrap(), "more");
+        let letter = ben.encrypt(&ada, "more").unwrap();
+        assert_eq!(ada.decrypt(&letter).unwrap(), "more");
+    }
+}
+
+#[test]
+fn one_time_prekeys_are_deleted_when_used() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut ben = Mac::new("ben", 1, 2);
+    assert_eq!(ben.records("one-time-prekey/").len(), 2);
+    assert_eq!(ben.records("one-time-kem-prekey/").len(), 2);
+
+    ada.start_session(&mut ben).unwrap();
+    let letter = ada.encrypt(&ben, "hello").unwrap();
+    ben.decrypt(&letter).unwrap();
+
+    assert_eq!(ben.records("one-time-prekey/").len(), 1);
+    assert_eq!(ben.records("one-time-kem-prekey/").len(), 1);
+}
+
+#[test]
+fn a_session_starts_after_the_one_time_prekeys_run_out() {
+    let mut ben = Mac::new("ben", 1, 1);
+    let mut senders = ["ada", "cat", "dan"].map(|account| Mac::new(account, 1, 0));
+
+    for (i, sender) in senders.iter_mut().enumerate() {
+        let bundle = ben.bundle();
+        assert_eq!(bundle.one_time_prekey.is_some(), i == 0);
+        SignalSessions
+            .start_session(&mut sender.storage, &ben.address, &bundle, NOW)
+            .unwrap();
+        let letter = sender.encrypt(&ben, "hello").unwrap();
+        assert_eq!(ben.decrypt(&letter).unwrap(), "hello");
+        let answer = ben.encrypt(sender, "hello back").unwrap();
+        assert_eq!(sender.decrypt(&answer).unwrap(), "hello back");
+    }
+
+    // More can be made, with ids that weren't used before.
+    let last_id = ben.published.last_resort_kem_prekey.id;
+    ben.published.one_time = SignalSessions
+        .create_one_time_prekeys(&mut ben.storage, 1)
+        .unwrap();
+    let bundle = ben.bundle();
+    assert!(bundle.one_time_prekey.as_ref().unwrap().id > last_id);
+    let mut eve = Mac::new("eve", 1, 0);
+    SignalSessions
+        .start_session(&mut eve.storage, &ben.address, &bundle, NOW)
+        .unwrap();
+    let letter = eve.encrypt(&ben, "hello").unwrap();
+    assert_eq!(ben.decrypt(&letter).unwrap(), "hello");
+}
+
+#[test]
+fn a_one_time_prekey_handed_out_twice_is_reported() {
+    let mut ben = Mac::new("ben", 1, 1);
+    let bundle = ben.bundle();
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut cat = Mac::new("cat", 1, 0);
+    for sender in [&mut ada, &mut cat] {
+        SignalSessions
+            .start_session(&mut sender.storage, &ben.address, &bundle, NOW)
+            .unwrap();
+    }
+    let letter = ada.encrypt(&ben, "first").unwrap();
+    ben.decrypt(&letter).unwrap();
+
+    let letter = cat.encrypt(&ben, "too late").unwrap();
+    let before = ben.storage.records.clone();
+    let error = ben.decrypt(&letter).unwrap_err();
+    assert!(matches!(error, ProtocolError::PrekeyGone), "{error}");
+    assert!(ben.storage.records == before);
+
+    // A new session from a fresh bundle works.
+    cat.start_session(&mut ben).unwrap();
+    let letter = cat.encrypt(&ben, "again").unwrap();
+    assert_eq!(ben.decrypt(&letter).unwrap(), "again");
+}
+
+/// Without one-time prekeys, nothing is deleted that would stop the replay of a
+/// handshake once its session is gone.
+#[test]
+fn a_replayed_handshake_is_refused_after_its_session_is_gone() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut ben = Mac::new("ben", 1, 0);
+    ada.start_session(&mut ben).unwrap();
+    let letter = ada.encrypt(&ben, "hello").unwrap();
+    ben.decrypt(&letter).unwrap();
+    ben.storage
+        .records
+        .retain(|name, _| !name.as_str().starts_with("session/"));
+
+    let error = ben.decrypt(&letter).unwrap_err();
+
+    assert!(matches!(error, ProtocolError::AlreadyReceived), "{error}");
+    assert_eq!(ben.inbox(), ["hello"]);
+}
+
+#[test]
+fn old_prekeys_still_work_after_new_ones_are_made() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut ben = Mac::new("ben", 1, 1);
+    ada.start_session(&mut ben).unwrap();
+    let letter = ada.encrypt(&ben, "on its way").unwrap();
+
+    let old = ben.published.clone();
+    ben.published = SignalSessions.create_prekeys(&mut ben.storage, 1).unwrap();
+    assert_ne!(old.signed_prekey, ben.published.signed_prekey);
+
+    assert_eq!(ben.decrypt(&letter).unwrap(), "on its way");
+}
+
+/// Ben sets up his Mac again, at the same address.
+fn reinstalled(ben: &Mac) -> Mac {
+    Mac::new(ben.address.account(), ben.address.device(), 5)
+}
+
+fn assert_identity_changed(error: ProtocolError, device: &Mac, known: &Mac) {
+    match error {
+        ProtocolError::IdentityChanged(change) => {
+            assert_eq!(change.device, device.address);
+            assert_eq!(change.known, known.identity.identity_key);
+            assert_eq!(change.presented, device.identity.identity_key);
+        }
+        error => panic!("expected IdentityChanged, got {error}"),
+    }
+}
+
+#[test]
+fn a_changed_identity_is_reported_when_sending() {
+    let (mut ada, ben) = connected();
+    let mut new_ben = reinstalled(&ben);
+    let before = ada.storage.records.clone();
+
+    let error = ada.start_session(&mut new_ben).unwrap_err();
+    assert_identity_changed(error, &new_ben, &ben);
+    assert!(ada.storage.records == before);
+
+    SignalSessions
+        .accept_identity(
+            &mut ada.storage,
+            &new_ben.address,
+            &new_ben.identity.identity_key,
+        )
+        .unwrap();
+    // The session with the old identity is no longer used for sending.
+    assert!(
+        SignalSessions
+            .needs_bundle(&ada.storage, &ben.address, NOW)
+            .unwrap()
+    );
+    let error = ada.encrypt(&ben, "to the old Mac").unwrap_err();
+    assert!(matches!(error, ProtocolError::NoSession(_)), "{error}");
+
+    let peer = ada.start_session(&mut new_ben).unwrap();
+    assert!(!peer.first_seen);
+    let letter = ada.encrypt(&new_ben, "to the new Mac").unwrap();
+    assert_eq!(new_ben.decrypt(&letter).unwrap(), "to the new Mac");
+}
+
+#[test]
+fn a_changed_identity_is_reported_when_receiving() {
+    let (mut ada, mut ben) = connected();
+    let late = ben.encrypt(&ada, "sent before the change").unwrap();
+    let mut new_ben = reinstalled(&ben);
+    new_ben.start_session(&mut ada).unwrap();
+    let letter = new_ben.encrypt(&ada, "it's really me").unwrap();
+    let before = ada.storage.records.clone();
+
+    let error = ada.decrypt(&letter).unwrap_err();
+    assert_identity_changed(error, &new_ben, &ben);
+    assert!(ada.storage.records == before);
+    assert_eq!(ada.inbox(), ["hello back"]);
+
+    // The refused letter wasn't lost.
+    SignalSessions
+        .accept_identity(
+            &mut ada.storage,
+            &new_ben.address,
+            &new_ben.identity.identity_key,
+        )
+        .unwrap();
+    assert_eq!(ada.decrypt(&letter).unwrap(), "it's really me");
+    let answer = ada.encrypt(&new_ben, "welcome back").unwrap();
+    assert_eq!(new_ben.decrypt(&answer).unwrap(), "welcome back");
+
+    // The old identity is now the unexpected one.
+    let error = ada.decrypt(&late).unwrap_err();
+    assert_identity_changed(error, &ben, &new_ben);
+}
+
+#[test]
+fn a_new_device_of_a_known_account_is_marked_as_first_seen() {
+    let (mut ada, _) = connected();
+    let mut second = Mac::new("ben", 2, 1);
+    assert!(ada.start_session(&mut second).unwrap().first_seen);
+}
+
+/// Fails its commits, before or after saving, as if the app had crashed there.
+struct Crashing<'a> {
+    storage: &'a mut MemoryStorage,
+    after_saving: bool,
+}
+
+impl SessionStorage for Crashing<'_> {
+    fn load(&self, name: &RecordName) -> Result<Option<Secret>, StorageError> {
+        self.storage.load(name)
+    }
+
+    fn commit(&mut self, changes: Changes) -> Result<(), StorageError> {
+        if self.after_saving {
+            self.storage.commit(changes)?;
+        }
+        Err("crashed".into())
+    }
+}
+
+#[test]
+fn a_crash_while_receiving_does_not_lose_the_letter() {
+    let (mut ada, mut ben) = connected();
+    let mut cat = Mac::new("cat", 1, 0);
+    cat.start_session(&mut ben).unwrap();
+    let in_session = ada.encrypt(&ben, "in a session").unwrap();
+    let handshake = cat.encrypt(&ben, "with a handshake").unwrap();
+
+    for (envelope, letter) in [
+        (in_session, "in a session"),
+        (handshake, "with a handshake"),
+    ] {
+        let before = ben.storage.records.clone();
+        let mut crash = Crashing {
+            storage: &mut ben.storage,
+            after_saving: false,
+        };
+        let error = SignalSessions.decrypt(&mut crash, &envelope).unwrap_err();
+        assert!(matches!(error, ProtocolError::Storage(_)), "{error}");
+        assert!(ben.storage.records == before);
+        assert_eq!(ben.decrypt(&envelope).unwrap(), letter);
+    }
+}
+
+#[test]
+fn a_crash_after_receiving_does_not_save_the_letter_twice() {
+    let (mut ada, mut ben) = connected();
+    let envelope = ada.encrypt(&ben, "again?").unwrap();
+    let mut crash = Crashing {
+        storage: &mut ben.storage,
+        after_saving: true,
+    };
+    SignalSessions.decrypt(&mut crash, &envelope).unwrap_err();
+
+    // The server sends it again, since it wasn't acknowledged.
+    let error = ben.decrypt(&envelope).unwrap_err();
+    assert!(matches!(error, ProtocolError::AlreadyReceived), "{error}");
+    assert_eq!(ben.inbox(), ["hello", "again?"]);
+}
+
+/// Counts the commits, and which of them had the letter and the session.
+struct Counting(MemoryStorage, Vec<(bool, bool)>);
+
+impl SessionStorage for Counting {
+    fn load(&self, name: &RecordName) -> Result<Option<Secret>, StorageError> {
+        self.0.load(name)
+    }
+
+    fn commit(&mut self, changes: Changes) -> Result<(), StorageError> {
+        let is_session = |r: &RecordChange| r.name.as_str().starts_with("session/");
+        self.1.push((
+            changes.letter.is_some(),
+            changes.records.iter().any(is_session),
+        ));
+        self.0.commit(changes)
+    }
+}
+
+#[test]
+fn the_letter_and_the_session_are_in_one_commit() {
+    let (mut ada, ben) = connected();
+    let envelope = ada.encrypt(&ben, "together").unwrap();
+    let mut storage = Counting(ben.storage, Vec::new());
+    SignalSessions.decrypt(&mut storage, &envelope).unwrap();
+    assert_eq!(storage.1, [(true, true)]);
+}
+
+#[test]
+fn a_damaged_envelope_changes_nothing() {
+    let (mut ada, mut ben) = connected();
+    let mut cat = Mac::new("cat", 1, 0);
+    cat.start_session(&mut ben).unwrap();
+    let envelopes = [
+        ada.encrypt(&ben, "in a session").unwrap(),
+        cat.encrypt(&ben, "with a handshake").unwrap(),
+    ];
+
+    for envelope in envelopes {
+        let before = ben.storage.records.clone();
+        let mut damaged = envelope.clone();
+        // Not the first byte: in a handshake, libsignal doesn't authenticate the unused
+        // half of the version byte, nor the registration id. Neither affects the letter.
+        let last = damaged.ciphertext.len() - 1;
+        for at in [last / 2, last] {
+            damaged.ciphertext.clone_from(&envelope.ciphertext);
+            damaged.ciphertext[at] ^= 1;
+            ben.decrypt(&damaged).unwrap_err();
+        }
+        damaged.ciphertext.clear();
+        ben.decrypt(&damaged).unwrap_err();
+        assert!(ben.storage.records == before);
+        ben.decrypt(&envelope).unwrap();
+    }
+}
+
+#[test]
+fn a_letter_for_a_lost_session_is_reported() {
+    let (mut ada, ben) = connected();
+    let envelope = ada.encrypt(&ben, "who?").unwrap();
+    let mut new_ben = reinstalled(&ben);
+    let error = new_ben.decrypt(&envelope).unwrap_err();
+    assert!(matches!(error, ProtocolError::NoSession(from) if from == ada.address));
+}
+
+#[test]
+fn a_session_without_an_answer_expires() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut ben = Mac::new("ben", 1, 0);
+    let needs_bundle = |ada: &Mac, now| {
+        SignalSessions
+            .needs_bundle(&ada.storage, &address("ben", 1), now)
+            .unwrap()
+    };
+    let bundle = ben.bundle();
+    assert!(needs_bundle(&ada, days(1)));
+    SignalSessions
+        .start_session(&mut ada.storage, &ben.address, &bundle, days(1))
+        .unwrap();
+    assert!(!needs_bundle(&ada, days(30)));
+    assert!(needs_bundle(&ada, days(32)));
+    let to = [ben.address.clone()];
+    let error = SignalSessions
+        .encrypt(&mut ada.storage, &to, b"hello?", days(32))
+        .unwrap_err();
+    assert!(matches!(error, ProtocolError::NoSession(_)), "{error}");
+}
+
+#[test]
+fn a_bundle_with_a_bad_signature_is_refused() {
+    let mut ada = Mac::new("ada", 1, 0);
+    let mut ben = Mac::new("ben", 1, 1);
+    let mallory = Mac::new("mallory", 1, 0);
+    let good = ben.bundle();
+    let bad = [
+        PrekeyBundle {
+            signed_prekey: mallory.published.signed_prekey.clone(),
+            ..good.clone()
+        },
+        PrekeyBundle {
+            kem_prekey: mallory.published.last_resort_kem_prekey.clone(),
+            ..good.clone()
+        },
+        PrekeyBundle {
+            identity_key: IdentityKey(vec![1, 2, 3]),
+            ..good
+        },
+    ];
+    for bundle in bad {
+        let error = SignalSessions
+            .start_session(&mut ada.storage, &ben.address, &bundle, NOW)
+            .unwrap_err();
+        assert!(matches!(error, ProtocolError::InvalidBundle(_)), "{error}");
+        assert!(ada.records("session/").is_empty());
+        assert!(ada.records("peer-identity/").is_empty());
+    }
+}
+
+#[test]
+fn a_device_is_created_once() {
+    let mut storage = MemoryStorage::default();
+    let ada = address("ada", 1);
+    let error = SignalSessions.create_prekeys(&mut storage, 1).unwrap_err();
+    assert!(matches!(error, ProtocolError::NoDevice), "{error}");
+    SignalSessions.create_device(&mut storage, &ada).unwrap();
+    let before = storage.records.clone();
+    let error = SignalSessions
+        .create_device(&mut storage, &ada)
+        .unwrap_err();
+    assert!(matches!(error, ProtocolError::DeviceExists), "{error}");
+    assert!(storage.records == before);
+}
+
+#[test]
+fn damaged_state_is_not_blamed_on_the_letter() {
+    let (mut ada, mut ben) = connected();
+    let envelope = ada.encrypt(&ben, "hello").unwrap();
+    for (name, contents) in &mut ben.storage.records {
+        if name.as_str().starts_with("session/") {
+            *contents = Secret::new(vec![0xff; 8]);
+        }
+    }
+    let error = ben.decrypt(&envelope).unwrap_err();
+    assert!(matches!(error, ProtocolError::Damaged(_)), "{error}");
+}
+
+#[test]
+fn device_addresses_are_checked() {
+    assert!(DeviceAddress::new("", 1).is_err());
+    assert!(DeviceAddress::new("ada", 0).is_err());
+    assert!(DeviceAddress::new("ada", 128).is_err());
+    assert_eq!(address("ada", 127).to_string(), "ada.127");
+
+    let mut ada = Mac::new("ada", 1, 1);
+    let bundle = ada.bundle();
+    let own = ada.address.clone();
+    let error = SignalSessions
+        .start_session(&mut ada.storage, &own, &bundle, NOW)
+        .unwrap_err();
+    assert!(matches!(error, ProtocolError::InvalidAddress), "{error}");
+}
+
+#[test]
+fn a_letter_does_not_show_in_debug_output() {
+    let letter = ReceivedLetter {
+        from: address("ada", 1),
+        letter: b"secret".to_vec(),
+    };
+    let debug = format!("{letter:?}");
+    assert!(debug.contains("6 bytes"), "{debug}");
+    assert!(!debug.contains("115"), "{debug}");
+}
