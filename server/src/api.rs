@@ -14,6 +14,7 @@ use serde::de::DeserializeOwned;
 use worker::{Env, Request, Response, RouteContext, console_error};
 
 use crate::db::{CurrentSession, Db};
+use crate::rate_limit::Network;
 use crate::secrets::Secrets;
 
 /// Longest request body, in bytes. The longest valid one is under 3 KB.
@@ -49,17 +50,24 @@ impl From<worker::Error> for Failure {
 pub struct Server {
     pub secrets: Secrets,
     pub db: Db,
+    /// Where the request came from, for rate limits.
+    pub network: Network,
 }
 
 impl Server {
-    fn new(env: &Env) -> ApiResult<Self> {
+    fn new(env: &Env, request: &Request) -> ApiResult<Self> {
         let secrets = Secrets::load(|name| env.secret(name).ok().map(|value| value.to_string()))
             .map_err(|name| {
                 console_error!("accounts are off: the secret {name} is missing or malformed");
                 ApiError::Unavailable
             })?;
         let db = Db::new(env.d1("DB")?);
-        Ok(Self { secrets, db })
+        let network = Network::of(request)?;
+        Ok(Self {
+            secrets,
+            db,
+            network,
+        })
     }
 }
 
@@ -71,7 +79,7 @@ pub async fn public<B: DeserializeOwned, A: Serialize>(
 ) -> worker::Result<Response> {
     let path = request.path();
     let result = async {
-        let server = Server::new(&context.env)?;
+        let server = Server::new(&context.env, &request)?;
         let body = read_body(&mut request).await?;
         route(&server, body).await
     };
@@ -87,7 +95,7 @@ pub async fn with_session<B: DeserializeOwned, A: Serialize>(
 ) -> worker::Result<Response> {
     let path = request.path();
     let result = async {
-        let server = Server::new(&context.env)?;
+        let server = Server::new(&context.env, &request)?;
         let token = bearer_token(&request)?.ok_or(ApiError::Unauthorized)?;
         let session = server.db.session(token).await?;
         let session = session.ok_or(ApiError::Unauthorized)?;

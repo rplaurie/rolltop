@@ -2,8 +2,9 @@
 //! the Worker in `cf dev`. Run them with `scripts/test-server.sh`, which starts the
 //! servers with a temporary database and throwaway secrets.
 
-use std::sync::Barrier;
+use std::cell::RefCell;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Barrier, Mutex, MutexGuard};
 use std::thread;
 
 use rolltop_crypto::{AccountMasterKey, RecordKey, RecoveryKey, open_record, seal_record};
@@ -26,6 +27,24 @@ fn server() -> String {
     variable("ROLLTOP_TEST_SERVER")
 }
 
+thread_local! {
+    /// The IP address this thread's requests seem to come from. `cf dev` believes the
+    /// header; Cloudflare replaces it.
+    static ADDRESS: RefCell<String> = RefCell::new(new_address());
+}
+
+/// An address that nothing else uses, so tests don't use up each other's attempts.
+fn new_address() -> String {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    let n = NEXT.fetch_add(1, Ordering::Relaxed);
+    format!("198.18.{}.{}", n / 256, n % 256)
+}
+
+/// Makes the rest of this thread's requests come from there.
+fn move_to(address: impl Into<String>) {
+    ADDRESS.set(address.into());
+}
+
 struct Answer {
     status: u16,
     headers: Vec<String>,
@@ -40,7 +59,8 @@ fn send(method: &str, url: &str, token: Option<&str>, body: &str) -> Answer {
     let mut request = ureq::http::Request::builder()
         .method(method)
         .uri(url)
-        .header("Content-Type", "application/json");
+        .header("Content-Type", "application/json")
+        .header("CF-Connecting-IP", ADDRESS.with_borrow(String::clone));
     if let Some(token) = token {
         request = request.header("Authorization", format!("Bearer {token}"));
     }
@@ -335,17 +355,30 @@ fn start_reset(
     (start.state, post(path::RESET_PASSWORD_START, &request))
 }
 
-/// Sends the same request several times at once.
+/// Sends the same request 8 times at once.
 fn at_once<A: DeserializeOwned + Send>(
     path: &str,
     session: Option<&Session>,
     body: &(impl Serialize + Sync),
 ) -> Vec<Result<A, ApiError>> {
-    let barrier = Barrier::new(8);
+    let address = ADDRESS.with_borrow(String::clone);
+    many_at_once(&[(); 8].map(|()| address.clone()), path, session, body)
+}
+
+/// Sends the same request at once from each of these addresses.
+fn many_at_once<A: DeserializeOwned + Send>(
+    addresses: &[String],
+    path: &str,
+    session: Option<&Session>,
+    body: &(impl Serialize + Sync),
+) -> Vec<Result<A, ApiError>> {
+    let barrier = &Barrier::new(addresses.len());
     thread::scope(|scope| {
-        let threads: Vec<_> = (0..8)
-            .map(|_| {
-                scope.spawn(|| {
+        let threads: Vec<_> = addresses
+            .iter()
+            .map(|address| {
+                scope.spawn(move || {
+                    move_to(address);
                     barrier.wait();
                     match session {
                         Some(session) => post_as(session, path, body),
@@ -707,6 +740,7 @@ fn malformed_requests_are_refused() {
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn nothing_private_is_stored_or_logged() {
     let (name, address) = ("Mary Somerville", "Burghfield House, Jedburgh");
+    let ip = ADDRESS.with_borrow(String::clone);
     let account = sign_up(identity(name, address));
     let (signed_in, _) = sign_in(&account.identity, PASSWORD).unwrap();
     let (_, unfinished) = start_sign_in(&account.identity, PASSWORD);
@@ -738,7 +772,12 @@ fn nothing_private_is_stored_or_logged() {
         "SELECT hex(lookup_id) FROM accounts WHERE hex(id) = '{}'",
         hex(account.session.account_id.as_bytes())
     ));
-    assert!(!log.contains(lookup_id[0][0].as_str().unwrap()));
+    let lookup_id = lookup_id[0][0].as_str().unwrap();
+    assert!(!log.contains(lookup_id));
+    // There are counters for this account, but nothing shows whose they are.
+    let counter = format!("SELECT count(*) FROM rate_limits WHERE hex(key) = '{lookup_id}'");
+    assert_eq!(sql(&counter)[0][0], 0);
+    assert_ne!(sql("SELECT count(*) FROM rate_limits")[0][0], 0);
     for (what, bytes, text) in [
         (
             "identity",
@@ -773,6 +812,11 @@ fn nothing_private_is_stored_or_logged() {
         ),
         ("address", address.into(), address.into()),
         (
+            "IP address",
+            ip.parse::<std::net::Ipv4Addr>().unwrap().octets().to_vec(),
+            ip.clone(),
+        ),
+        (
             "normalized address",
             b"burghfieldhouse,jedburgh".into(),
             "burghfieldhouse,jedburgh".into(),
@@ -794,6 +838,260 @@ fn nothing_private_is_stored_or_logged() {
 /// What the server stores for a token or attempt id.
 fn hash_hex(bytes: &[u8; 32]) -> String {
     hex(&<sha2::Sha256 as sha2::Digest>::digest(bytes))
+}
+
+// ---- Rate limits ----
+
+/// Lets time pass for every counter. Each test that uses a limit up holds the guard, so
+/// that no other gives its attempts back. The rest don't come near a limit.
+struct Clock(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl Clock {
+    fn hold() -> Self {
+        static CLOCK: Mutex<()> = Mutex::new(());
+        Self(CLOCK.lock().unwrap_or_else(|error| error.into_inner()))
+    }
+
+    fn advance(&self, seconds: u32) {
+        sql(&format!(
+            "UPDATE rate_limits SET full_at = full_at - {seconds}"
+        ));
+    }
+}
+
+fn sign_in_request(identity: &Identity) -> SignInStartRequest {
+    let start = ClientLogin::start(&mut OsRng, b"a guess").unwrap();
+    SignInStartRequest {
+        identity: identity.clone(),
+        credential_request: Message(start.message),
+    }
+}
+
+fn try_sign_in(identity: &Identity) -> Result<SignInStartResponse, ApiError> {
+    post(path::SIGN_IN_START, &sign_in_request(identity))
+}
+
+/// How long the server says to wait.
+fn wait<A: std::fmt::Debug>(result: Result<A, ApiError>) -> u32 {
+    match result {
+        Err(ApiError::RateLimited {
+            retry_after_seconds,
+        }) => retry_after_seconds,
+        other => panic!("not limited: {other:?}"),
+    }
+}
+
+/// Checks a wait. The tests themselves take a few seconds of it.
+fn assert_about(seconds: u32, expected: u32) {
+    assert!(
+        (expected.saturating_sub(30).max(1)..=expected).contains(&seconds),
+        "{seconds}, not about {expected}"
+    );
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn a_network_gets_20_sign_ins_an_hour() {
+    let clock = Clock::hold();
+    // Whoever they are for, and whether or not the account exists.
+    for _ in 0..20 {
+        try_sign_in(&new_identity()).unwrap();
+    }
+    let seconds = wait(try_sign_in(&new_identity()));
+    assert_about(seconds, 180);
+    // Being refused doesn't make the wait longer.
+    for _ in 0..5 {
+        assert!(wait(try_sign_in(&new_identity())) <= seconds);
+    }
+
+    // After the wait there is one more attempt, and after an hour all 20.
+    clock.advance(seconds);
+    try_sign_in(&new_identity()).unwrap();
+    assert_about(wait(try_sign_in(&new_identity())), 180);
+    clock.advance(3600);
+    for _ in 0..20 {
+        try_sign_in(&new_identity()).unwrap();
+    }
+    wait(try_sign_in(&new_identity()));
+
+    // Sign-up has its own count, and so does everyone else.
+    prepare_sign_up(&new_identity(), PASSWORD).unwrap();
+    move_to(new_address());
+    try_sign_in(&new_identity()).unwrap();
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn simultaneous_requests_do_not_slip_past_a_limit() {
+    let _clock = Clock::hold();
+    let address = new_address();
+    let results = many_at_once::<SignInStartResponse>(
+        &vec![address; 40],
+        path::SIGN_IN_START,
+        None,
+        &sign_in_request(&new_identity()),
+    );
+    let (allowed, refused): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+    assert_eq!(allowed.len(), 20);
+    for result in refused {
+        assert_about(wait(result), 180);
+    }
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn an_ipv6_network_is_limited_as_a_whole() {
+    let _clock = Clock::hold();
+    for i in 0..20 {
+        move_to(format!("2001:db8:0:1{i:02x}::{i}"));
+        try_sign_in(&new_identity()).unwrap();
+    }
+    move_to("2001:db8:0:1ff::1");
+    wait(try_sign_in(&new_identity()));
+    move_to("2001:db8:0:200::1");
+    try_sign_in(&new_identity()).unwrap();
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn an_account_is_limited_across_networks_until_its_owner_signs_in() {
+    let clock = Clock::hold();
+    let account = sign_up(new_identity());
+    let missing = new_identity();
+
+    // One network can't use up an account's attempts.
+    move_to(new_address());
+    for _ in 0..20 {
+        try_sign_in(&account.identity).unwrap();
+    }
+    wait(try_sign_in(&account.identity));
+    move_to(new_address());
+    let (.., first) = start_change(&account.session, "x", "y");
+    first.unwrap();
+    sign_in(&account.identity, PASSWORD).unwrap();
+
+    // Five can. It looks the same if there is no such account.
+    let mut refusals = Vec::new();
+    for identity in [&account.identity, &missing] {
+        let networks: Vec<_> = (0..5).map(|_| new_address()).collect();
+        for network in &networks {
+            for result in many_at_once::<SignInStartResponse>(
+                &vec![network.clone(); 20],
+                path::SIGN_IN_START,
+                None,
+                &sign_in_request(identity),
+            ) {
+                result.unwrap();
+            }
+        }
+        move_to(new_address());
+        let body = json!(sign_in_request(identity)).to_string();
+        let answer = send("POST", &(server() + path::SIGN_IN_START), None, &body);
+        let error = parse::<SignInStartResponse>(&answer);
+        assert_about(wait(error), 36);
+        let fields: Value = serde_json::from_str(&answer.body).unwrap();
+        let fields: Vec<_> = fields.as_object().unwrap().keys().cloned().collect();
+        refusals.push((answer.status, answer.headers, fields));
+
+        // The refused request didn't count against its network.
+        for _ in 0..20 {
+            try_sign_in(&new_identity()).unwrap();
+        }
+        wait(try_sign_in(&new_identity()));
+        move_to(new_address());
+    }
+    assert_eq!(refusals[0], refusals[1]);
+
+    // The owner still has their sessions, and can reset the password.
+    start_reset(&account.identity, account.proof(), "new password")
+        .1
+        .unwrap();
+    assert!(is_valid(&account.session));
+
+    // Signing in gives the account all its attempts back.
+    let seconds = wait(try_sign_in(&account.identity));
+    clock.advance(seconds);
+    sign_in(&account.identity, PASSWORD).unwrap();
+    for _ in 0..19 {
+        try_sign_in(&account.identity).unwrap();
+    }
+    // But not the network, which has now used 20.
+    assert_about(wait(try_sign_in(&account.identity)), 180);
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn sign_ups_and_resets_are_limited_by_network() {
+    let _clock = Clock::hold();
+    let taken = sign_up(new_identity());
+    let (request, ..) = prepare_sign_up(&new_identity(), PASSWORD).unwrap();
+    // Three so far. Finding out that a name and address are taken counts, too.
+    for _ in 0..37 {
+        let error = prepare_sign_up(&taken.identity, PASSWORD).err();
+        assert_eq!(error, Some(ApiError::IdentityTaken));
+    }
+    assert_about(
+        wait(prepare_sign_up(&taken.identity, PASSWORD).map(|_| ())),
+        90,
+    );
+    assert_about(
+        wait(post::<SignUpFinishResponse>(path::SIGN_UP_FINISH, &request)),
+        90,
+    );
+
+    let wrong = RecoveryProof::new(vec![7; 32]).unwrap();
+    for i in 0..20 {
+        let missing = new_identity();
+        let identity = if i % 2 == 0 {
+            &taken.identity
+        } else {
+            &missing
+        };
+        let (_, answer) = start_reset(identity, wrong.clone(), "new password");
+        assert_eq!(answer, Err(ApiError::InvalidRecovery));
+    }
+    for identity in [&taken.identity, &new_identity()] {
+        let (_, answer) = start_reset(identity, taken.proof(), "new password");
+        assert_about(wait(answer), 180);
+    }
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn password_changes_are_limited_by_account() {
+    let _clock = Clock::hold();
+    let account = sign_up(new_identity());
+    let start = || start_change(&account.session, "a guess", "new password").2;
+    let request = prepare_change(&account.session, PASSWORD, "new password");
+    for _ in 0..19 {
+        start().unwrap();
+    }
+    move_to(new_address());
+    assert_about(wait(start()), 180);
+    // Another account isn't affected.
+    let other = sign_up(new_identity());
+    assert!(is_valid(&other.session));
+
+    // Finishing one that had begun clears the count.
+    let changed: ChangePasswordFinishResponse =
+        post_as(&account.session, path::CHANGE_PASSWORD_FINISH, &request).unwrap();
+    for _ in 0..20 {
+        start_change(&changed.session, "a guess", "newer")
+            .2
+            .unwrap();
+    }
+    wait(start_change(&changed.session, "a guess", "newer").2);
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn old_counters_are_deleted() {
+    let clock = Clock::hold();
+    try_sign_in(&new_identity()).unwrap();
+    clock.advance(3601);
+    try_sign_in(&new_identity()).unwrap();
+    let old = "SELECT count(*) FROM rate_limits WHERE full_at <= unixepoch() - 5";
+    assert_eq!(sql(old)[0][0], 0);
 }
 
 #[test]

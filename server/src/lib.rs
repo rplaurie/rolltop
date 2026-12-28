@@ -10,6 +10,7 @@ mod accounts;
 mod api;
 mod db;
 mod mailbox;
+mod rate_limit;
 pub mod secrets;
 
 pub use mailbox::Mailbox;

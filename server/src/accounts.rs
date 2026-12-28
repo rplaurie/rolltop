@@ -6,26 +6,49 @@
 //!
 //! # Rate limits
 //!
-//! There are none yet. They belong at the comments marked "Rate limit". A wrong
-//! password never reaches the finish step, so the start is what counts as an attempt,
-//! and a successful finish clears the count.
+//! A wrong password never reaches the finish step, so the start is what counts as an
+//! attempt. A successful finish clears the account's counts, but not the network's:
+//! otherwise someone could sign in to their own account between guesses at another.
+//!
+//! Failing on purpose uses up someone else's attempts, and everyone who writes to them
+//! knows their name and address. So the limit that stops a guesser is the network's, 20 an
+//! hour. An account's own limit is five times that, for guesses that come from many
+//! networks: locking someone out takes at least five networks that keep at it. Resets and
+//! password changes are counted apart from sign-ins, so someone who can't sign in can
+//! still reset with the recovery key.
+//!
+//! Attempts are counted before anything looks for the account. A limit therefore works
+//! the same for an account that doesn't exist.
 
+use rolltop_wire::ApiError;
 use rolltop_wire::account::*;
 use rolltop_wire::opaque::*;
-use rolltop_wire::{ApiError, Identity};
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
 
 use crate::api::{ApiResult, Failure, Server};
 use crate::db::{Attempt, AttemptKind, CurrentSession, NewAccount, token_hash};
 use crate::random_bytes;
+use crate::rate_limit::{HOUR, Limit};
 use crate::secrets::LookupId;
+
+/// A sign-up is two requests, and either shows whether a name and address are taken. There
+/// is no limit by account: there is nothing to guess, and it could keep someone from
+/// signing up.
+const SIGN_UP_BY_NETWORK: Limit = Limit::new("sign-up by network", 40, HOUR);
+const SIGN_IN_BY_NETWORK: Limit = Limit::new("sign-in by network", 20, HOUR);
+const SIGN_IN_BY_ACCOUNT: Limit = Limit::new("sign-in by account", 100, HOUR);
+const RESET_BY_NETWORK: Limit = Limit::new("reset by network", 20, HOUR);
+const RESET_BY_ACCOUNT: Limit = Limit::new("reset by account", 100, HOUR);
+/// Needs a session, so nobody else can use it up.
+const CHANGE_BY_ACCOUNT: Limit = Limit::new("password change by account", 20, HOUR);
 
 pub async fn sign_up_start(
     server: &Server,
     request: SignUpStartRequest,
 ) -> ApiResult<SignUpStartResponse> {
-    let lookup_id = server.identify(&request.identity);
+    server.count_sign_up().await?;
+    let lookup_id = server.secrets.lookup_id(&request.identity);
     if server.db.account_exists(&lookup_id).await? {
         return Err(ApiError::IdentityTaken.into());
     }
@@ -39,10 +62,11 @@ pub async fn sign_up_finish(
     server: &Server,
     request: SignUpFinishRequest,
 ) -> ApiResult<SignUpFinishResponse> {
+    server.count_sign_up().await?;
     let session = new_session(random_bytes());
     let account = NewAccount {
         id: &session.account_id,
-        lookup_id: &server.identify(&request.identity),
+        lookup_id: &server.secrets.lookup_id(&request.identity),
         registration: &finish_registration(request.registration_upload),
         amk_wrapped_by_password: request.amk_wrapped_by_password.as_bytes(),
         amk_wrapped_by_recovery_key: request.amk_wrapped_by_recovery_key.as_bytes(),
@@ -61,7 +85,13 @@ pub async fn sign_in_start(
     server: &Server,
     request: SignInStartRequest,
 ) -> ApiResult<SignInStartResponse> {
-    let lookup_id = server.identify(&request.identity);
+    let lookup_id = server.secrets.lookup_id(&request.identity);
+    server
+        .count(&[
+            (&SIGN_IN_BY_NETWORK, server.network.as_bytes()),
+            (&SIGN_IN_BY_ACCOUNT, &lookup_id),
+        ])
+        .await?;
     let record = server.db.password_record(&lookup_id).await?;
     let (account_id, password_version, registration) = match record {
         Some(record) => (
@@ -98,13 +128,13 @@ pub async fn sign_in_finish(
         )
         .await?;
     let session = new_session(attempt.account_id);
-    let keys = server.db.start_session(&attempt, &session.token).await?;
-    let keys = keys.ok_or(ApiError::AttemptExpired)?;
-    // Rate limit: clear the account's count here.
+    let account = server.db.start_session(&attempt, &session.token).await?;
+    let account = account.ok_or(ApiError::AttemptExpired)?;
+    server.clear_account_limits(&account.lookup_id).await;
     Ok(SignInFinishResponse {
         session,
-        amk_wrapped_by_password: stored_key(keys.amk_wrapped_by_password)?,
-        wrapped_vault_key: stored_key(keys.wrapped_vault_key)?,
+        amk_wrapped_by_password: stored_key(account.amk_wrapped_by_password)?,
+        wrapped_vault_key: stored_key(account.wrapped_vault_key)?,
     })
 }
 
@@ -122,7 +152,9 @@ pub async fn change_password_start(
     session: CurrentSession,
     request: ChangePasswordStartRequest,
 ) -> ApiResult<ChangePasswordStartResponse> {
-    // Rate limit: count a guess at the password of `session.lookup_id` here.
+    server
+        .count(&[(&CHANGE_BY_ACCOUNT, &session.lookup_id)])
+        .await?;
     let record = server.db.password_record(&session.lookup_id).await?;
     let record = record.ok_or(ApiError::Unauthorized)?;
     let registration_response =
@@ -166,7 +198,6 @@ pub async fn change_password_finish(
             &request.amk_wrapped_by_password,
         )
         .await?;
-    // Rate limit: clear the account's count here.
     Ok(ChangePasswordFinishResponse { session })
 }
 
@@ -174,7 +205,13 @@ pub async fn reset_password_start(
     server: &Server,
     request: ResetPasswordStartRequest,
 ) -> ApiResult<ResetPasswordStartResponse> {
-    let lookup_id = server.identify(&request.identity);
+    let lookup_id = server.secrets.lookup_id(&request.identity);
+    server
+        .count(&[
+            (&RESET_BY_NETWORK, server.network.as_bytes()),
+            (&RESET_BY_ACCOUNT, &lookup_id),
+        ])
+        .await?;
     let record = server.db.recovery_record(&lookup_id).await?;
     let verifier = Sha256::digest(request.recovery_proof.as_bytes());
     let record = record
@@ -215,7 +252,6 @@ pub async fn reset_password_finish(
             &request.amk_wrapped_by_password,
         )
         .await?;
-    // Rate limit: clear the account's count here.
     Ok(ResetPasswordFinishResponse {
         session,
         wrapped_vault_key,
@@ -223,12 +259,19 @@ pub async fn reset_password_finish(
 }
 
 impl Server {
-    /// The lookup id for an identity that a client without a session sent. Sign-up,
-    /// sign-in and reset all begin here.
-    fn identify(&self, identity: &Identity) -> LookupId {
-        // Rate limit: count an attempt for this lookup id and for the client's IP
-        // address here, whether or not the account exists.
-        self.secrets.lookup_id(identity)
+    async fn count_sign_up(&self) -> ApiResult<()> {
+        self.count(&[(&SIGN_UP_BY_NETWORK, self.network.as_bytes())])
+            .await
+    }
+
+    /// For someone who has just proved that the account is theirs.
+    async fn clear_account_limits(&self, lookup_id: &LookupId) {
+        self.clear(&[
+            (&SIGN_IN_BY_ACCOUNT, lookup_id),
+            (&RESET_BY_ACCOUNT, lookup_id),
+            (&CHANGE_BY_ACCOUNT, lookup_id),
+        ])
+        .await;
     }
 
     fn start_registration(
@@ -297,7 +340,8 @@ impl Server {
         Ok(attempt)
     }
 
-    /// Returns the only session that is left, and the wrapped vault key.
+    /// Returns the only session that is left, and the wrapped vault key. Clears the
+    /// account's limits.
     async fn replace_password(
         &self,
         attempt: &Attempt,
@@ -305,7 +349,7 @@ impl Server {
         amk_wrapped_by_password: &WrappedKey,
     ) -> ApiResult<(Session, WrappedKey)> {
         let session = new_session(attempt.account_id);
-        let wrapped_vault_key = self
+        let account = self
             .db
             .replace_password(
                 attempt,
@@ -315,7 +359,8 @@ impl Server {
             )
             .await?
             .ok_or(ApiError::AttemptExpired)?;
-        Ok((session, stored_key(wrapped_vault_key)?))
+        self.clear_account_limits(&account.lookup_id).await;
+        Ok((session, stored_key(account.wrapped_vault_key)?))
     }
 }
 

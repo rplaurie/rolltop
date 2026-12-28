@@ -56,6 +56,8 @@ cargo run --manifest-path server/Cargo.toml --example new-secrets > server/.dev.
 cd server && bunx cf d1 migrations apply <uuid> --local
 ```
 
+Rate limits apply here too, such as 20 sign-ins an hour. To clear them, send another address, for example `-H 'CF-Connecting-IP: 192.0.2.1'`: `cf dev` believes it, and Cloudflare doesn't.
+
 ## Deploy the Worker
 
 The Worker is served only at `rolltop.infopanel.org`. `server/cloudflare.config.ts` describes it: name, domain, database and Durable Objects. `server/wrangler.config.ts` holds only the build command, which `cf` runs before each build, and the folder of static files.

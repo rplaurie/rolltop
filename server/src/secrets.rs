@@ -27,6 +27,10 @@ const NONCE_LEN: usize = 24;
 const ATTEMPT_KEY_LABEL: &[u8] = b"rolltop v1 key for sign-in attempts";
 const _: () = assert!(ATTEMPT_KEY_LABEL.len() != Identity::LEN);
 
+/// Derives the key for rate limits, under the same rule.
+const RATE_LIMIT_KEY_LABEL: &[u8] = b"rolltop v1 key for rate limit counters";
+const _: () = assert!(RATE_LIMIT_KEY_LABEL.len() != Identity::LEN);
+
 /// `HMAC-SHA256(pepper, identity)`: how an account is found, and its OPAQUE credential
 /// identifier. Never log it.
 pub type LookupId = [u8; 32];
@@ -76,7 +80,15 @@ impl Secrets {
     }
 
     pub fn lookup_id(&self, identity: &Identity) -> LookupId {
-        self.hmac(identity.as_bytes())
+        hmac(&self.pepper, identity.as_bytes())
+    }
+
+    /// What the counter of a rate limit is stored under. `who` can be guessed if it is an
+    /// IP address, so the counter must not be a plain hash of it.
+    pub fn rate_limit_key(&self, limit: &str, who: &[u8]) -> [u8; 32] {
+        // Names don't contain a zero byte, so no two pairs give the same message.
+        let message = [limit.as_bytes(), &[0], who].concat();
+        hmac(&hmac(&self.pepper, RATE_LIMIT_KEY_LABEL), &message)
     }
 
     /// Encrypts the OPAQUE state of an attempt. In the clear, it would let anyone who
@@ -111,17 +123,17 @@ impl Secrets {
     }
 
     fn attempt_cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new(&self.hmac(ATTEMPT_KEY_LABEL).into())
+        XChaCha20Poly1305::new(&hmac(&self.pepper, ATTEMPT_KEY_LABEL).into())
     }
+}
 
-    fn hmac(&self, message: &[u8]) -> [u8; 32] {
-        Hmac::<Sha256>::new_from_slice(&self.pepper)
-            .expect("HMAC takes a key of any length")
-            .chain_update(message)
-            .finalize()
-            .into_bytes()
-            .into()
-    }
+fn hmac(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
+    Hmac::<Sha256>::new_from_slice(key)
+        .expect("HMAC takes a key of any length")
+        .chain_update(message)
+        .finalize()
+        .into_bytes()
+        .into()
 }
 
 #[cfg(test)]
@@ -186,6 +198,16 @@ mod tests {
             hex,
             "d3c57b60888976c1e60e11ce0947424e3cff64ec777c48ddc2979ee211d0b9c5"
         );
+    }
+
+    #[test]
+    fn rate_limit_keys_differ_by_limit_and_who() {
+        let secrets = Secrets::generate();
+        let key = secrets.rate_limit_key("a", b"who");
+        assert_eq!(key, secrets.rate_limit_key("a", b"who"));
+        assert_ne!(key, secrets.rate_limit_key("b", b"who"));
+        assert_ne!(key, secrets.rate_limit_key("a", b"other"));
+        assert_ne!(key, Secrets::generate().rate_limit_key("a", b"who"));
     }
 
     #[test]

@@ -52,9 +52,18 @@ pub struct RecoveryRecord {
     pub amk_wrapped_by_recovery_key: Vec<u8>,
 }
 
+/// What a finished sign-in needs to know about its account.
 #[derive(Deserialize)]
-pub struct WrappedKeys {
+pub struct SignedInAccount {
+    pub lookup_id: LookupId,
     pub amk_wrapped_by_password: Vec<u8>,
+    pub wrapped_vault_key: Vec<u8>,
+}
+
+/// What a new password leaves unchanged.
+#[derive(Deserialize)]
+pub struct ReplacedPassword {
+    pub lookup_id: LookupId,
     pub wrapped_vault_key: Vec<u8>,
 }
 
@@ -222,7 +231,7 @@ impl Db {
         &self,
         attempt: &Attempt,
         token: &SessionToken,
-    ) -> Result<Option<WrappedKeys>> {
+    ) -> Result<Option<SignedInAccount>> {
         let results = self
             .batch(vec![
                 self.statement(
@@ -236,7 +245,7 @@ impl Db {
                     ],
                 )?,
                 self.statement(
-                    "SELECT amk_wrapped_by_password, wrapped_vault_key FROM accounts
+                    "SELECT lookup_id, amk_wrapped_by_password, wrapped_vault_key FROM accounts
                      WHERE id = ?1 AND password_version = ?2",
                     &[blob(&attempt.account_id), attempt.password_version.into()],
                 )?,
@@ -246,15 +255,15 @@ impl Db {
     }
 
     /// Sets a new password, ends every session of the account and starts a new one.
-    /// Returns the wrapped vault key. `None`, with nothing changed, if the password has
-    /// already changed since the attempt began.
+    /// `None`, with nothing changed, if the password has already changed since the attempt
+    /// began.
     pub async fn replace_password(
         &self,
         attempt: &Attempt,
         registration: &[u8],
         amk_wrapped_by_password: &[u8],
         token: &SessionToken,
-    ) -> Result<Option<Vec<u8>>> {
+    ) -> Result<Option<ReplacedPassword>> {
         let (id, old_version) = (blob(&attempt.account_id), attempt.password_version);
         let results = self
             .batch(vec![
@@ -262,7 +271,7 @@ impl Db {
                     "UPDATE accounts SET registration = ?1, amk_wrapped_by_password = ?2,
                        password_version = password_version + 1
                      WHERE id = ?3 AND password_version = ?4
-                     RETURNING wrapped_vault_key",
+                     RETURNING lookup_id, wrapped_vault_key",
                     &[
                         blob(registration),
                         blob(amk_wrapped_by_password),
@@ -291,11 +300,7 @@ impl Db {
                 )?,
             ])
             .await?;
-        #[derive(Deserialize)]
-        struct Replaced {
-            wrapped_vault_key: Vec<u8>,
-        }
-        Ok(row::<Replaced>(&results, 0)?.map(|row| row.wrapped_vault_key))
+        row(&results, 0)
     }
 
     /// `None` if the token's session has ended or never existed.
@@ -330,7 +335,7 @@ impl Db {
         Ok(())
     }
 
-    fn statement(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {
+    pub fn statement(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {
         Ok(self.0.prepare(sql).bind(values)?)
     }
 
@@ -339,17 +344,17 @@ impl Db {
         row(&results, 0)
     }
 
-    async fn batch(&self, statements: Vec<D1PreparedStatement>) -> Result<Vec<D1Result>> {
+    pub async fn batch(&self, statements: Vec<D1PreparedStatement>) -> Result<Vec<D1Result>> {
         Ok(self.0.batch(statements).await?)
     }
 }
 
-fn blob(bytes: &[u8]) -> JsValue {
+pub fn blob(bytes: &[u8]) -> JsValue {
     Uint8Array::from(bytes).into()
 }
 
 /// The first row that a statement of a batch returned.
-fn row<T: DeserializeOwned>(results: &[D1Result], statement: usize) -> Result<Option<T>> {
+pub fn row<T: DeserializeOwned>(results: &[D1Result], statement: usize) -> Result<Option<T>> {
     // The error could quote the value, so don't pass it on to the log.
     let rows = results[statement]
         .results::<T>()
