@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+# Adds the generated files to server/public, the folder the Worker serves: the
+# download page with the app's version, its icons, and the zipped app. `cf` runs this
+# before every dev, build and deploy.
+#
+# Fails if build/Rolltop-<version>.zip is missing, so a deploy can't publish a dead
+# download link. For local runs and tests, ROLLTOP_WITHOUT_DOWNLOAD=1 allows it.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+version="$(scripts/app-version.sh)"
+zip="build/Rolltop-$version.zip"
+public="server/public"
+
+rm -rf "$public/download"
+if [[ -f "$zip" ]]; then
+  mkdir "$public/download"
+  cp "$zip" "$public/download/"
+elif [[ "${ROLLTOP_WITHOUT_DOWNLOAD:-}" == 1 ]]; then
+  echo "warning: $zip is missing, so the page's download link won't work." >&2
+else
+  echo "error: $zip is missing, so the page's download link would be dead." >&2
+  echo "Run scripts/package-app.sh first. To run the Worker locally without the" >&2
+  echo "download, set ROLLTOP_WITHOUT_DOWNLOAD=1." >&2
+  exit 1
+fi
+
+sed "s/{{version}}/$version/g" server/index.template.html > "$public/index.html"
+for size in 64 256 512; do
+  sips -s format png -z "$size" "$size" app/Resources/AppIcon.icns --out "$public/icon-$size.png" >/dev/null
+done

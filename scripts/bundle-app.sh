@@ -17,7 +17,7 @@ cp "$bin_dir/Rolltop" "$app/Contents/MacOS/Rolltop"
 cp -R "$bin_dir"/*.bundle "$app/Contents/Resources/"
 cp app/Resources/AppIcon.icns "$app/Contents/Resources/"
 
-version="$(sed -n 's/^version = "\(.*\)"/\1/p' core/Cargo.toml | head -n 1)"
+version="$(scripts/app-version.sh)"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>

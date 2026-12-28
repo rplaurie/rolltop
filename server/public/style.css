@@ -1,0 +1,125 @@
+/* The page is set like a note in the app. The colours are Palette's and the type
+   sizes are EditorStyle's, both in app/Sources/RolltopEditor. */
+
+@font-face {
+  font-family: "Source Serif 4";
+  src: url("/fonts/SourceSerif4-Regular.ttf.woff2") format("woff2");
+  font-weight: 400;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "Source Serif 4";
+  src: url("/fonts/SourceSerif4-Bold.ttf.woff2") format("woff2");
+  font-weight: 700;
+  font-display: swap;
+}
+
+:root {
+  color-scheme: light dark;
+  --paper: #fbf8f1;
+  --text: #2c2823;
+  --secondary-text: #655d51;
+  --syntax: #7a7061;
+  --link: #2b5f8c;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --paper: #211f1c;
+    --text: #e6dfd3;
+    --secondary-text: #a9a092;
+    --syntax: #918878;
+    --link: #92b9de;
+  }
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+}
+
+body {
+  background: var(--paper);
+  color: var(--text);
+  font: 1.125rem/1.65 "Source Serif 4", Georgia, serif;
+  -webkit-text-size-adjust: 100%;
+}
+
+main {
+  max-width: 36rem;
+  margin: 0 auto;
+  padding: clamp(2.5rem, 14vh, 8rem) 1.5rem 3rem;
+}
+
+.icon {
+  display: block;
+  /* The icon file has a clear margin around the artwork. This lines the artwork
+     up with the text. */
+  margin: 0 0 1rem -13px;
+}
+
+h1 {
+  font-size: 1.8rem;
+  line-height: 1.3;
+  margin-bottom: 0.5rem;
+}
+
+/* The mark the editor shows before a note's title, hidden from screen readers. */
+h1::before {
+  content: "# " / "";
+  color: var(--syntax);
+}
+
+a {
+  color: var(--link);
+}
+
+:focus-visible {
+  outline: 3px solid var(--link);
+  outline-offset: 3px;
+  border-radius: 2px;
+}
+
+.button {
+  display: inline-block;
+  margin: 1.75rem 0 0.75rem;
+  padding: 0.6rem 1.4rem;
+  border-radius: 8px;
+  background: var(--text);
+  color: var(--paper);
+  font-weight: 700;
+  text-decoration: none;
+}
+
+.button:hover {
+  background: var(--secondary-text);
+}
+
+.button:focus-visible {
+  border-radius: 8px;
+}
+
+.small {
+  color: var(--secondary-text);
+  font-size: 1rem;
+  line-height: 1.55;
+}
+
+section {
+  margin-top: 2.5rem;
+}
+
+section h2 {
+  color: var(--text);
+  font-size: 1rem;
+}
+
+section ol {
+  margin-top: 0.5rem;
+  padding-left: 1.4rem;
+}
+
+section li {
+  margin-top: 0.4rem;
+}

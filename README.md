@@ -9,7 +9,7 @@ The product doc and technical plan live on the project's kban board (Documents).
 ```
 core/      Rust workspace: crypto, protocol, vault, sync, wire, ffi (UniFFI)
 app/       Swift package: SwiftUI app over the Rust core
-server/    Cloudflare Worker (workers-rs), Durable Objects, D1 migrations
+server/    Cloudflare Worker (workers-rs), Durable Objects, D1 migrations, download page
 scripts/   build, bundle and test scripts
 ```
 
@@ -27,15 +27,20 @@ cargo install worker-build --locked
 | `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a type check and deploy dry run for the Worker (which builds it but uploads nothing), then `swift build` and `swift test` for the app. CI runs the same script. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/bundle-app.sh` | Builds a release `build/Rolltop.app`. Launch it with `open build/Rolltop.app`. |
+| `scripts/package-app.sh` | Runs `bundle-app.sh`, then zips the app into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && npm ci` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before the commands below. |
-| `cd server && npx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Try `curl localhost:8787/health`. |
+| `cd server && npx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. |
 | `cd server && npx cf deploy --dry-run` | Builds the Worker and checks its configuration without uploading. No Cloudflare login needed. |
+
+The last two fail if `build/Rolltop-<version>.zip` is missing. Run `scripts/package-app.sh` first, or put `ROLLTOP_WITHOUT_DOWNLOAD=1` before the command to go without the download.
 
 After changing the Rust FFI surface, rerun `scripts/build-core.sh` so the Swift bindings match the library.
 
 ## Deploy the Worker
 
-The Worker is served only at `rolltop.infopanel.org`. `server/cloudflare.config.ts` describes it: name, domain, database and Durable Objects. `server/wrangler.config.ts` holds only the `worker-build` command, which `cf` runs before each build.
+The Worker is served only at `rolltop.infopanel.org`. `server/cloudflare.config.ts` describes it: name, domain, database and Durable Objects. `server/wrangler.config.ts` holds only the build command, which `cf` runs before each build, and the folder of static files.
+
+The Worker also serves the download page at `/`. The page is `server/index.template.html`, and its other files are in `server/public/`. `scripts/build-site.sh`, part of the build command, adds the version, the icons and the zipped app. API routes in `server/src/lib.rs` always win over files, and unknown paths get `404.html`.
 
 For the first deploy, use the Cloudflare account that has the `infopanel.org` zone. `rolltop.infopanel.org` must not already have a CNAME record.
 
@@ -55,20 +60,28 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
 3. In `server/cloudflare.config.ts`, change the `DB` binding to `bindings.d1({ name, id: "<uuid>" })` and commit it.
 
-4. Check, then deploy. The deploy also creates the `Mailbox` Durable Object class, and the DNS record and certificate for the domain. `--no-provision` makes it fail, instead of creating another database, if the `id` is missing:
+4. Package the app for the download page. If you have `build/Rolltop.app` open, quit it first, because this replaces it. Without the zip, or after a version change, the deploy stops with an error until you run this again:
+
+   ```sh
+   ../scripts/package-app.sh
+   ```
+
+   To release a new version, change `version` in `core/Cargo.toml` first. A deploy can't tell that the zip is older than the code, so run this before every deploy.
+
+5. Check, then deploy. The deploy also creates the `Mailbox` Durable Object class, and the DNS record and certificate for the domain. `--no-provision` makes it fail, instead of creating another database, if the `id` is missing:
 
    ```sh
    npx cf deploy --dry-run
    npx cf deploy --no-provision
    ```
 
-5. Check that it answers. A new certificate can take a few minutes:
+6. Check that it answers, and that the download on https://rolltop.infopanel.org works. A new certificate can take a few minutes:
 
    ```sh
    curl https://rolltop.infopanel.org/health
    ```
 
-Later deploys need only step 4. Whenever `server/migrations/` has new `.sql` files, apply them before deploying with `npx cf d1 migrations apply <uuid>`, which changes the live database.
+Later deploys need only steps 4 and 5. Whenever `server/migrations/` has new `.sql` files, apply them before deploying with `npx cf d1 migrations apply <uuid>`, which changes the live database.
 
 ## Where notes are stored
 
@@ -86,5 +99,7 @@ The writing fonts in `app/Sources/RolltopEditor/Resources/Fonts` are unmodified 
 | Inter, © The Inter Project Authors | [inter v4.1](https://github.com/rsms/inter/releases/tag/v4.1) (TTF, from `extras`) |
 | IBM Plex Sans, © IBM Corp. | [@ibm/plex-sans 1.3.6](https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-sans%401.3.6) (OTF) |
 | IBM Plex Mono, © IBM Corp. | [@ibm/plex-mono 2.5.0](https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-mono%402.5.0) (OTF) |
+
+The download page uses the regular and bold WOFF2 files from the same Source Serif 4 release, also unmodified. They and their licence are in `server/public/fonts`.
 
 The emoji shortcodes in `app/Sources/RolltopEditor/Resources/emoji.json` come from [gemoji](https://github.com/github/gemoji) v4.1.0 (`db/emoji.json`, reduced to each emoji and its shortcodes). Copyright (c) 2019 GitHub, Inc., under the [MIT License](app/Sources/RolltopEditor/Resources/gemoji-LICENSE.txt), which also ships inside the app.
