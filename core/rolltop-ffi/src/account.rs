@@ -371,6 +371,33 @@ impl AccountClient {
         in_background(move || Ok(client.sign_out(&token_of(&session)?)?)).await
     }
 
+    /// Checks the password of the signed-in account with the server, and returns the key of
+    /// the account's notes. The session stays as it is.
+    pub async fn check_password(
+        &self,
+        session: AccountSession,
+        password: String,
+    ) -> Result<Vec<u8>> {
+        let password = Zeroizing::new(password);
+        let client = self.client.clone();
+        in_background(move || {
+            let identity = Identity::from_text(&session.identity).ok_or(AccountError::Malformed)?;
+            let (account, key) = client.vault_key(&identity, &core::Password::new(&password))?;
+            // The name and address belong to another account by now.
+            if account.to_text() != session.account_id {
+                return Err(AccountError::SessionEnded);
+            }
+            Ok(key.as_bytes().to_vec())
+        })
+        .await
+    }
+
+    /// Forgets the account's master key, which is in memory after signing in until letters
+    /// are turned on. Call this when the app locks.
+    pub fn forget_master_key(&self) {
+        self.master_key.clear();
+    }
+
     /// Returns the session to keep instead of the old one. Signs out the user's other
     /// Macs.
     pub async fn change_password(

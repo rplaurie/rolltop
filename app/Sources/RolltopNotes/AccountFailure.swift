@@ -13,6 +13,11 @@ public enum AccountFailure: Error, Equatable {
     case sessionNotSaved(String)
     /// The Keychain failed, and nothing changed.
     case keychain(String)
+    /// It worked, but the local lock still takes the password from before.
+    case lockNotChanged(String)
+    /// The account's notes have another key than the ones here, so its recovery key couldn't
+    /// open a lock.
+    case otherKey
     /// Something else with the account is still going on.
     case busy
     /// The notes on this Mac belong to another account than the one that the user is
@@ -29,6 +34,10 @@ public enum AccountFailure: Error, Equatable {
         case .sessionNotSaved(let reason):
             "You’re signed in, but this couldn’t be saved in your Keychain, so you’ll have to sign in again the next time you open Rolltop. \(reason)"
         case .keychain(let reason): "Rolltop can’t use the “Rolltop account” item in your Keychain. \(reason)"
+        case .lockNotChanged(let reason):
+            "This worked, but on this Mac, your notes still unlock with the password from before. To change that, sign in again. \(reason)"
+        case .otherKey:
+            "The notes on this Mac are encrypted with another key than the ones in your account. Sign in again to fix this, then turn on the lock."
         case .busy: "Rolltop is still busy with your account. Try again in a moment."
         case .otherAccount: "The notes on this Mac belong to another account."
         case .cancelled: "This was cancelled."

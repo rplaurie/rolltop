@@ -33,6 +33,12 @@ private final class Connection: AccountClientProtocol {
         try await client.changePassword(session: session, current: current, new: new)
     }
 
+    func checkPassword(session: AccountSession, password: String) async throws -> Data {
+        try await client.checkPassword(session: session, password: password)
+    }
+
+    func forgetMasterKey() { client.forgetMasterKey() }
+
     func resetPassword(name: String, address: String, recoveryKey: String, newPassword: String) async throws -> SignedIn {
         try await client.resetPassword(name: name, address: address, recoveryKey: recoveryKey, newPassword: newPassword)
     }

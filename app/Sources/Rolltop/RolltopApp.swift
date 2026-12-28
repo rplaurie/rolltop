@@ -15,13 +15,14 @@ struct RolltopApp: App {
                 app: appDelegate.app,
                 settings: appDelegate.settings,
                 focusMode: appDelegate.focusMode,
-                syncStatus: SyncStatusView(sync: appDelegate.sync, account: appDelegate.account)
+                syncStatus: SyncStatusView(sync: appDelegate.sync, account: appDelegate.account),
+                account: appDelegate.account
             )
         }
         .defaultSize(width: 1100, height: 720)
         .commands {
             AboutCommands()
-            AccountCommands(flow: appDelegate.account, sync: appDelegate.sync)
+            AccountCommands(flow: appDelegate.account, sync: appDelegate.sync, lockNow: appDelegate.lockNow)
             NotesCommands(app: appDelegate.app)
             ZoomCommands(settings: appDelegate.settings)
             SortCommands(app: appDelegate.app)
@@ -29,6 +30,7 @@ struct RolltopApp: App {
         }
         Window("Account", id: AccountWindow.id) {
             AccountScene(flow: appDelegate.account, settings: appDelegate.settings)
+                .closesWhenLocked(appDelegate.app)
         }
         .windowResizability(.contentSize)
         .defaultPosition(.center)
@@ -90,6 +92,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
             MainActor.assumeIsolated { self?.sync.macDidWake() }
+        }
+    }
+
+    /// Closes the notes until the user types the password.
+    func lockNow() {
+        if let question = account.stopQuestion, !askToStop(question, button: "Lock") { return }
+        guard account.canStop, saveBeforeClosing(app.notes) else { return }
+        account.stop()
+        focusMode.leave()
+        do {
+            try account.account.lockNow()
+        } catch {
+            let alert = NSAlert()
+            alert.messageText = "Your notes aren’t locked"
+            alert.informativeText = error.message
+            alert.runModal()
         }
     }
 

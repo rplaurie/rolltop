@@ -5,12 +5,15 @@ import SwiftUI
 struct AccountCommands: Commands {
     let flow: AccountFlow
     let sync: SyncModel
+    let lockNow: () -> Void
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
         CommandGroup(after: .appSettings) {
             Menu("Account") {
-                if flow.account.signedInName == nil {
+                if flow.account.lockedName != nil {
+                    Button("Sign In…") { open(.signIn) }
+                } else if flow.account.signedInName == nil {
                     Button("Sign Up…") { open(.signUp) }
                     Button("Sign In…") { open(.signIn) }
                 } else {
@@ -20,6 +23,10 @@ struct AccountCommands: Commands {
                     Button("Change Password…") { open(.changePassword) }
                     Button("Sign Out…") { open(.signOut) }
                 }
+            }
+            if flow.account.isLockOn {
+                Button("Lock Now", action: lockNow)
+                    .disabled(flow.account.lockedName != nil || flow.account.isWorking)
             }
         }
     }

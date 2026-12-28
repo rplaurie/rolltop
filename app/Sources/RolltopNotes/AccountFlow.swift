@@ -17,11 +17,13 @@ public final class AccountFlow {
         case otherNotes
         case changePassword
         case signOut
+        /// The local lock.
+        case turnOnLock, turnOffLock
         case done(Outcome)
     }
 
     public enum Outcome: Sendable {
-        case signedUp, signedIn, passwordReset, passwordChanged, signedOut
+        case signedUp, signedIn, passwordReset, passwordChanged, signedOut, lockOn, lockOff
     }
 
     public enum Field: Hashable, Sendable {
@@ -93,14 +95,27 @@ public final class AccountFlow {
         }
     }
 
+    /// Opens locked notes, and reads who is signed in. Returns why it didn't work.
+    public func unlock(password: String) async -> String? {
+        do {
+            try await account.unlock(password: password)
+        } catch {
+            return error.message
+        }
+        restore()
+        return nil
+    }
+
     // MARK: Moving between screens
 
     /// Starts something from Settings or the menu. An unfinished sign-up stays.
     public func open(_ screen: Screen) {
         guard !isWorking, account.recoveryKey == nil, self.screen != .otherNotes, self.screen != screen else { return }
+        // Everything else needs the notes or the session.
+        guard account.lockedName == nil || screen == .signIn || screen == .resetPassword else { return }
         clear()
-        // Signing in again, after another Mac has ended the session.
-        if screen == .signIn { name = account.signedInName ?? "" }
+        // Signing in again, after another Mac has ended the session, or instead of unlocking.
+        if screen == .signIn || screen == .resetPassword { name = account.signedInName ?? account.lockedName ?? "" }
         self.screen = screen
     }
 
@@ -192,6 +207,12 @@ public final class AccountFlow {
             }
         case .signOut:
             run(then: .done(.signedOut)) { [self] () async throws(AccountFailure) in try await account.signOut() }
+        case .turnOnLock:
+            guard isPasswordTyped() else { return }
+            run(then: .done(.lockOn)) { [self] () async throws(AccountFailure) in try await account.turnOnLock(password: password) }
+        case .turnOffLock:
+            guard isPasswordTyped() else { return }
+            run(then: .done(.lockOff)) { [self] () async throws(AccountFailure) in try await account.turnOffLock(password: password) }
         case .done:
             break
         }
@@ -211,7 +232,7 @@ public final class AccountFlow {
             switch failure {
             case nil:
                 finish(at: next)
-            case .sessionNotSaved:
+            case .sessionNotSaved, .lockNotChanged:
                 // It worked, apart from this.
                 finish(at: next)
                 fail(failure?.message ?? "")
@@ -269,6 +290,8 @@ public final class AccountFlow {
             fail("Your account wasn’t created. \(failure.message) You can try again with the same recovery key. If you stop now, those words are of no use.")
         case (.changePassword, .account(.WrongPassword)):
             fail("The current password is wrong.", in: .password)
+        case (.turnOnLock, .account(.WrongPassword)), (.turnOffLock, .vault(.wrongPassword)):
+            fail(VaultOpenError.wrongPassword(name: "").message, in: .password)
         case (.changePassword, .account(.SessionEnded)):
             clearPasswords()
             screen = .signIn

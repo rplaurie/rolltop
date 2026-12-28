@@ -1,0 +1,96 @@
+import AppKit
+@testable import Rolltop
+import RolltopCore
+@testable import RolltopNotes
+@testable import RolltopTestSupport
+import SwiftUI
+import Testing
+
+/// The main window with the local lock on, off the screen.
+@MainActor
+@Suite struct LockScreenTests {
+    private let mac: TestMac
+    private let settingsDomain = SettingsDomain()
+    private let settings: AppearanceSettings
+
+    init() async throws {
+        mac = try TestMac()
+        settings = AppearanceSettings(defaults: settingsDomain.defaults, setAppearance: { _ in })
+        try mac.write("A secret note")
+        try await mac.flow.account.signIn(name: "Ada", address: "12 St James’s Square", password: "password")
+        try await mac.flow.account.turnOnLock(password: "password")
+    }
+
+    private func open() async throws -> KeyWindow {
+        let root = RootView(
+            app: mac.app, settings: settings, focusMode: FocusMode(),
+            syncStatus: SyncStatusView(sync: mac.sync, account: mac.flow), account: mac.flow
+        )
+        return try await KeyWindow.open(root, width: 900, height: 600)
+    }
+
+    private func fields(in window: NSWindow) -> [NSTextField] {
+        func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        return all(in: window.contentView!).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+    }
+
+    private func type(_ text: String, in window: KeyWindow) async throws {
+        for _ in 0..<200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
+        let editor = try #require(window.firstResponder as? NSTextView)
+        editor.insertText(text, replacementRange: editor.selectedRange())
+        try await window.settle()
+    }
+
+    @Test func lockingAndUnlockingWithTheKeyboard() async throws {
+        let window = try await open()
+        defer { window.close() }
+        // macOS mustn't save what the window shows.
+        #expect(!window.isRestorable)
+        #expect(!fields(in: window).contains { $0 is NSSecureTextField })
+
+        try mac.flow.account.lockNow()
+        try await window.settle()
+        // Only the password, which a password manager can fill in.
+        #expect(fields(in: window).map(\.contentType) == [.password])
+        #expect(fields(in: window).allSatisfy { $0 is NSSecureTextField })
+
+        try await type("wrong", in: window)
+        try await window.press(.return)
+        await mac.waitUntilUnlocked(orFor: .milliseconds(300))
+        #expect(mac.app.lockedName == "Ada")
+        #expect(fields(in: window).first?.stringValue == "")
+
+        // The focus is back in the field.
+        try await type("password", in: window)
+        try await window.press(.return)
+        await mac.waitUntilUnlocked(orFor: .seconds(10))
+        #expect(mac.app.notes?.notes.map(\.title) == ["A secret note"])
+        try await window.settle()
+        #expect(!fields(in: window).contains { $0 is NSSecureTextField })
+    }
+
+    @Test func otherWindowsCloseWhenTheNotesLock() async throws {
+        let window = try await KeyWindow.open(Text("A letter").closesWhenLocked(mac.app), width: 200, height: 100)
+        defer { window.close() }
+        #expect(window.isVisible)
+        try mac.flow.account.lockNow()
+        try await mac.wait { !window.isVisible }
+    }
+
+    @Test func theWindowMayBeRestoredWithoutTheLock() async throws {
+        try await mac.flow.account.turnOffLock(password: "password")
+        let window = try await open()
+        defer { window.close() }
+        #expect(window.isRestorable)
+        try await mac.flow.account.turnOnLock(password: "password")
+        try await window.settle()
+        #expect(!window.isRestorable)
+    }
+}
+
+extension TestMac {
+    fileprivate func waitUntilUnlocked(orFor limit: Duration) async {
+        let start = ContinuousClock.now
+        while app.notes == nil, ContinuousClock.now - start < limit { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+}

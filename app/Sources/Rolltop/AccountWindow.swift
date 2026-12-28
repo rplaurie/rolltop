@@ -103,7 +103,19 @@ struct AccountWindow: View {
         case .signOut:
             title("Sign out?")
             text("Your notes stay on this Mac, and you can go on writing. To sign in again, you need your name, address and password.")
+            if flow.account.isLockOn { text("Rolltop still asks for this password when it opens. You can turn that off in Settings.") }
             footer("Sign Out")
+        case .turnOnLock:
+            title("Lock Rolltop with your password?")
+            text("Each time Rolltop opens, it asks for your account’s password. You don’t need to be online for that. Until you type it, the notes on this Mac can’t be read, not even with a copy of its files.")
+            text("If you forget the password, only your recovery key opens the notes. Copies of this Mac from before now, such as backups, aren’t locked. A password that is easy to guess doesn’t protect much.")
+            currentPasswordField("Password")
+            footer("Turn On Lock")
+        case .turnOffLock:
+            title("Turn off the lock?")
+            text("Rolltop then opens without a password. The key to your notes goes back to this Mac’s Keychain.")
+            currentPasswordField("Password")
+            footer("Turn Off Lock")
         case .done(let outcome): done(outcome)
         case nil: EmptyView()
         }
@@ -159,14 +171,16 @@ struct AccountWindow: View {
 
     @ViewBuilder private var signIn: some View {
         title("Sign in")
-        text("The notes on this Mac stay here, and become part of the account.")
+        text(flow.account.lockedName == nil
+            ? "The notes on this Mac stay here, and become part of the account."
+            : "This unlocks the notes on this Mac, if they are in this account. From then on, they unlock with this password.")
         nameField
         addressField(hint: nil)
         currentPasswordField("Password")
         footer("Sign In")
         HStack(spacing: size * 0.4) {
             link("Forgot password?", to: .resetPassword)
-            link("I don’t have an account", to: .signUp)
+            if flow.account.lockedName == nil { link("I don’t have an account", to: .signUp) }
         }
     }
 
@@ -219,6 +233,12 @@ struct AccountWindow: View {
         case .signedOut:
             title("You’re signed out")
             text("Your notes are still on this Mac.")
+        case .lockOn:
+            title("The lock is on")
+            text("Rolltop asks for your password the next time it opens. To lock it sooner, choose Lock Now from the Rolltop menu.")
+        case .lockOff:
+            title("The lock is off")
+            text("Rolltop opens without a password.")
         }
         failure
         PaperButton(title: "Done", font: font, size: size, action: leave)
@@ -231,7 +251,7 @@ struct AccountWindow: View {
     private var firstFocus: Focus {
         switch flow.screen {
         case .signUp, .signIn, .resetPassword: .field(.name)
-        case .changePassword: .field(.password)
+        case .changePassword, .turnOnLock, .turnOffLock: .field(.password)
         case .confirmation: .field(.word(0))
         default: .mainButton
         }
@@ -361,6 +381,7 @@ struct AccountWindow: View {
         case .confirmation: "Creating account…"
         case .signOut: "Signing out…"
         case .changePassword, .resetPassword: "Setting password…"
+        case .turnOnLock, .turnOffLock: "Checking password…"
         default: "Signing in…"
         }
     }

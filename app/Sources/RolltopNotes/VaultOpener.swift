@@ -11,6 +11,18 @@ public enum VaultOpenError: Error, Equatable {
     case keyStore(String)
     /// The vault file or its folder can't be read or created.
     case storage(String)
+    /// The local lock is on, and only this user's password opens the vault.
+    case locked(name: String)
+    /// The password doesn't open the vault. This user's does.
+    case wrongPassword(name: String)
+
+    /// Whether another key or password could still open the vault.
+    fileprivate var isAboutTheKey: Bool {
+        switch self {
+        case .missingKey, .wrongKey, .locked, .wrongPassword: true
+        case .keyStore, .storage: false
+        }
+    }
 
     public var title: String {
         switch self {
@@ -18,6 +30,8 @@ public enum VaultOpenError: Error, Equatable {
         case .wrongKey: "The key doesn’t open your notes"
         case .keyStore: "Rolltop can’t read its key from the Keychain"
         case .storage: "Rolltop can’t open your notes"
+        case .locked: "Your notes are locked"
+        case .wrongPassword: "Wrong password"
         }
     }
 
@@ -31,8 +45,20 @@ public enum VaultOpenError: Error, Equatable {
             "\(reason) Allow Rolltop to use the “Rolltop vault key” item, then try again."
         case .storage(let reason):
             "The vault file couldn’t be opened: \(reason)"
+        case .locked(let name):
+            "The notes on this Mac are locked with the password of “\(name)”. Unlock them first."
+        case .wrongPassword:
+            "That isn’t the password."
         }
     }
+}
+
+/// An open vault and how it was opened.
+struct OpenedVault: Sendable {
+    let vault: Vault
+    let key: Data
+    /// The key as it is stored, if the local lock is on.
+    let lock: LockedKey?
 }
 
 /// Opens the vault file with the key from a key store. On first launch it makes
@@ -43,13 +69,32 @@ public enum VaultOpenError: Error, Equatable {
 /// changes the vault, then the current key, and last deletes the next key. If that is
 /// interrupted anywhere, `open` finds a next key and puts things right. The documentation
 /// of `change_key` in rolltop-vault goes through every case.
+///
+/// # The local lock
+///
+/// With the lock on, the store holds the key under the user's password instead of the plain
+/// key. Turning it on, and changing its password, go the same way: the new form is saved as
+/// the next one and read back, then it replaces the current one in place. So at every moment
+/// one of the two opens the vault, with a password that the user knows:
+///
+/// | Interrupted | Current | Next | Opens with |
+/// |---|---|---|---|
+/// | Turning on, before the current key is replaced | plain | locked | no password; the lock is still off |
+/// | Changing the password, before that | old password | new password | either password, which then stays |
+/// | Moving to another key, before the vault has changed | old key and password | new key and password | the old password |
+/// | Moving, after that | old key and password | new key and password | the new password |
+/// | After the current key is replaced | new | new | the new password |
+///
+/// Turning it off replaces the current key in place, in one step.
 public struct VaultOpener: Sendable {
     public let vaultURL: URL
     private let keyStore: any VaultKeyStore
+    private let wrapper: any PasswordWrapper
 
-    public init(vaultURL: URL, keyStore: any VaultKeyStore) {
+    public init(vaultURL: URL, keyStore: any VaultKeyStore, wrapper: any PasswordWrapper = Argon2Wrapper()) {
         self.vaultURL = vaultURL
         self.keyStore = keyStore
+        self.wrapper = wrapper
     }
 
     /// The vault in Application Support, with its key in the Keychain.
@@ -61,33 +106,43 @@ public struct VaultOpener: Sendable {
     }
 
     /// Opens the vault, after finishing or undoing a change of key that was interrupted.
-    /// Nothing else may have it open then.
-    public func open() throws(VaultOpenError) -> Vault {
-        guard let nextKey = try useStore({ try keyStore.loadNextKey() }) else {
-            return try openWithCurrentKey()
-        }
+    /// Nothing else may have it open then. Throws `.locked` if that takes a password.
+    public func open() throws(VaultOpenError) -> Vault { try openVault().vault }
+
+    /// Opens the vault as `open` does, also if it is locked. A locked key opens with the
+    /// `password`, which takes a moment, or if it is one of the `known` ones. A password
+    /// isn't the only way to know a key: Touch ID could be another.
+    func openVault(password: String? = nil, known: [LockedKey] = []) throws(VaultOpenError) -> OpenedVault {
+        let nextKey = try useStore { try keyStore.loadNextKey() }
         let failure: VaultOpenError
         do {
-            let vault = try openWithCurrentKey()
+            let opened = try openWithCurrentKey(password: password, known: known)
             // The vault never changed, or everything did. If deleting fails, the next
             // launch tries again.
-            try? keyStore.deleteNextKey()
-            return vault
+            if nextKey != nil { try? keyStore.deleteNextKey() }
+            return opened
         } catch {
             // Other errors say nothing about which key is right.
-            guard error == .wrongKey || error == .missingKey else { throw error }
+            guard error.isAboutTheKey else { throw error }
             failure = error
         }
+        guard let nextKey else { throw failure }
         do {
-            let vault = try openFile(key: nextKey)
+            let opened = try open(with: nextKey, password: password, known: known)
             try makeCurrent(nextKey)
-            return vault
+            return opened
         } catch {
-            throw error == .wrongKey ? failure : error
+            switch (failure, error) {
+            // The current key can still turn out to be right.
+            case (.locked, _) where error.isAboutTheKey, (.wrongPassword, _) where error.isAboutTheKey: throw failure
+            case (_, .wrongKey): throw failure
+            // Only the next key's password can help.
+            default: throw error
+            }
         }
     }
 
-    /// The key that opens the vault, once `open` has succeeded.
+    /// The key as it is stored: the plain one, unless the lock is on.
     func currentKey() throws(VaultOpenError) -> Data? {
         try useStore { try keyStore.loadKey() }
     }
@@ -95,61 +150,148 @@ public struct VaultOpener: Sendable {
     /// Moves the vault to `newKey`. Takes time with many notes. Nothing may have the
     /// vault open, and afterwards nothing does.
     ///
+    /// With the lock on, `lock` has to hold `newKey` under the new account's password. It is
+    /// then never stored any other way. `known` is what the vault was open with.
+    ///
     /// If this fails or the app quits meanwhile, `open` still opens the vault with all
     /// its notes. Call `open` before anything else then.
     ///
-    /// Also helps if the key store has lost the vault's key and `newKey` is that key.
-    func changeKey(to newKey: Data) throws(VaultOpenError) {
-        let vault: Vault
+    /// Also helps if the key store has lost the vault's key, or if the user has forgotten the
+    /// password that locks it, and `newKey` is that key.
+    func changeKey(
+        to newKey: Data, known: LockedKey? = nil, lock: LockedKey? = nil
+    ) throws(VaultOpenError) {
+        let opened: OpenedVault
         do {
-            vault = try open()
+            opened = try openVault(known: known.map { [$0] } ?? [])
         } catch {
-            guard error == .missingKey else { throw error }
+            let contents: Data
+            switch error {
+            case .missingKey:
+                contents = newKey
+            case .locked:
+                guard let lock, lock.key == newKey else { throw error }
+                contents = lock.stored
+            default:
+                throw error
+            }
+            let reason = error
             do {
                 try openFile(key: newKey).close()
             } catch {
-                throw error == .wrongKey ? .missingKey : error
+                throw error == .wrongKey ? reason : error
             }
-            return try makeCurrent(newKey)
+            return try makeCurrent(contents)
         }
-        defer { vault.close() }
-        guard try currentKey() != newKey else { return }
+        defer { opened.vault.close() }
+        guard opened.key != newKey else { return }
 
-        let savedKey = try useStore {
-            try keyStore.saveNextKey(newKey)
-            return try keyStore.loadNextKey()
+        let contents: Data
+        if let oldLock = opened.lock {
+            guard let lock, lock.key == newKey else { throw .locked(name: oldLock.name) }
+            contents = lock.stored
+        } else {
+            contents = newKey
         }
-        // Encrypt nothing with a key that can't be read back.
-        guard savedKey == newKey else { throw .keyStore("The new key couldn’t be read back.") }
+        try saveNext(contents)
         do {
-            try vault.changeKey(newKey: newKey)
+            try opened.vault.changeKey(newKey: newKey)
         } catch {
             throw Self.openError(error)
         }
-        try makeCurrent(newKey)
+        try makeCurrent(contents)
     }
 
-    /// Stores the key that opens the vault as the current one. If this fails, the next
-    /// key is still there.
-    private func makeCurrent(_ key: Data) throws(VaultOpenError) {
+    // MARK: The lock
+
+    /// Locks `key` with a password, and tries whether that opens it. Stores nothing yet.
+    /// Takes about a second.
+    func makeLock(for key: Data, password: String, name: String) throws(VaultOpenError) -> LockedKey {
+        do {
+            let contents = StoredKey.LockedContents(name: name, wrappedKey: try wrapper.wrap(key, password: password))
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .sortedKeys
+            let stored = try encoder.encode(contents)
+            guard unwrap(stored, password: password) == key else { throw VaultOpenError.wrongKey }
+            return LockedKey(name: name, key: key, stored: stored)
+        } catch {
+            throw .keyStore("The key couldn’t be locked with the password.")
+        }
+    }
+
+    /// Whether the password opens `lock`. Takes about half a second.
+    func opens(_ lock: LockedKey, password: String) -> Bool { unwrap(lock.stored, password: password) == lock.key }
+
+    /// Turns the lock on, or changes its password. The vault must have opened with
+    /// `lock.key`, and can stay open.
+    func setLock(_ lock: LockedKey) throws(VaultOpenError) {
+        // The current key has opened the vault, so a next one is only a leftover.
+        try useStore { if try keyStore.loadNextKey() != nil { try keyStore.deleteNextKey() } }
+        // What is read back is, byte for byte, what the password has opened.
+        try saveNext(lock.stored)
+        try makeCurrent(lock.stored)
+    }
+
+    /// Turns the lock off. The vault must have opened with `lock`, and can stay open.
+    func removeLock(_ lock: LockedKey) throws(VaultOpenError) {
         let savedKey = try useStore {
+            try keyStore.replaceKey(with: lock.key)
+            return try keyStore.loadKey()
+        }
+        guard savedKey == lock.key else { throw .keyStore("The key couldn’t be read back.") }
+    }
+
+    private func unwrap(_ stored: Data, password: String) -> Data? {
+        guard case .locked(let contents) = StoredKey(stored) else { return nil }
+        return wrapper.unwrap(contents.wrappedKey, password: password)
+    }
+
+    // MARK: Steps
+
+    private func saveNext(_ contents: Data) throws(VaultOpenError) {
+        let saved = try useStore {
+            try keyStore.saveNextKey(contents)
+            return try keyStore.loadNextKey()
+        }
+        // Encrypt nothing with a key that can't be read back.
+        guard saved == contents else { throw .keyStore("The new key couldn’t be read back.") }
+    }
+
+    /// Stores what opens the vault as the current key. If this fails, the next key is still
+    /// there.
+    private func makeCurrent(_ contents: Data) throws(VaultOpenError) {
+        let saved = try useStore {
             if try keyStore.loadKey() == nil {
-                try keyStore.saveKey(key)
+                try keyStore.saveKey(contents)
             } else {
-                try keyStore.replaceKey(with: key)
+                try keyStore.replaceKey(with: contents)
             }
             return try keyStore.loadKey()
         }
-        guard savedKey == key else { throw .keyStore("The new key couldn’t be read back.") }
+        guard saved == contents else { throw .keyStore("The new key couldn’t be read back.") }
         // If this fails, the next launch tries again.
         try? keyStore.deleteNextKey()
     }
 
     /// A new key is made only when there is neither a key nor a vault file.
-    private func openWithCurrentKey() throws(VaultOpenError) -> Vault {
-        if let stored = try currentKey() { return try openFile(key: stored) }
+    private func openWithCurrentKey(password: String?, known: [LockedKey]) throws(VaultOpenError) -> OpenedVault {
+        if let stored = try currentKey() { return try open(with: stored, password: password, known: known) }
         guard !FileManager.default.fileExists(atPath: vaultURL.path) else { throw .missingKey }
-        return try openFile(key: createKey())
+        let key = try createKey()
+        return OpenedVault(vault: try openFile(key: key), key: key, lock: nil)
+    }
+
+    private func open(with stored: Data, password: String?, known: [LockedKey]) throws(VaultOpenError) -> OpenedVault {
+        guard case .locked(let contents) = StoredKey(stored) else {
+            return OpenedVault(vault: try openFile(key: stored), key: stored, lock: nil)
+        }
+        if let lock = known.first(where: { $0.stored == stored }) {
+            return OpenedVault(vault: try openFile(key: lock.key), key: lock.key, lock: lock)
+        }
+        guard let password else { throw .locked(name: contents.name) }
+        guard let key = unwrap(stored, password: password) else { throw .wrongPassword(name: contents.name) }
+        let lock = LockedKey(name: contents.name, key: key, stored: stored)
+        return OpenedVault(vault: try openFile(key: key), key: key, lock: lock)
     }
 
     private func openFile(key: Data) throws(VaultOpenError) -> Vault {

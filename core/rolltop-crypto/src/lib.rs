@@ -9,8 +9,11 @@
 //!   ciphertext only opens as the record and version it was sealed for.
 //! - **An account's keys** are described in [`account`], which also documents the
 //!   wrapped blobs, and in [`recovery`].
+//! - **The local lock**, which keeps the vault key on a Mac under the password, is
+//!   described in [`lock`].
 
 pub mod account;
+pub mod lock;
 pub mod recovery;
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};

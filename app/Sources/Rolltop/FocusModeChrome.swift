@@ -71,6 +71,8 @@ private struct WindowChrome: NSViewRepresentable {
             super.viewWillMove(toWindow: newWindow)
             if let pointerArea { window?.contentView?.removeTrackingArea(pointerArea) }
             pointerArea = nil
+            // Whatever the window shows next, such as the lock screen, needs its title bar.
+            if newWindow == nil { titleBar?.alphaValue = 1 }
         }
 
         override func viewDidMoveToWindow() {

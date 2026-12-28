@@ -102,6 +102,18 @@ final class FakeClient: AccountClientProtocol, @unchecked Sendable {
         return RolltopTestSupport.session("changed")
     }
 
+    /// The account's vault key, for turning on the local lock.
+    var vaultKey = accountKey
+    private(set) var hasForgottenMasterKey = false
+
+    func checkPassword(session: AccountSession, password: String) async throws -> Data {
+        typed = [password]
+        if let error { throw error }
+        return vaultKey
+    }
+
+    func forgetMasterKey() { hasForgottenMasterKey = true }
+
     func resetPassword(name: String, address: String, recoveryKey: String, newPassword: String) async throws -> SignedIn {
         typed = [name, address, recoveryKey, newPassword]
         if let error { throw error }

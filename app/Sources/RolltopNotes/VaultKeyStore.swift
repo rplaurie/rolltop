@@ -1,7 +1,8 @@
 import Foundation
 
 /// Where the vault key is kept. While the vault moves to another key, the store holds
-/// both: the current one and the next one. `VaultOpener` says why.
+/// both: the current one and the next one. `VaultOpener` says why. With the local lock on,
+/// they are encrypted with the user's password (`StoredKey`).
 ///
 /// Every method throws if the store can't do it, for example because the user denied
 /// access.

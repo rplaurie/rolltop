@@ -89,6 +89,38 @@ struct AccountServerTests {
         #expect(first.app.notes?.notes.map(\.title) == ["From the first Mac"])
     }
 
+    /// The local lock with the real Argon2id, on a Mac that forgets its password.
+    @Test func theLock() async throws {
+        let client = try AccountClient.withServer(url: #require(server))
+        let name = "Lock Test \(UUID().uuidString)"
+        let mac = try TestMac(client: client, wrapper: Argon2Wrapper()), account = mac.flow.account
+        try mac.write("A note")
+        try await account.startSignUp(name: name, address: address, password: "first password")
+        let recoveryKey = try #require(account.recoveryKey)
+        try await account.finishSignUp()
+        await #expect(throws: AccountFailure.account(.WrongPassword)) { try await account.turnOnLock(password: "first passwort") }
+        #expect(!account.isLockOn)
+        try await account.turnOnLock(password: "first password")
+
+        // Checking the password left the session as it was.
+        try await account.changePassword(current: "first password", new: "second password")
+        try account.lockNow()
+        #expect(await mac.flow.unlock(password: "first password") == "That isn’t the password.")
+        #expect(await mac.flow.unlock(password: "second password") == nil)
+        #expect(account.signedInName == name)
+
+        let next = try mac.relaunched()
+        #expect(next.flow.account.lockedName == name)
+        try await next.flow.account.resetPassword(
+            name: name, address: address, recoveryKey: recoveryKey, newPassword: "third password"
+        )
+        #expect(next.app.notes?.notes.map(\.title) == ["A note"])
+        let last = try next.relaunched()
+        #expect(await last.flow.unlock(password: "third password") == nil)
+        try await last.flow.account.turnOffLock(password: "third password")
+        #expect(try last.relaunched().app.notes?.notes.map(\.title) == ["A note"])
+    }
+
     @Test func aServerWithoutAccounts() async throws {
         let mac = try TestMac(client: AccountClient.withServer(url: #require(serverWithoutSecrets)))
         await signIn(mac, name: "Ada Lovelace", password: "password")

@@ -267,6 +267,31 @@ fn wrong_passwords_and_missing_accounts() {
     assert!(app.is_valid(&session));
 }
 
+/// For the local lock.
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn checking_the_password_leaves_the_session_alone() {
+    let (app, name) = (App::new(), new_name());
+    let (session, _) = app.sign_up(&name);
+    let check = |session: &AccountSession, password: &str| {
+        block_on(app.0.check_password(session.clone(), password.into()))
+    };
+    assert_eq!(check(&session, PASSWORD).unwrap(), VAULT_KEY);
+    assert_eq!(
+        check(&session, "wrong").err(),
+        Some(AccountError::WrongPassword)
+    );
+    assert!(app.is_valid(&session));
+
+    // The name and address belong to another account by now.
+    let mut other = session;
+    other.account_id = app.sign_up(&new_name()).0.account_id;
+    assert_eq!(
+        check(&other, PASSWORD).err(),
+        Some(AccountError::SessionEnded)
+    );
+}
+
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_password_can_be_typed_composed_or_decomposed() {

@@ -10,6 +10,8 @@ public final class AppModel {
         case opening
         case ready(NotesModel)
         case failed(VaultOpenError)
+        /// The local lock is on, and takes the password of this user.
+        case locked(name: String)
     }
 
     public private(set) var state: State = .opening
@@ -17,6 +19,10 @@ public final class AppModel {
     private var isChangingKey = false
     /// The vault that `notes` shows, for syncing.
     @ObservationIgnored private(set) var vault: Vault?
+    /// Set while the vault is open and the local lock is on.
+    private(set) var lock: LockedKey?
+    /// Goes up each time the user locks the notes. Windows that show something then close.
+    public private(set) var lockCount = 0
     /// Called when the vault has opened, also if it was open before.
     @ObservationIgnored var onOpen: () -> Void = {}
 
@@ -30,18 +36,38 @@ public final class AppModel {
         return nil
     }
 
-    /// Opens the vault. Call it again to retry after a failure.
+    /// Whose password opens the notes. Nil unless they are locked now.
+    public var lockedName: String? {
+        if case .locked(let name) = state { return name }
+        return nil
+    }
+
+    /// Whether the local lock is turned on, open or not.
+    public var isLockOn: Bool { lock != nil || lockedName != nil }
+
+    /// Opens the vault, or shows that it is locked. Call it again to retry after a failure.
     public func open() {
         guard notes == nil, !isChangingKey else { return }
         do {
-            let vault = try opener.open()
-            self.vault = vault
-            state = .ready(NotesModel(vault: vault))
+            try show(opener.openVault())
         } catch {
-            state = .failed(error)
-            return
+            show(error)
         }
+    }
+
+    private func show(_ opened: OpenedVault) {
+        vault = opened.vault
+        lock = opened.lock
+        state = .ready(NotesModel(vault: opened.vault))
         onOpen()
+    }
+
+    private func show(_ error: VaultOpenError) {
+        lock = nil
+        switch error {
+        case .locked(let name), .wrongPassword(let name): state = .locked(name: name)
+        default: state = .failed(error)
+        }
     }
 
     /// The key of the notes on this Mac, for a new account.
@@ -49,6 +75,8 @@ public final class AppModel {
         do {
             // Without open notes, the stored key may be a wrong one.
             if case .failed(let error) = state { throw error }
+            if let lockedName { throw VaultOpenError.locked(name: lockedName) }
+            if let lock { return lock.key }
             guard notes != nil, let key = try opener.currentKey() else { throw VaultOpenError.missingKey }
             return key
         } catch let error as VaultOpenError {
@@ -61,31 +89,113 @@ public final class AppModel {
     /// Moves the notes on this Mac to an account's vault key. The notes close while that
     /// happens and then open again, also if it fails.
     ///
+    /// With the local lock on, `newLock` holds the key under the account's password. That
+    /// password opens the notes from then on, also if the key is the same as before. If the
+    /// notes are locked now, this opens them if the key is theirs.
+    ///
     /// A sync that is still running can't get in the way: it only has the `Vault` that is
     /// closed here, and stops when it next needs it.
-    func useVaultKey(_ key: Data) async throws(AccountFailure) {
+    func useVaultKey(_ key: Data, lock newLock: LockedKey? = nil) async throws(AccountFailure) {
         guard !isChangingKey else { throw .busy }
         if let notes {
-            if (try? opener.currentKey()) == key { return }
+            if (try? vaultKey()) == key {
+                do {
+                    if lock != nil, let newLock { try setLock(newLock) }
+                } catch {
+                    throw .vault(error)
+                }
+                return
+            }
             guard notes.closeVault() else { throw .unsavedNote }
         }
         let openNote = notes?.openNoteID
-        state = .opening
+        let oldLock = lock
+        // The lock screen stays until the notes open.
+        if lockedName == nil { state = .opening }
         vault = nil
         isChangingKey = true
         let opener = opener
         let failure = await Task.detached { () -> VaultOpenError? in
             do throws(VaultOpenError) {
-                try opener.changeKey(to: key)
+                try opener.changeKey(to: key, known: oldLock, lock: newLock)
                 return nil
             } catch {
                 return error
             }
         }.value
         isChangingKey = false
-        open()
+        do {
+            try show(opener.openVault(known: [oldLock, newLock].compactMap { $0 }))
+        } catch {
+            show(error)
+        }
         if let openNote { notes?.openNote(openNote) }
         if let failure { throw .vault(failure) }
         if case .failed(let error) = state { throw .vault(error) }
+    }
+
+    // MARK: The local lock
+
+    /// Opens locked notes. Needs no connection.
+    func unlock(password: String) async throws(VaultOpenError) {
+        guard lockedName != nil, !isChangingKey else { return }
+        isChangingKey = true
+        let opener = opener
+        let result = await Task.detached { () -> Result<OpenedVault, VaultOpenError> in
+            do throws(VaultOpenError) {
+                return .success(try opener.openVault(password: password))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        isChangingKey = false
+        switch result {
+        case .success(let opened):
+            show(opened)
+        case .failure(let error):
+            show(error)
+            throw error
+        }
+    }
+
+    /// Saves the open note, closes the vault and forgets its key. Returns false, with the
+    /// notes still open, if the note can't be saved.
+    func closeAndLock() -> Bool {
+        guard let lock, let notes, !isChangingKey, notes.closeVault() else { return false }
+        vault = nil
+        self.lock = nil
+        state = .locked(name: lock.name)
+        lockCount += 1
+        return true
+    }
+
+    /// Locks the key with a password, for `setLock` or `useVaultKey`. Changes nothing yet.
+    func makeLock(for key: Data, password: String, name: String) async throws(VaultOpenError) -> LockedKey {
+        let opener = opener
+        let result = await Task.detached { () -> Result<LockedKey, VaultOpenError> in
+            do throws(VaultOpenError) {
+                return .success(try opener.makeLock(for: key, password: password, name: name))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        return try result.get()
+    }
+
+    /// Turns the lock on, or changes its password. The notes stay open.
+    func setLock(_ lock: LockedKey) throws(VaultOpenError) {
+        try opener.setLock(lock)
+        self.lock = lock
+    }
+
+    /// Turns the lock off, if the password is right. The notes stay open.
+    func removeLock(password: String) async throws(VaultOpenError) {
+        guard let lock else { return }
+        let opener = opener
+        guard await Task.detached(operation: { opener.opens(lock, password: password) }).value else {
+            throw .wrongPassword(name: lock.name)
+        }
+        try opener.removeLock(lock)
+        self.lock = nil
     }
 }

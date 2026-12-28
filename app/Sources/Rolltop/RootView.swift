@@ -9,16 +9,29 @@ struct RootView: View {
     let settings: AppearanceSettings
     let focusMode: FocusMode
     let syncStatus: SyncStatusView
+    let account: AccountFlow
 
     var body: some View {
+        content.background(WindowRestoration(isAllowed: !app.isLockOn))
+    }
+
+    @ViewBuilder private var content: some View {
         switch app.state {
         case .opening:
             Color(nsColor: Palette.paper)
         case .ready(let notes):
             MainWindow(model: notes, settings: settings, focusMode: focusMode, syncStatus: syncStatus)
         case .failed(let error):
-            VaultErrorView(error: error, vaultURL: app.opener.vaultURL, retry: app.open)
+            VaultErrorView(error: error, vaultURL: app.opener.vaultURL, retry: retry)
+        case .locked(let name):
+            LockScreen(name: name, account: account, settings: settings)
         }
+    }
+
+    private func retry() {
+        app.open()
+        // It may be sealed with the key that couldn't be read before.
+        if account.account.signedInName == nil { account.restore() }
     }
 }
 

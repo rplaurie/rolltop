@@ -8,10 +8,10 @@ final class TestMac {
     struct TimedOut: Error {}
 
     private let directory: TemporaryDirectory
-    private let settings = SettingsDomain()
-    let keys = MemoryKeyStore()
-    let store = MemoryAccountStore()
-    let client = FakeClient()
+    private let settings: SettingsDomain
+    let keys: MemoryKeyStore
+    let store: MemoryAccountStore
+    let client: FakeClient
     let app: AppModel
     let flow: AccountFlow
     /// Set this before `sync` is used.
@@ -23,13 +23,45 @@ final class TestMac {
         app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: 1...1
     )
     private let clientInUse: any AccountClientProtocol
+    private let wrapper: any PasswordWrapper
 
-    /// Uses `client` for the server, or the stand-in.
-    init(client: (any AccountClientProtocol)? = nil) throws {
-        directory = try TemporaryDirectory()
-        app = AppModel(opener: VaultOpener(vaultURL: directory.url.appending(path: "vault.sqlite"), keyStore: keys))
+    /// Uses `client` for the server, or the stand-in. `wrapper` is for the local lock.
+    convenience init(client: (any AccountClientProtocol)? = nil, wrapper: any PasswordWrapper = QuickWrapper()) throws {
+        try self.init(
+            directory: TemporaryDirectory(), settings: SettingsDomain(), keys: MemoryKeyStore(),
+            store: MemoryAccountStore(), fake: FakeClient(), client: client, wrapper: wrapper
+        )
+    }
+
+    /// The same Mac after the app has quit or crashed, and has been opened again.
+    func relaunched() throws -> TestMac {
+        app.vault?.close()
+        let store = MemoryAccountStore()
+        store.account = self.store.account
+        let isFake = clientInUse is FakeClient
+        let mac = try TestMac(
+            directory: directory, settings: settings, keys: keys.relaunched(), store: store, fake: client,
+            client: isFake ? nil : clientInUse, wrapper: wrapper
+        )
+        mac.flow.restore()
+        return mac
+    }
+
+    private init(
+        directory: TemporaryDirectory, settings: SettingsDomain, keys: MemoryKeyStore, store: MemoryAccountStore,
+        fake: FakeClient, client: (any AccountClientProtocol)?, wrapper: any PasswordWrapper
+    ) throws {
+        self.directory = directory
+        self.settings = settings
+        self.keys = keys
+        self.store = store
+        self.client = fake
+        self.wrapper = wrapper
+        app = AppModel(opener: VaultOpener(
+            vaultURL: directory.url.appending(path: "vault.sqlite"), keyStore: keys, wrapper: wrapper
+        ))
         app.open()
-        clientInUse = client ?? self.client
+        clientInUse = client ?? fake
         flow = AccountFlow(account: AccountModel(
             app: app, client: clientInUse, store: store, defaults: settings.defaults
         ))

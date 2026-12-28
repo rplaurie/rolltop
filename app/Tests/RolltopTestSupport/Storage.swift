@@ -84,21 +84,42 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
 }
 
 final class MemoryAccountStore: AccountStore, @unchecked Sendable {
-    var session: AccountSession?
+    var account: StoredAccount?
     var isDenied = false
+    /// The next one to be saved is lost, as if the app had crashed before.
+    var losesNextSave = false
 
-    func load() throws -> AccountSession? {
-        if isDenied { throw MemoryKeyStore.Denied() }
-        return session
+    /// The account, unless it is sealed.
+    var session: AccountSession? {
+        get { if case .open(let session) = account { session } else { nil } }
+        set { account = newValue.map(StoredAccount.open) }
     }
 
-    func save(_ session: AccountSession) throws {
+    func load() throws -> StoredAccount? {
         if isDenied { throw MemoryKeyStore.Denied() }
-        self.session = session
+        return account
+    }
+
+    func save(_ account: StoredAccount) throws {
+        if isDenied || losesNextSave {
+            losesNextSave = false
+            throw MemoryKeyStore.Denied()
+        }
+        self.account = account
     }
 
     func delete() throws {
         if isDenied { throw MemoryKeyStore.Denied() }
-        session = nil
+        account = nil
+    }
+}
+
+/// Stands in for Argon2id, which is slow on purpose.
+struct QuickWrapper: PasswordWrapper {
+    func wrap(_ key: Data, password: String) throws -> Data { Data("\(password)|".utf8) + key.reversed() }
+
+    func unwrap(_ wrapped: Data, password: String) -> Data? {
+        let prefix = Data("\(password)|".utf8)
+        return wrapped.starts(with: prefix) ? Data(wrapped.dropFirst(prefix.count).reversed()) : nil
     }
 }

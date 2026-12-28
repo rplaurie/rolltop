@@ -43,6 +43,12 @@ struct SettingsView: View {
             Divider().padding(.vertical, 12)
 
             LabeledContent("Account") { AccountSettings(flow: account) }
+
+            // Without an account there is no password to lock with.
+            if account.account.signedInName != nil || account.account.isLockOn {
+                LabeledContent("Lock") { LockSettings(flow: account) }
+                    .padding(.top, 12)
+            }
         }
         .padding(24)
         .frame(width: 420)
@@ -59,7 +65,10 @@ private struct AccountSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let name = flow.account.signedInName {
+            if let name = flow.account.lockedName {
+                Text("The notes of “\(name)” are locked. Unlock them to see and change the account.")
+                    .foregroundStyle(Color(nsColor: Palette.secondaryText))
+            } else if let name = flow.account.signedInName {
                 Text("Signed in as “\(name)”")
                     .lineLimit(2)
                 HStack {
@@ -86,5 +95,28 @@ private struct AccountSettings: View {
     private func open(_ screen: AccountFlow.Screen) {
         flow.open(screen)
         openWindow(id: AccountWindow.id)
+    }
+}
+
+/// Whether Rolltop asks for the password when it opens.
+private struct LockSettings: View {
+    let flow: AccountFlow
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text(flow.account.isLockOn
+                ? "Rolltop asks for your account’s password when it opens."
+                : "Rolltop can ask for your account’s password when it opens.")
+                .foregroundStyle(Color(nsColor: Palette.secondaryText))
+            if flow.account.lockedName == nil {
+                Button(flow.account.isLockOn ? "Turn Off Lock…" : "Turn On Lock…") {
+                    flow.open(flow.account.isLockOn ? .turnOffLock : .turnOnLock)
+                    openWindow(id: AccountWindow.id)
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

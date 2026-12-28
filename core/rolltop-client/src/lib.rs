@@ -22,6 +22,7 @@
 
 mod letters;
 mod live;
+pub mod lock;
 mod password;
 mod sync;
 mod tls;
@@ -192,6 +193,20 @@ impl Client {
         // This signed in once more. Nobody needs that session, and leaving it does no harm.
         let _ = self.sign_out(&answer.session.token);
         Ok((answer.session.account_id, master_key))
+    }
+
+    /// Asks the server for the key of the account's notes, for a Mac that is signed in. That
+    /// also checks the password. Returns whose it is, too. A wrong password is
+    /// `InvalidCredentials`.
+    pub fn vault_key(
+        &self,
+        identity: &Identity,
+        password: &Password,
+    ) -> Result<(AccountId, VaultKey)> {
+        let signed_in = self.sign_in(identity, password)?;
+        // As in `master_key`.
+        let _ = self.sign_out(&signed_in.session.token);
+        Ok((signed_in.session.account_id, signed_in.vault_key))
     }
 
     /// Ends the session. It is no error if the server had already ended it.

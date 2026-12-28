@@ -31,8 +31,10 @@ public final class AccountModel {
     /// out. The id says nothing about the user.
     private static let lastAccountKey = "lastAccountID"
     /// Signed in, but the user hasn't agreed to move the notes yet.
-    private var waiting: SignedIn?
+    private var waiting: (signedIn: SignedIn, lock: LockedKey?)?
     @ObservationIgnored private var signUp: PendingSignUp?
+    /// The local lock with the password of the sign-up, if the lock is on.
+    @ObservationIgnored private var signUpLock: LockedKey?
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored private let client: any AccountClientProtocol
     @ObservationIgnored private let store: any AccountStore
@@ -54,7 +56,7 @@ public final class AccountModel {
     public var signedInName: String? { session?.name }
 
     /// The name of the account that `.otherAccount` was about.
-    public var waitingName: String? { waiting?.session.name }
+    public var waitingName: String? { waiting?.signedIn.session.name }
 
     /// Whether there are notes here that would leave the account they were last used
     /// with if the user signed up for a new one.
@@ -64,10 +66,31 @@ public final class AccountModel {
 
     private var hasNotes: Bool { app.notes?.hasNotes == true }
 
-    /// Reads who is signed in. Call it once, at launch.
+    /// Whose password the notes on this Mac wait for. Nil unless they are locked now. Until
+    /// then it isn't known who is signed in.
+    public var lockedName: String? { app.lockedName }
+
+    /// Whether Rolltop asks for the password when it opens.
+    public var isLockOn: Bool { app.isLockOn }
+
+    /// Reads who is signed in. Call it at launch, and after the notes have been unlocked.
     public func restore() throws(AccountFailure) {
+        // Nothing may use the account now, and most likely nothing can read it either.
+        guard app.lockedName == nil else { return }
         do {
-            session = try store.load()
+            switch try store.load() {
+            case nil:
+                session = nil
+            case .open(let saved)?:
+                session = saved
+                // The app quit while the lock was changing. Otherwise the next launch tries again.
+                if app.lock != nil { try? store.save(form(of: saved)) }
+            case .sealed(let sealed)?:
+                // If this isn't the key, the user has to sign in again.
+                let saved = (try? app.vaultKey()).flatMap { SavedAccount.open(sealed, vaultKey: $0) }
+                session = saved
+                if app.lock == nil, let saved { try? store.save(form(of: saved)) }
+            }
         } catch {
             throw .keychain(error.localizedDescription)
         }
@@ -86,7 +109,15 @@ public final class AccountModel {
             } undo: {
                 $0.cancel()
             }
-            recoveryKey = try signUp.recoveryKey()
+            do {
+                recoveryKey = try signUp.recoveryKey()
+                // Now, because the password is known only here.
+                signUpLock = try await lock(for: vaultKey, password: password, name: name)
+            } catch {
+                signUp.cancel()
+                recoveryKey = nil
+                throw error
+            }
             self.signUp = signUp
         }
     }
@@ -100,8 +131,9 @@ public final class AccountModel {
             guard let signUp else { throw AccountError.SignUpOver }
             do {
                 let session = try await signUp.finish()
+                let lock = signUpLock
                 cancelSignUp()
-                try keep(session)
+                try keep(session, lock: lock)
             } catch AccountError.TakenMeanwhile {
                 cancelSignUp()
                 throw AccountError.TakenMeanwhile
@@ -113,6 +145,7 @@ public final class AccountModel {
     public func cancelSignUp() {
         signUp?.cancel()
         signUp = nil
+        signUpLock = nil
         recoveryKey = nil
     }
 
@@ -121,11 +154,12 @@ public final class AccountModel {
     /// Signs in and moves the notes on this Mac to the account's key.
     public func signIn(name: String, address: String, password: String) async throws(AccountFailure) {
         try await run {
-            try await askOrEnter(cancellable {
+            let signedIn = try await cancellable {
                 try await client.signIn(name: name, address: address, password: password)
             } undo: {
                 end($0.session)
-            })
+            }
+            try await askOrEnter(signedIn, password: password)
         }
     }
 
@@ -134,39 +168,47 @@ public final class AccountModel {
         name: String, address: String, recoveryKey: String, newPassword: String
     ) async throws(AccountFailure) {
         try await run {
-            try await askOrEnter(client.resetPassword(
+            let signedIn = try await client.resetPassword(
                 name: name, address: address, recoveryKey: recoveryKey, newPassword: newPassword
-            ))
+            )
+            try await askOrEnter(signedIn, password: newPassword)
         }
     }
 
     /// Goes on signing in after `.otherAccount`, and moves the notes to that account.
     public func joinNotes() async throws(AccountFailure) {
         try await run {
-            guard let signedIn = waiting else { throw AccountError.SessionEnded }
+            guard let (signedIn, lock) = waiting else { throw AccountError.SessionEnded }
             waiting = nil
-            try await enter(signedIn)
+            try await enter(signedIn, lock: lock)
         }
     }
 
     /// Stops signing in after `.otherAccount`. The notes stay as they are.
     public func cancelSignIn() {
-        if let waiting { end(waiting.session) }
+        if let waiting { end(waiting.signedIn.session) }
         waiting = nil
     }
 
-    private func askOrEnter(_ signedIn: SignedIn) async throws {
+    private func askOrEnter(_ signedIn: SignedIn, password: String) async throws {
         cancelSignIn()
+        let lock: LockedKey?
+        do {
+            lock = try await self.lock(for: signedIn.vaultKey, password: password, name: signedIn.session.name)
+        } catch {
+            end(signedIn.session)
+            throw error
+        }
         if let last = defaults.string(forKey: Self.lastAccountKey), last != signedIn.session.accountId, hasNotes {
-            waiting = signedIn
+            waiting = (signedIn, lock)
             throw AccountFailure.otherAccount
         }
-        try await enter(signedIn)
+        try await enter(signedIn, lock: lock)
     }
 
     /// The notes move first and the session is kept last, so whoever is signed in always
     /// has the notes under the account's key.
-    private func enter(_ signedIn: SignedIn) async throws {
+    private func enter(_ signedIn: SignedIn, lock: LockedKey?) async throws {
         // It holds the key that the notes may be about to leave.
         cancelSignUp()
         if let session, session.accountId != signedIn.session.accountId {
@@ -187,7 +229,7 @@ public final class AccountModel {
             self.session = nil
         }
         do {
-            try await app.useVaultKey(signedIn.vaultKey)
+            try await app.useVaultKey(signedIn.vaultKey, lock: lock)
         } catch {
             end(signedIn.session)
             throw error
@@ -200,7 +242,9 @@ public final class AccountModel {
         try await run {
             guard let session else { throw AccountError.SessionEnded }
             do {
-                try keep(await client.changePassword(session: session, current: current, new: new))
+                // Made first, so that little can go wrong once the password has changed.
+                let lock = try await lock(for: app.lock?.key, password: new, name: session.name)
+                try keep(await client.changePassword(session: session, current: current, new: new), lock: lock)
             } catch AccountError.SessionEnded {
                 // It is of no use any more. If the store can't delete it, the next
                 // launch gets here again.
@@ -230,14 +274,91 @@ public final class AccountModel {
         Task { [client] in try? await client.signOut(session: session) }
     }
 
-    private func keep(_ session: AccountSession) throws(AccountFailure) {
+    /// `lock` is the local lock with the account's new password, if that has just been set.
+    private func keep(_ session: AccountSession, lock: LockedKey? = nil) throws(AccountFailure) {
         self.session = session
         defaults.set(session.accountId, forKey: Self.lastAccountKey)
+        var failure: AccountFailure?
+        // The lock goes first. After a crash in between, the user signs in again with the new
+        // password, which is better than to have to unlock with the old one.
         do {
-            try store.save(session)
+            if let lock, app.lock != nil { try app.setLock(lock) }
         } catch {
-            throw .sessionNotSaved(error.localizedDescription)
+            failure = .lockNotChanged(error.message)
         }
+        do {
+            try store.save(form(of: session))
+        } catch {
+            failure = .sessionNotSaved(error.localizedDescription)
+        }
+        if let failure { throw failure }
+    }
+
+    /// How to store the session: sealed while the local lock is on.
+    private func form(of session: AccountSession) throws -> StoredAccount {
+        guard let key = app.lock?.key else { return .open(session) }
+        return try SavedAccount.seal(session, vaultKey: key)
+    }
+
+    // MARK: The local lock
+
+    /// Makes Rolltop ask for the account's password when it opens. Asks the server whether
+    /// the password is right, and whether the recovery key could replace it later: both have
+    /// to lead to the key that the notes here have.
+    public func turnOnLock(password: String) async throws(AccountFailure) {
+        try await run {
+            guard let session else { throw AccountError.SessionEnded }
+            let key = try app.vaultKey()
+            guard try await client.checkPassword(session: session, password: password) == key else {
+                throw AccountFailure.otherKey
+            }
+            let lock = try await app.makeLock(for: key, password: password, name: session.name)
+            // First, so that the token is never readable while the lock is on. If the app
+            // quits after this, `restore` still opens it.
+            do {
+                try store.save(SavedAccount.seal(session, vaultKey: key))
+            } catch {
+                throw AccountFailure.keychain(error.localizedDescription)
+            }
+            do {
+                try app.setLock(lock)
+            } catch {
+                try? store.save(.open(session))
+                throw error
+            }
+        }
+    }
+
+    /// Needs no connection.
+    public func turnOffLock(password: String) async throws(AccountFailure) {
+        try await run {
+            try await app.removeLock(password: password)
+            // If this fails, `restore` tries again.
+            if let session { try? store.save(form(of: session)) }
+        }
+    }
+
+    /// Opens locked notes, and then reads who is signed in with `restore`. Needs no
+    /// connection.
+    func unlock(password: String) async throws(AccountFailure) {
+        try await run { try await app.unlock(password: password) }
+    }
+
+    /// Saves the open note and locks the notes now. Nothing syncs until they are unlocked,
+    /// because that takes the session.
+    public func lockNow() throws(AccountFailure) {
+        guard !isWorking else { throw .busy }
+        guard app.closeAndLock() else { throw .unsavedNote }
+        cancelSignUp()
+        cancelSignIn()
+        client.forgetMasterKey()
+        session = nil
+    }
+
+    /// The local lock with another password, or nil if the lock is off.
+    private func lock(for key: Data?, password: String, name: String) async throws(VaultOpenError) -> LockedKey? {
+        guard app.isLockOn, let key else { return nil }
+        return try await app.makeLock(for: key, password: password, name: name.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
     /// Runs `work`, which creates or changes nothing that `undo` can't take back if the
@@ -265,6 +386,8 @@ public final class AccountModel {
             try await work()
         } catch let failure as AccountFailure {
             throw failure
+        } catch let error as VaultOpenError {
+            throw .vault(error)
         } catch let error as AccountError {
             throw .account(error)
         } catch {

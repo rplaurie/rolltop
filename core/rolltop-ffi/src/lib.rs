@@ -3,6 +3,7 @@
 mod account;
 mod letters;
 mod live;
+mod lock;
 mod sync;
 mod vault;
 
@@ -14,6 +15,7 @@ pub use letters::{
     LettersError, LettersReport, MacWithLetters, WaitingLetter,
 };
 pub use live::{LiveConnection, LiveUpdate};
+pub use lock::{LockError, lock_vault_key, open_session, seal_session, unlock_vault_key};
 pub use sync::{AccountStorage, SyncError, SyncObserver, SyncReport, SyncStatus};
 pub use vault::{Entry, EntryKind, Note, SavedNote, Vault, VaultError};
 

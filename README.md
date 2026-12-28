@@ -211,6 +211,19 @@ The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`,
 
 Signing up for an account keeps that key, and stores it on the server encrypted. Signing in on another Mac encrypts the notes there again with the account's key. Meanwhile the new key is also in the keychain as "Rolltop next vault key"; if the app is interrupted, the next launch finishes or undoes the change. The signed-in account is the item "Rolltop account". Signing out removes that item and keeps the notes and their key.
 
+### The lock
+
+Someone with an account can make Rolltop ask for their password when it opens. It is off by default, and Settings turns it on. Lock Now in the Rolltop menu locks at once. The "Rolltop vault key" item then holds the key only encrypted with the password (Argon2id at the cost of signing in, with a random salt), and the "Rolltop account" item is encrypted with a key made from the vault key. Unlocking needs no connection. The letter keys are in the vault, so they are locked with it. [`VaultOpener`](app/Sources/RolltopNotes/VaultOpener.swift) documents what happens when a change is interrupted, and [`rolltop_client::lock`](core/rolltop-client/src/lock.rs) the format.
+
+The password is the account's. A new one set on this Mac, or used here to sign in, also becomes the lock's. If it was changed on another Mac, the old one unlocks until then. Signing out keeps the lock. A forgotten password takes the recovery key and a connection.
+
+What the lock doesn't do:
+
+- Someone with the Mac's files and keychain still sees the user's name, the account's random id, and how many notes, folders and letters there are, with their sizes.
+- They can guess passwords as fast as they can run Argon2id, and a right guess is also the account's password. Only a good password helps.
+- The vault key stays the same. Copies of the keychain from before the lock was turned on, such as backups, still hold it, and it opens newer copies of the notes too. Remains can also be left on the disk. The same goes for the account's token until that session ends, and for a copy locked with an older password.
+- While Rolltop is unlocked, the key and the notes are in its memory.
+
 The random id of the account that the notes were last used with stays in `UserDefaults` after signing out. If the user then signs in to another account, the app asks before the notes join it.
 
 Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.

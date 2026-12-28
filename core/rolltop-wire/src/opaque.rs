@@ -85,14 +85,8 @@ impl ksf::Ksf for PasswordStretcher {
         &self,
         input: GenericArray<u8, L>,
     ) -> Result<GenericArray<u8, L>, InternalError> {
-        use argon2::{Algorithm, Argon2, Params, Version};
-
-        let params = Params::new(ARGON2_MEMORY_KIB, ARGON2_PASSES, ARGON2_LANES, None)
-            .map_err(|_| InternalError::KsfError)?;
         let mut output = GenericArray::default();
-        Argon2::new(Algorithm::Argon2id, Version::V0x13, params)
-            .hash_password_into(&input, &[0; 16], &mut output)
-            .map_err(|_| InternalError::KsfError)?;
+        argon2id(&input, &[0; 16], &mut output).map_err(|_| InternalError::KsfError)?;
         Ok(output)
     }
 
@@ -104,6 +98,23 @@ impl ksf::Ksf for PasswordStretcher {
     ) -> Result<GenericArray<u8, L>, InternalError> {
         Err(InternalError::KsfError)
     }
+}
+
+/// Argon2id at the cost above.
+#[cfg(feature = "client")]
+fn argon2id(input: &[u8], salt: &[u8; 16], output: &mut [u8]) -> argon2::Result<()> {
+    use argon2::{Algorithm, Argon2, Params, Version};
+
+    let params = Params::new(ARGON2_MEMORY_KIB, ARGON2_PASSES, ARGON2_LANES, None)?;
+    Argon2::new(Algorithm::Argon2id, Version::V0x13, params).hash_password_into(input, salt, output)
+}
+
+/// Stretches a password for use on this Mac only, at the same cost as signing in. It has
+/// nothing to do with OPAQUE, whose input is already different for each account. This one
+/// isn't, so `salt` must be random.
+#[cfg(feature = "client")]
+pub fn stretch_locally(password: &[u8], salt: &[u8; 16], output: &mut [u8; 64]) {
+    argon2id(password, salt, output).expect("the lengths and the cost are allowed");
 }
 
 /// The server's long-term secret: `serialize` it into a Worker secret. Without it, no

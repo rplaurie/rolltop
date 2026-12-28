@@ -61,6 +61,8 @@ pub(crate) mod label {
     pub const RECOVERY_PROOF: &str = "rolltop v1 recovery proof";
     pub const VAULT_KEY: &str = "rolltop v1 wrapped vault key";
     pub const IDENTITY_KEYS: &str = "rolltop v1 letter identity private keys";
+    pub const LOCKED_VAULT_KEY: &str = "rolltop v1 password-locked vault key";
+    pub const LOCKED_SESSION: &str = "rolltop v1 locked account session";
 }
 
 /// `HKDF-SHA256(ikm, no salt, info = label)`. `ikm` must have full entropy.
@@ -76,12 +78,17 @@ fn associated_data(label: &str) -> Vec<u8> {
     [&[WRAP_FORMAT_V1], label.as_bytes()].concat()
 }
 
-fn wrap(key: &[u8; KEY_LEN], label: &str, plaintext: &[u8]) -> Vec<u8> {
+pub(crate) fn wrap(key: &[u8; KEY_LEN], label: &str, plaintext: &[u8]) -> Vec<u8> {
     wrap_with_nonce(key, label, &XNonce::generate(), plaintext)
 }
 
 /// Only tests choose the nonce.
-fn wrap_with_nonce(key: &[u8; KEY_LEN], label: &str, nonce: &XNonce, plaintext: &[u8]) -> Vec<u8> {
+pub(crate) fn wrap_with_nonce(
+    key: &[u8; KEY_LEN],
+    label: &str,
+    nonce: &XNonce,
+    plaintext: &[u8],
+) -> Vec<u8> {
     seal(
         key,
         WRAP_FORMAT_V1,
@@ -91,7 +98,7 @@ fn wrap_with_nonce(key: &[u8; KEY_LEN], label: &str, nonce: &XNonce, plaintext: 
     )
 }
 
-fn unwrap(
+pub(crate) fn unwrap(
     key: &[u8; KEY_LEN],
     label: &str,
     wrapped: &[u8],
