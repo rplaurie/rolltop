@@ -170,6 +170,33 @@ final class KeyWindow: NSWindow {
         super.close()
     }
 
+    /// How often macOS's AutoFill watches `visible` in this window now.
+    private var autoFillObservers = 0
+
+    private nonisolated static func isAutoFill(_ observer: NSObject, _ keyPath: String) -> Bool {
+        keyPath == "visible" && NSStringFromClass(Swift.type(of: observer)) == "SPSafariPlatformSupport"
+    }
+
+    override func addObserver(
+        _ observer: NSObject, forKeyPath keyPath: String, options: NSKeyValueObservingOptions = [],
+        context: UnsafeMutableRawPointer?
+    ) {
+        if Self.isAutoFill(observer, keyPath) { autoFillObservers += 1 }
+        super.addObserver(observer, forKeyPath: keyPath, options: options, context: context)
+    }
+
+    /// AutoFill watches the window of a name or password field, and hears from another
+    /// process when to begin. When tests go from field to field and window to window faster
+    /// than that, it can stop watching a window that it doesn't watch, which throws. There
+    /// is nothing to stop then, so that is ignored. Any other observer still throws.
+    override func removeObserver(_ observer: NSObject, forKeyPath keyPath: String, context: UnsafeMutableRawPointer?) {
+        if Self.isAutoFill(observer, keyPath) {
+            guard autoFillObservers > 0 else { return }
+            autoFillObservers -= 1
+        }
+        super.removeObserver(observer, forKeyPath: keyPath, context: context)
+    }
+
     override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }
 
     func settle() async throws {
