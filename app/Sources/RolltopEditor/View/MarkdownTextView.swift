@@ -26,6 +26,17 @@ open class MarkdownTextView: NSTextView {
     /// Whether an edit is under way.
     var isEditingText: Bool { isChangingText || isInsertingText }
 
+    /// Whether to take the keyboard focus on entering a window.
+    var takesFocusInWindow = false
+
+    open override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if takesFocusInWindow, let window {
+            takesFocusInWindow = false
+            window.makeFirstResponder(self)
+        }
+    }
+
     public var editorStyle: EditorStyle {
         styler?.style ?? .standard
     }

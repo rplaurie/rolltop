@@ -31,9 +31,12 @@ let package = Package(
             name: "RolltopEditor",
             resources: [.copy("Resources/emoji.json"), .copy("Resources/gemoji-LICENSE.txt")]
         ),
+        // The app's view models: the vault's folders and notes, autosave, and
+        // opening the vault with its Keychain key.
+        .target(name: "RolltopNotes", dependencies: ["RolltopCore", "RolltopEditor"]),
         .executableTarget(
             name: "Rolltop",
-            dependencies: ["RolltopCore", "RolltopEditor"]
+            dependencies: ["RolltopEditor", "RolltopNotes"]
         ),
         .testTarget(
             name: "RolltopCoreTests",
@@ -42,6 +45,10 @@ let package = Package(
         .testTarget(
             name: "RolltopEditorTests",
             dependencies: ["RolltopEditor"]
+        ),
+        .testTarget(
+            name: "RolltopNotesTests",
+            dependencies: ["RolltopNotes"]
         ),
     ]
 )

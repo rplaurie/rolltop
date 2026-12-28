@@ -1,0 +1,40 @@
+import AppKit
+import RolltopNotes
+import SwiftUI
+
+struct NotesCommands: Commands {
+    let app: AppModel
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Note") { app.notes.map { $0.createNote(in: $0.selectedFolder) } }
+                .keyboardShortcut("n")
+                .disabled(app.notes == nil)
+            Button("New Folder") { app.notes.map { $0.createFolder(in: $0.selectedFolder) } }
+                .keyboardShortcut("n", modifiers: [.command, .shift])
+                .disabled(app.notes == nil)
+            Divider()
+            Button(app.notes?.isDeletionTargetFolder == true ? "Delete Folder…" : "Delete Note…", action: delete)
+                .keyboardShortcut(.delete)
+                .disabled(app.notes?.deletionTarget == nil)
+        }
+        // There is no help book.
+        CommandGroup(replacing: .help) {}
+        CommandGroup(after: .pasteboard) {
+            Divider()
+            Button("Search Notes") { app.notes?.focusSearch() }
+                .keyboardShortcut("f")
+                .disabled(app.notes == nil)
+        }
+    }
+
+    private func delete() {
+        // While the user is typing, ⌘⌫ keeps its usual meaning in text: delete
+        // to the start of the line. Choosing the menu item always means the note.
+        if NSApp.currentEvent?.type == .keyDown, let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
+            textView.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
+            return
+        }
+        if let notes = app.notes, let target = notes.deletionTarget { notes.requestDeletion(of: target) }
+    }
+}

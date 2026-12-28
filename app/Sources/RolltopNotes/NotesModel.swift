@@ -1,0 +1,448 @@
+import Foundation
+import Observation
+import RolltopCore
+
+/// A row of the sidebar.
+public enum SidebarItem: Hashable, Sendable {
+    case allNotes
+    case folder(UUID)
+    case inbox
+    case sent
+}
+
+/// The parts of the window that can have the keyboard focus.
+public enum Pane: Hashable, Sendable {
+    case sidebar
+    case noteList
+    case search
+}
+
+/// A deletion waiting for the user to confirm it.
+public struct PendingDeletion: Equatable {
+    public let id: UUID
+    public let isFolder: Bool
+    public let title: String
+    /// How much is inside a folder, at any depth.
+    public let noteCount: Int
+    public let folderCount: Int
+
+    public var message: String {
+        guard isFolder else { return "You can’t undo this." }
+        let notes = noteCount == 1 ? "1 note" : "\(noteCount) notes"
+        let folders = folderCount == 1 ? "1 folder" : "\(folderCount) folders"
+        switch (noteCount, folderCount) {
+        case (0, 0): return "The folder is empty. You can’t undo this."
+        case (_, 0): return "This also deletes the \(notes) inside it. You can’t undo this."
+        case (0, _): return "This also deletes the \(folders) inside it. You can’t undo this."
+        default: return "This also deletes the \(notes) and \(folders) inside it. You can’t undo this."
+        }
+    }
+}
+
+/// The main window's state: the folder tree, the note list and the open note.
+///
+/// The open note autosaves shortly after typing stops. Everything that leaves it
+/// saves it first, and stays put if that fails, so its text is never dropped
+/// unless the user chooses to discard it.
+@MainActor
+@Observable
+public final class NotesModel {
+    /// How long typing must pause before the note is saved.
+    public static let autosaveDelay: Duration = .milliseconds(500)
+    /// The longest that text stays unsaved while typing doesn't pause.
+    public static let autosaveDeadline: Duration = .seconds(5)
+
+    // MARK: State
+
+    public private(set) var folders: [FolderNode] = []
+    public var expandedFolders: Set<UUID> = []
+    public private(set) var sidebarSelection: SidebarItem = .allNotes
+
+    /// The notes in the note list: the selected folder's, or the search results.
+    public private(set) var notes: [Entry] = []
+    /// The note list's highlighted row. Follows the open note.
+    public private(set) var listSelection: UUID?
+    /// Searches every note while it isn't blank.
+    public var searchText = "" {
+        didSet {
+            guard searchText != oldValue else { return }
+            // So the search finds what was just typed.
+            if isSearching { save() }
+            reloadList()
+        }
+    }
+
+    /// Changes when the search field should take the keyboard focus.
+    public private(set) var searchFocusRequest = 0
+
+    public private(set) var openNoteID: UUID?
+    /// The open note's Markdown, including changes that aren't saved yet.
+    public private(set) var text = ""
+    /// Changes whenever the editor must start over with a new text and an empty
+    /// undo stack: another note is open, or the open one was changed from outside
+    /// the editor.
+    public private(set) var editorGeneration = 0
+    /// Whether the editor starts with the keyboard focus: true for a new note.
+    public private(set) var editorTakesFocus = false
+
+    /// Why the open note's latest text isn't saved. Nil when it is, or when
+    /// saving hasn't been tried yet.
+    public private(set) var saveFailure: String?
+    /// True after something was refused because it would have lost text that
+    /// can't be saved.
+    public var isLeavingBlocked = false
+    /// A failure to tell the user about, other than `saveFailure`.
+    public var errorMessage: String?
+
+    public private(set) var pendingDeletion: PendingDeletion?
+    /// The note or folder whose title is being edited in place.
+    public private(set) var renamingID: UUID?
+    public var renameText = ""
+    /// The pane with the keyboard focus. The view keeps it up to date.
+    public var focusedPane: Pane?
+
+    @ObservationIgnored private let vault: any VaultProtocol
+    @ObservationIgnored private let scheduler: any Scheduler
+    @ObservationIgnored private var savedText = ""
+    @ObservationIgnored private var pauseTimer: (any ScheduledAction)?
+    @ObservationIgnored private var deadlineTimer: (any ScheduledAction)?
+    private var tree = VaultTree()
+
+    public init(vault: any VaultProtocol, scheduler: any Scheduler = TaskScheduler()) {
+        self.vault = vault
+        self.scheduler = scheduler
+        refresh()
+        show(notes.first?.id)
+    }
+
+    public var isSearching: Bool { !searchText.allSatisfy(\.isWhitespace) }
+
+    /// Whether the note list is about the mailbox, which has no letters yet.
+    public var showsMailbox: Bool {
+        !isSearching && (sidebarSelection == .inbox || sidebarSelection == .sent)
+    }
+
+    public var selectedFolder: UUID? {
+        if case .folder(let id) = sidebarSelection { return id }
+        return nil
+    }
+
+    public func focusSearch() {
+        searchFocusRequest += 1
+    }
+
+    // MARK: Selection
+
+    public func selectSidebar(_ item: SidebarItem) {
+        sidebarSelection = item
+        searchText = ""
+        reloadList()
+        if let openNoteID, notes.contains(where: { $0.id == openNoteID }) { return }
+        // If the open note can't be saved, it stays in the editor.
+        if canLeaveNote() { show(notes.first?.id) }
+    }
+
+    /// Opens a note from the list. Refused if the open note can't be saved.
+    public func selectNote(_ id: UUID) {
+        guard id != openNoteID else { return }
+        listSelection = id
+        if canLeaveNote() {
+            show(id)
+        } else {
+            // The list has already highlighted the row. Undo that as a separate
+            // change, or the list doesn't notice it.
+            _ = scheduler.schedule(after: .zero) { [weak self] in
+                self?.listSelection = self?.openNoteID
+            }
+        }
+    }
+
+    /// Puts a note, or nothing, in the editor. The caller has saved the open note.
+    private func show(_ id: UUID?) {
+        do {
+            let body = try id.map { try vault.note(id: $0).body } ?? ""
+            openNoteID = id
+            savedText = body
+            saveFailure = nil
+            cancelTimers()
+            replaceText(body)
+        } catch {
+            errorMessage = Self.describe(error)
+            refresh()
+        }
+        listSelection = openNoteID
+    }
+
+    /// Changes the text from outside the editor.
+    private func replaceText(_ newText: String) {
+        text = newText
+        editorGeneration += 1
+        editorTakesFocus = false
+    }
+
+    private func refresh() {
+        do {
+            tree = try VaultTree(reading: vault)
+        } catch {
+            errorMessage = Self.describe(error)
+        }
+        folders = tree.folders
+        if let folder = selectedFolder, tree[folder] == nil { sidebarSelection = .allNotes }
+        reloadList()
+    }
+
+    private func reloadList() {
+        if isSearching {
+            notes = vault.search(query: searchText).filter { $0.kind == .note }
+            return
+        }
+        switch sidebarSelection {
+        case .allNotes: notes = tree.allNotes
+        case .folder(let id): notes = tree.notes(in: id)
+        case .inbox, .sent: notes = []
+        }
+    }
+
+    // MARK: Editing and autosave
+
+    /// Takes a change from the editor showing `noteID`.
+    public func edit(_ noteID: UUID, text newText: String) {
+        // An editor on its way out can still report a change. Its note was saved
+        // when the user left it, and this text must not reach another note.
+        guard noteID == openNoteID, newText != text else { return }
+        text = newText
+        pauseTimer?.cancel()
+        pauseTimer = scheduler.schedule(after: Self.autosaveDelay) { [weak self] in self?.save() }
+        if deadlineTimer == nil {
+            deadlineTimer = scheduler.schedule(after: Self.autosaveDeadline) { [weak self] in self?.save() }
+        }
+    }
+
+    /// Saves the open note now if it has unsaved changes. Returns false if that
+    /// failed; the text then stays in the editor and `saveFailure` says why.
+    @discardableResult
+    public func save() -> Bool {
+        cancelTimers()
+        guard let openNoteID, text != savedText else {
+            saveFailure = nil
+            return true
+        }
+        do {
+            let title = NoteTitle.title(of: text)
+            _ = try vault.updateNote(id: openNoteID, title: title, body: text)
+            savedText = text
+            saveFailure = nil
+            // Retitle the row in place. Sorting now would make it jump around
+            // while the user types the title.
+            if tree[openNoteID]?.title != title {
+                tree.setTitle(title, of: openNoteID)
+                if let index = notes.firstIndex(where: { $0.id == openNoteID }) { notes[index].title = title }
+            }
+            return true
+        } catch {
+            saveFailure = Self.describe(error)
+            return false
+        }
+    }
+
+    private func canLeaveNote() -> Bool {
+        if save() { return true }
+        isLeavingBlocked = true
+        return false
+    }
+
+    /// Returns to the last saved text.
+    public func discardChanges() {
+        cancelTimers()
+        saveFailure = nil
+        isLeavingBlocked = false
+        if text != savedText { replaceText(savedText) }
+    }
+
+    /// Saves before the window closes or the app quits. If that fails, asks
+    /// `confirmDiscard`, giving the reason. Returns whether to go ahead.
+    public func prepareToClose(confirmDiscard: (_ reason: String) -> Bool) -> Bool {
+        if save() { return true }
+        guard confirmDiscard(saveFailure ?? "") else { return false }
+        discardChanges()
+        return true
+    }
+
+    private func cancelTimers() {
+        pauseTimer?.cancel()
+        deadlineTimer?.cancel()
+        pauseTimer = nil
+        deadlineTimer = nil
+    }
+
+    // MARK: Creating
+
+    /// Creates an empty note in `folder` and opens it for writing.
+    public func createNote(in folder: UUID?) {
+        guard canLeaveNote() else { return }
+        attempt {
+            let note = try vault.createNote(parentId: folder, title: "", body: "")
+            sidebarSelection = folder.map(SidebarItem.folder) ?? .allNotes
+            searchText = ""
+            refresh()
+            show(note.id)
+            editorTakesFocus = true
+        }
+    }
+
+    /// Creates a folder in `parent`, selects it and starts editing its name.
+    public func createFolder(in parent: UUID?) {
+        attempt {
+            let folder = try vault.createFolder(parentId: parent, title: "New Folder")
+            refresh()
+            reveal(folder.id)
+            selectSidebar(.folder(folder.id))
+            beginRenaming(folder.id)
+        }
+    }
+
+    /// Expands the folders around `id`.
+    private func reveal(_ id: UUID) {
+        expandedFolders.formUnion(tree.ancestors(of: id))
+    }
+
+    // MARK: Renaming
+
+    public func beginRenaming(_ id: UUID) {
+        // So the title is the one on screen.
+        if id == openNoteID { save() }
+        guard let entry = tree[id] else { return }
+        renameText = entry.title
+        renamingID = id
+    }
+
+    public func cancelRenaming() {
+        renamingID = nil
+    }
+
+    /// Applies `renameText`. A blank name changes nothing.
+    public func commitRenaming() {
+        guard let id = renamingID else { return }
+        renamingID = nil
+        let name = NoteTitle.singleLine(renameText)
+        guard !name.isEmpty, let entry = tree[id] else { return }
+        attempt {
+            if entry.kind == .folder {
+                if name != entry.title { _ = try vault.renameFolder(id: id, title: name) }
+            } else if id == openNoteID {
+                guard name != NoteTitle.title(of: text) else { return }
+                replaceText(NoteTitle.replacingTitle(of: text, with: name))
+                save()
+            } else {
+                let body = try vault.note(id: id).body
+                guard name != NoteTitle.title(of: body) else { return }
+                let renamed = NoteTitle.replacingTitle(of: body, with: name)
+                _ = try vault.updateNote(id: id, title: NoteTitle.title(of: renamed), body: renamed)
+            }
+            refresh()
+        }
+    }
+
+    // MARK: Moving
+
+    public func canMove(_ id: UUID, to folder: UUID?) -> Bool {
+        guard let entry = tree[id], entry.parentId != folder else { return false }
+        guard let folder else { return true }
+        return tree[folder]?.kind == .folder && folder != id && !tree.ancestors(of: folder).contains(id)
+    }
+
+    /// Moves a note or folder into `folder`, or to the top level if nil. Returns
+    /// false if it's already there or a folder would end up inside itself.
+    @discardableResult
+    public func move(_ id: UUID, to folder: UUID?) -> Bool {
+        guard canMove(id, to: folder) else { return false }
+        return attempt {
+            _ = try vault.moveEntry(id: id, parentId: folder)
+            refresh()
+            if tree[id]?.kind == .folder { reveal(id) }
+        }
+    }
+
+    // MARK: Deleting
+
+    /// What the Delete command applies to: the selected folder when the sidebar
+    /// has the focus, otherwise the open note.
+    public var deletionTarget: UUID? {
+        focusedPane == .sidebar ? selectedFolder : openNoteID
+    }
+
+    public var isDeletionTargetFolder: Bool { focusedPane == .sidebar }
+
+    /// Asks the user to confirm deleting `id`.
+    public func requestDeletion(of id: UUID) {
+        if id == openNoteID { save() }
+        guard let entry = tree[id] else { return }
+        let contents = entry.kind == .folder ? tree.contents(of: id) : []
+        let folderCount = contents.count { $0.kind == .folder }
+        pendingDeletion = PendingDeletion(
+            id: id,
+            isFolder: entry.kind == .folder,
+            title: entry.title,
+            noteCount: contents.count - folderCount,
+            folderCount: folderCount
+        )
+    }
+
+    public func cancelDeletion() {
+        pendingDeletion = nil
+    }
+
+    public func confirmDeletion() {
+        guard let deletion = pendingDeletion else { return }
+        pendingDeletion = nil
+        let doomed = Set(tree.contents(of: deletion.id).map(\.id) + [deletion.id])
+        let position = notes.firstIndex { $0.id == openNoteID } ?? 0
+        let parent = selectedFolder.flatMap { folder in
+            // The nearest surviving folder, if the selected one goes.
+            ([folder] + tree.ancestors(of: folder)).first { !doomed.contains($0) }
+        }
+        attempt {
+            try vault.delete(id: deletion.id)
+            if selectedFolder != nil { sidebarSelection = parent.map(SidebarItem.folder) ?? .allNotes }
+            expandedFolders.subtract(doomed)
+            refresh()
+            if let openNoteID, doomed.contains(openNoteID) {
+                show(nil)
+                // Open the note that took its place in the list.
+                show(notes.isEmpty ? nil : notes[min(position, notes.count - 1)].id)
+            }
+        }
+    }
+
+    // MARK: Errors
+
+    /// Runs `body`, reporting an error in `errorMessage`. Returns whether it
+    /// succeeded.
+    @discardableResult
+    private func attempt(_ body: () throws -> Void) -> Bool {
+        do {
+            try body()
+            return true
+        } catch {
+            errorMessage = Self.describe(error)
+            return false
+        }
+    }
+
+    static func describe(_ error: any Error) -> String {
+        switch error {
+        case VaultError.TooLarge(let size, let limit):
+            let over = Int64(size - min(size, limit)).formatted(.byteCount(style: .memory))
+            let most = Int64(limit).formatted(.byteCount(style: .memory))
+            return "This note is \(over) over the limit of \(most). Shorten it to save it."
+        case VaultError.Tampered:
+            return "The stored copy is damaged or was changed by another program."
+        case VaultError.NotFound:
+            return "It’s no longer in the vault."
+        case VaultError.Storage(let message):
+            return "The vault file couldn’t be read or written: \(message)."
+        default:
+            return error.localizedDescription
+        }
+    }
+}

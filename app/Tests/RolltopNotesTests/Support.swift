@@ -1,0 +1,109 @@
+import Foundation
+import RolltopCore
+@testable import RolltopNotes
+
+/// A scheduler whose time moves only when a test says so.
+@MainActor
+final class ManualScheduler: Scheduler {
+    private final class Scheduled: ScheduledAction {
+        let due: Duration
+        var action: (@MainActor () -> Void)?
+
+        init(due: Duration, action: @escaping @MainActor () -> Void) {
+            self.due = due
+            self.action = action
+        }
+
+        func cancel() { action = nil }
+    }
+
+    private var now: Duration = .zero
+    private var scheduled: [Scheduled] = []
+
+    func schedule(after delay: Duration, _ action: @escaping @MainActor () -> Void) -> any ScheduledAction {
+        let item = Scheduled(due: now + delay, action: action)
+        scheduled.append(item)
+        return item
+    }
+
+    func advance(by duration: Duration) {
+        now += duration
+        let due = scheduled.filter { $0.due <= now }.sorted { $0.due < $1.due }
+        scheduled.removeAll { $0.due <= now }
+        for item in due { item.action?() }
+    }
+}
+
+/// A real vault that counts note updates and can be told to fail.
+final class TestVault: VaultProtocol, @unchecked Sendable {
+    let vault: Vault
+    var updateError: VaultError?
+    var deleteError: VaultError?
+    private(set) var updates = 0
+
+    init(_ vault: Vault) { self.vault = vault }
+
+    func updateNote(id: UUID, title: String, body: String) throws -> Note {
+        if let updateError { throw updateError }
+        updates += 1
+        return try vault.updateNote(id: id, title: title, body: body)
+    }
+
+    func delete(id: UUID) throws {
+        if let deleteError { throw deleteError }
+        try vault.delete(id: id)
+    }
+
+    func children(parentId: UUID?) throws -> [Entry] { try vault.children(parentId: parentId) }
+    func createFolder(parentId: UUID?, title: String) throws -> Entry { try vault.createFolder(parentId: parentId, title: title) }
+    func createNote(parentId: UUID?, title: String, body: String) throws -> Note { try vault.createNote(parentId: parentId, title: title, body: body) }
+    func entry(id: UUID) throws -> Entry { try vault.entry(id: id) }
+    func maxNoteBytes() -> UInt64 { vault.maxNoteBytes() }
+    func moveEntry(id: UUID, parentId: UUID?) throws -> Entry { try vault.moveEntry(id: id, parentId: parentId) }
+    func note(id: UUID) throws -> Note { try vault.note(id: id) }
+    func renameFolder(id: UUID, title: String) throws -> Entry { try vault.renameFolder(id: id, title: title) }
+    func search(query: String) -> [Entry] { vault.search(query: query) }
+    func unreadableRecords() -> [UUID] { vault.unreadableRecords() }
+
+    /// Adds a note the way the app does, with its title from the first line.
+    func add(_ body: String, in folder: UUID? = nil) throws -> UUID {
+        try vault.createNote(parentId: folder, title: NoteTitle.title(of: body), body: body).id
+    }
+
+    func addFolder(_ title: String, in parent: UUID? = nil) throws -> UUID {
+        try vault.createFolder(parentId: parent, title: title).id
+    }
+
+    func body(_ id: UUID) throws -> String { try vault.note(id: id).body }
+}
+
+/// A new directory that is deleted with this object.
+final class TemporaryDirectory {
+    let url = FileManager.default.temporaryDirectory.appending(path: "rolltop-tests-\(UUID().uuidString)")
+
+    init() throws { try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true) }
+    deinit { try? FileManager.default.removeItem(at: url) }
+}
+
+final class MemoryKeyStore: VaultKeyStore {
+    struct Denied: LocalizedError {
+        var errorDescription: String? { "Access denied." }
+    }
+
+    var key: Data?
+    var isDenied = false
+    private(set) var saves = 0
+
+    init(key: Data? = nil) { self.key = key }
+
+    func loadKey() throws -> Data? {
+        if isDenied { throw Denied() }
+        return key
+    }
+
+    func saveKey(_ key: Data) throws {
+        if isDenied || self.key != nil { throw Denied() }
+        saves += 1
+        self.key = key
+    }
+}

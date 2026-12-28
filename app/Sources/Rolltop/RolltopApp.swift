@@ -1,6 +1,5 @@
 import AppKit
-import RolltopCore
-import RolltopEditor
+import RolltopNotes
 import SwiftUI
 
 @main
@@ -8,60 +7,53 @@ struct RolltopApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
 
     var body: some Scene {
-        WindowGroup("Rolltop") {
-            ContentView()
+        // One window: every view of the notes shares one open note and one draft.
+        Window("Rolltop", id: "main") {
+            RootView(app: appDelegate.app)
+        }
+        .defaultSize(width: 1100, height: 720)
+        .commands {
+            NotesCommands(app: appDelegate.app)
         }
     }
 }
 
+@MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
+    let app = AppModel()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Needed when run as a bare executable (`swift run`) rather than from Rolltop.app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        app.open()
+    }
+
+    func applicationWillResignActive(_ notification: Notification) {
+        app.notes?.save()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         true
     }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        saveBeforeClosing(app.notes) ? .terminateNow : .terminateCancel
+    }
 }
 
-/// A sample note in the editor, until the notes window replaces it.
-struct ContentView: View {
-    @State private var text = ContentView.sample
-    @State private var controller = MarkdownEditorController()
-    private let version = coreVersion()
-
-    var body: some View {
-        MarkdownEditor(text: $text, controller: controller)
-            .frame(minWidth: 480, minHeight: 360)
-            .navigationSubtitle(version)
-            .toolbar {
-                ToolbarItemGroup {
-                    MarkdownToolbar(controller: controller)
-                }
-            }
+/// Saves the open note before its window goes away. If it can't be saved, asks
+/// whether to keep editing. Returns whether the window may go.
+@MainActor
+func saveBeforeClosing(_ notes: NotesModel?) -> Bool {
+    guard let notes else { return true }
+    return notes.prepareToClose { reason in
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "This note has changes that couldn’t be saved"
+        alert.informativeText = reason
+        alert.addButton(withTitle: "Keep Editing")
+        alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
+        return alert.runModal() == .alertSecondButtonReturn
     }
-
-    static let sample = """
-    # A note to try the editor
-
-    Rolltop stores notes as **Markdown**. The marks stay visible, dimmed, \
-    so what you see is exactly what's saved. Try *italic*, ***both***, or a \
-    [link](https://example.com) (⌘-click to open it).
-
-    ## Lists
-
-    - Press Enter to continue a list
-    - Press Enter on an empty item to end it
-      - Nested items keep their indent
-
-    1. Numbered lists count up
-    2. And renumber when you add an item in the middle
-
-    ### Shortcuts
-
-    ⌘B bold, ⌘I italic, ⌘K link, ⌘1 to ⌘3 headings, ⌘0 body text. Paste \
-    rich text from a web page and it becomes Markdown; images are refused.
-    """
 }
