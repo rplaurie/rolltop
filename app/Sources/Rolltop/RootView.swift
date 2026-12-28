@@ -8,13 +8,14 @@ struct RootView: View {
     let app: AppModel
     let settings: AppearanceSettings
     let focusMode: FocusMode
+    let syncStatus: SyncStatusView
 
     var body: some View {
         switch app.state {
         case .opening:
             Color(nsColor: Palette.paper)
         case .ready(let notes):
-            MainWindow(model: notes, settings: settings, focusMode: focusMode)
+            MainWindow(model: notes, settings: settings, focusMode: focusMode, syncStatus: syncStatus)
         case .failed(let error):
             VaultErrorView(error: error, vaultURL: app.opener.vaultURL, retry: app.open)
         }

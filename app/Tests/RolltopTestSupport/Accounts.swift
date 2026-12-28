@@ -1,12 +1,48 @@
 import Foundation
 import RolltopCore
 import RolltopNotes
+import Synchronization
 
 /// The vault key of the account that `FakeClient` signs in to.
 let accountKey = Data(repeating: 2, count: 32)
 
 func session(_ token: String, accountID: String = "id") -> AccountSession {
     AccountSession(name: "Ada", accountId: accountID, identity: "identity", token: token)
+}
+
+func report(
+    waiting: UInt32 = 0, tooLarge: [UUID] = [], unreadable: UInt32 = 0, isStorageFull: Bool = false, limit: UInt64? = nil
+) -> SyncReport {
+    SyncReport(
+        status: SyncStatus(waiting: waiting, tooLarge: tooLarge, unreadable: unreadable),
+        isStorageFull: isStorageFull,
+        storage: limit.map { AccountStorage(used: $0, limit: $0) },
+        serverWentBack: false
+    )
+}
+
+/// Holds up whoever waits, until it opens.
+final class Gate: Sendable {
+    private let state = Mutex((isOpen: false, waiting: [CheckedContinuation<Void, Never>]()))
+
+    func wait() async {
+        await withCheckedContinuation { continuation in
+            let isOpen = state.withLock { state in
+                if !state.isOpen { state.waiting.append(continuation) }
+                return state.isOpen
+            }
+            if isOpen { continuation.resume() }
+        }
+    }
+
+    func open() {
+        let waiting = state.withLock { state in
+            state.isOpen = true
+            defer { state.waiting = [] }
+            return state.waiting
+        }
+        for continuation in waiting { continuation.resume() }
+    }
 }
 
 /// Answers as a test tells it to.
@@ -28,6 +64,16 @@ final class FakeClient: AccountClientProtocol, @unchecked Sendable {
     /// The app doesn't wait for the server when a session ends.
     func waitForEnd() async {
         for _ in 0..<200 where ended.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// Does the work of a sync: it may change the vault, tell the observer, and throw.
+    var onSync: @Sendable (Vault, AccountSession, SyncObserver) async throws -> SyncReport = { _, _, _ in report() }
+    /// How many syncs have begun.
+    let syncs = Mutex(0)
+
+    func sync(vault: Vault, session: AccountSession, observer: SyncObserver) async throws -> SyncReport {
+        syncs.withLock { $0 += 1 }
+        return try await onSync(vault, session, observer)
     }
 
     func prepareSignUp(name: String, address: String, password: String, vaultKey: Data) async throws -> PendingSignUp {
@@ -80,5 +126,20 @@ final class FakeSignUp: PendingSignUp, @unchecked Sendable {
         await duringFinish()
         if let error { throw error }
         return session("signed up")
+    }
+}
+
+/// A live connection on which a test says what happens.
+final class FakeLive: LiveConnectionProtocol, Sendable {
+    private let updates = AsyncStream.makeStream(of: LiveUpdate.self)
+    let checks = Mutex(0)
+    let isClosed = Mutex(false)
+
+    func send(_ update: LiveUpdate) { updates.continuation.yield(update) }
+    func next() async -> LiveUpdate? { await updates.stream.first { _ in true } }
+    func checkNow() { checks.withLock { $0 += 1 } }
+    func close() {
+        isClosed.withLock { $0 = true }
+        updates.continuation.finish()
     }
 }

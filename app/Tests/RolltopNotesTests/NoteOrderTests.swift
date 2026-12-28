@@ -13,7 +13,8 @@ import Testing
             title: title,
             version: 1,
             createdAt: created.map(Date.init(timeIntervalSince1970:)),
-            editedAt: edited.map(Date.init(timeIntervalSince1970:))
+            editedAt: edited.map(Date.init(timeIntervalSince1970:)),
+            conflictOf: nil
         )
     }
 

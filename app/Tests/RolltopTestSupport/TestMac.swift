@@ -14,14 +14,24 @@ final class TestMac {
     let client = FakeClient()
     let app: AppModel
     let flow: AccountFlow
+    /// Set this before `sync` is used.
+    var scheduler: any Scheduler = TaskScheduler()
+    /// Opens a live connection. Set this before `sync` is used too.
+    var connect: (AccountSession) -> (any LiveConnectionProtocol)? = { _ in nil }
+    /// Nothing syncs until a test uses this.
+    private(set) lazy var sync = SyncModel(
+        app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: 1...1
+    )
+    private let clientInUse: any AccountClientProtocol
 
     /// Uses `client` for the server, or the stand-in.
     init(client: (any AccountClientProtocol)? = nil) throws {
         directory = try TemporaryDirectory()
         app = AppModel(opener: VaultOpener(vaultURL: directory.url.appending(path: "vault.sqlite"), keyStore: keys))
         app.open()
+        clientInUse = client ?? self.client
         flow = AccountFlow(account: AccountModel(
-            app: app, client: client ?? self.client, store: store, defaults: settings.defaults
+            app: app, client: clientInUse, store: store, defaults: settings.defaults
         ))
     }
 

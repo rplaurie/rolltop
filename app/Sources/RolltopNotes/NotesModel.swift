@@ -1,6 +1,7 @@
 import Foundation
 import Observation
 import RolltopCore
+import RolltopEditor
 
 /// A row of the sidebar.
 public enum SidebarItem: Hashable, Sendable {
@@ -46,6 +47,11 @@ public struct PendingDeletion: Equatable {
 /// The open note autosaves shortly after typing stops. Everything that leaves it
 /// saves it first, and stays put if that fails, so its text is never dropped
 /// unless the user chooses to discard it.
+///
+/// A sync changes the vault at any moment, on another thread, and
+/// `takeInSyncedChanges` then shows that. So `savedText` always says which version of the
+/// open note the editor's text was made from. If the vault has another one by the time
+/// it's saved, both texts survive.
 @MainActor
 @Observable
 public final class NotesModel {
@@ -53,6 +59,8 @@ public final class NotesModel {
     public static let autosaveDelay: Duration = .milliseconds(500)
     /// The longest that text stays unsaved while typing doesn't pause.
     public static let autosaveDeadline: Duration = .seconds(5)
+    /// How long to wait before showing a synced text if the editor is busy.
+    static let busyDelay: Duration = .milliseconds(300)
     /// How many notes Recent Notes holds.
     public static let recentNotesLimit = 20
 
@@ -113,6 +121,9 @@ public final class NotesModel {
     /// Why the open note's latest text isn't saved. Nil when it is, or when
     /// saving hasn't been tried yet.
     public private(set) var saveFailure: String?
+    /// Whether the open note was deleted on another Mac. It stays on screen, and comes
+    /// back if the user changes it.
+    public private(set) var isOpenNoteDeleted = false
     /// True after something was refused because it would have lost text that
     /// can't be saved.
     public var isLeavingBlocked = false
@@ -121,7 +132,13 @@ public final class NotesModel {
 
     public private(set) var pendingDeletion: PendingDeletion?
     /// The note or folder whose title is being edited in place.
-    public private(set) var renamingID: UUID?
+    public private(set) var renamingID: UUID? {
+        didSet {
+            guard renamingID == nil, isRefreshDue else { return }
+            isRefreshDue = false
+            refreshKeepingPlace()
+        }
+    }
     public var renameText = ""
     /// Whether the last renaming was for the folder that `moveToNewFolder` made.
     /// The user goes back to the notes after it.
@@ -129,11 +146,25 @@ public final class NotesModel {
     /// The pane with the keyboard focus. The view keeps it up to date.
     public var focusedPane: Pane?
 
+    /// The editor that shows the open note.
+    @ObservationIgnored public weak var editor: MarkdownEditorController?
+    /// Called while the user types and after every change to the vault, except those that
+    /// a sync made.
+    @ObservationIgnored var onChange: () -> Void = {}
+
     @ObservationIgnored private let vault: any VaultProtocol
     @ObservationIgnored private let scheduler: any Scheduler
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var isRevertingSearch = false
+    /// The open note's body as the editor last loaded or saved it.
     @ObservationIgnored private var savedText = ""
+    /// The name before the user began to change it.
+    @ObservationIgnored private var nameBeforeRenaming = ""
+    /// What the user has been asked about deleting, with the versions they could see.
+    @ObservationIgnored private var doomed: [UUID: UInt64] = [:]
+    /// Whether a sync changed something while a name was being edited.
+    @ObservationIgnored private var isRefreshDue = false
+    @ObservationIgnored private var takeInTimer: (any ScheduledAction)?
     @ObservationIgnored private var pauseTimer: (any ScheduledAction)?
     @ObservationIgnored private var deadlineTimer: (any ScheduledAction)?
     private var tree = VaultTree()
@@ -225,6 +256,7 @@ public final class NotesModel {
             openNoteID = id
             savedText = body
             saveFailure = nil
+            isOpenNoteDeleted = false
             cancelTimers()
             replaceText(body)
             if let id { listSelection = id }
@@ -306,12 +338,16 @@ public final class NotesModel {
 
     // MARK: Editing and autosave
 
-    /// Takes a change from the editor showing `noteID`.
-    public func edit(_ noteID: UUID, text newText: String) {
+    /// Takes a change from the editor showing `noteID`, which was made for `generation`.
+    public func edit(_ noteID: UUID, text newText: String, generation: Int? = nil) {
         // An editor on its way out can still report a change. Its note was saved
-        // when the user left it, and this text must not reach another note.
-        guard noteID == openNoteID, newText != text else { return }
+        // when the user left it, and this text must not reach another note, or another
+        // version of this one.
+        guard noteID == openNoteID, generation ?? editorGeneration == editorGeneration,
+              !newText.isIdentical(to: text)
+        else { return }
         text = newText
+        onChange()
         pauseTimer?.cancel()
         pauseTimer = scheduler.schedule(after: Self.autosaveDelay) { [weak self] in self?.save() }
         if deadlineTimer == nil {
@@ -324,16 +360,26 @@ public final class NotesModel {
     @discardableResult
     public func save() -> Bool {
         cancelTimers()
-        guard let openNoteID, text != savedText else {
+        guard let openNoteID, !text.isIdentical(to: savedText) else {
             saveFailure = nil
             return true
         }
         do {
-            let saved = try vault.updateNote(id: openNoteID, title: NoteTitle.title(of: text), body: text)
+            let result = try vault.saveNote(
+                id: openNoteID, loadedBody: savedText, title: NoteTitle.title(of: text), body: text
+            )
+            let saved = result.note
             savedText = text
             saveFailure = nil
+            isOpenNoteDeleted = false
+            onChange()
+            if result.conflictCopy != nil || tree[openNoteID] == nil {
+                // There is another note now: a conflict copy, or this one again.
+                refreshWhenPossible()
+                return true
+            }
             // The list is sorted again when the user returns to it.
-            tree.update(openNoteID, title: saved.title, editedAt: saved.editedAt)
+            tree.update(saved)
             if let index = notes.firstIndex(where: { $0.id == openNoteID }) {
                 notes[index].title = saved.title
                 notes[index].editedAt = saved.editedAt
@@ -356,7 +402,10 @@ public final class NotesModel {
         cancelTimers()
         saveFailure = nil
         isLeavingBlocked = false
-        if text != savedText { replaceText(savedText) }
+        guard let openNoteID, !text.isIdentical(to: savedText) else { return }
+        // A sync may have changed the note meanwhile.
+        if let note = try? vault.note(id: openNoteID) { savedText = note.body }
+        replaceText(savedText)
     }
 
     /// Saves before the window closes or the app quits. If that fails, asks
@@ -383,6 +432,72 @@ public final class NotesModel {
         pauseTimer = nil
         deadlineTimer = nil
     }
+
+    // MARK: Syncing
+
+    /// Shows what a sync has changed in the vault. What the user is doing goes on: typing,
+    /// naming something, or reading. The cursor and the highlight stay where they were.
+    public func takeInSyncedChanges() {
+        takeInOpenNote()
+        refreshWhenPossible()
+    }
+
+    /// Reads the folders and notes again, but not while a name is being edited, because
+    /// its row must not move or go away.
+    private func refreshWhenPossible() {
+        if renamingID == nil { refreshKeepingPlace() } else { isRefreshDue = true }
+    }
+
+    private func takeInOpenNote() {
+        takeInTimer?.cancel()
+        takeInTimer = nil
+        guard let openNoteID else { return }
+        let hasUnsavedText = !text.isIdentical(to: savedText)
+        let body: String
+        do {
+            body = try vault.note(id: openNoteID).body
+        } catch VaultError.NotFound {
+            // Text that was typed brings the note back.
+            if hasUnsavedText { save() } else { isOpenNoteDeleted = true }
+            return
+        } catch {
+            // The next save says what is wrong.
+            return
+        }
+        isOpenNoteDeleted = false
+        if body.isIdentical(to: savedText) { return }
+        if body.isIdentical(to: text) {
+            cancelTimers()
+            savedText = body
+            saveFailure = nil
+            return
+        }
+        if hasUnsavedText {
+            // The typed text keeps the note, and the other one becomes a conflict copy.
+            save()
+            return
+        }
+        // The editor and this model must change together. Otherwise the next key could
+        // change the old text in the editor, and be saved as an edit of the new one.
+        switch editor?.replaceText(text, with: body) ?? .notShown {
+        case .done:
+            text = body
+        case .notShown:
+            replaceText(body)
+        case .busy:
+            // `savedText` stays, so if the user types now, that's a conflict.
+            takeInTimer = scheduler.schedule(after: Self.busyDelay) { [weak self] in self?.takeInOpenNote() }
+            return
+        }
+        savedText = body
+    }
+
+    /// The title of a note or folder, or nil if there is none with this id.
+    public func title(of id: UUID) -> String? { tree[id]?.title }
+
+    /// If the open note is a conflict copy: the note whose text it nearly became. That one
+    /// may be deleted by now.
+    public var originalOfOpenNote: UUID? { openNoteID.flatMap { tree[$0]?.conflictOf } }
 
     // MARK: Creating
 
@@ -428,6 +543,7 @@ public final class NotesModel {
         if id == openNoteID { save() }
         guard let entry = tree[id] else { return }
         renameText = entry.title
+        nameBeforeRenaming = entry.title
         renamingID = id
         isNamingForMove = false
     }
@@ -441,7 +557,8 @@ public final class NotesModel {
         guard let id = renamingID else { return }
         renamingID = nil
         let name = NoteTitle.singleLine(renameText)
-        guard !name.isEmpty, let entry = tree[id] else { return }
+        // The same name isn't a change, also if a sync has brought another one since.
+        guard !name.isEmpty, name != nameBeforeRenaming, let entry = tree[id] else { return }
         attempt {
             if entry.kind == .folder {
                 if name != entry.title { _ = try vault.renameFolder(id: id, title: name) }
@@ -453,7 +570,7 @@ public final class NotesModel {
                 let body = try vault.note(id: id).body
                 guard name != NoteTitle.title(of: body) else { return }
                 let renamed = NoteTitle.replacingTitle(of: body, with: name)
-                _ = try vault.updateNote(id: id, title: NoteTitle.title(of: renamed), body: renamed)
+                _ = try vault.saveNote(id: id, loadedBody: body, title: NoteTitle.title(of: renamed), body: renamed)
             }
             refresh()
         }
@@ -522,8 +639,9 @@ public final class NotesModel {
     public func requestDeletion(of id: UUID) {
         if id == openNoteID { save() }
         guard let entry = tree[id] else { return }
-        let contents = entry.kind == .folder ? tree.contents(of: id) : []
+        let contents = tree.contents(of: id)
         let folderCount = contents.count { $0.kind == .folder }
+        doomed = Dictionary(uniqueKeysWithValues: (contents + [entry]).map { ($0.id, $0.version) })
         pendingDeletion = PendingDeletion(
             id: id,
             isFolder: entry.kind == .folder,
@@ -540,7 +658,16 @@ public final class NotesModel {
     public func confirmDeletion() {
         guard let deletion = pendingDeletion else { return }
         pendingDeletion = nil
-        let doomed = Set(tree.contents(of: deletion.id).map(\.id) + [deletion.id])
+        // A sync may have deleted it already, changed it or put more into the folder.
+        refreshKeepingPlace()
+        guard let entry = tree[deletion.id] else { return }
+        let contents = tree.contents(of: deletion.id) + [entry]
+        let doomed = Set(contents.map(\.id))
+        guard contents.allSatisfy({ self.doomed[$0.id] == $0.version }) else {
+            // As a separate change, or the alert that is closing takes it back.
+            _ = scheduler.schedule(after: .zero) { [weak self] in self?.requestDeletion(of: deletion.id) }
+            return
+        }
         let parent = selectedFolder.flatMap { folder in
             // The nearest surviving folder, if the selected one goes.
             ([folder] + tree.ancestors(of: folder)).first { !doomed.contains($0) }
@@ -562,6 +689,7 @@ public final class NotesModel {
     private func attempt(_ body: () throws -> Void) -> Bool {
         do {
             try body()
+            onChange()
             return true
         } catch {
             errorMessage = Self.describe(error)

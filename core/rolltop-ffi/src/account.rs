@@ -251,9 +251,9 @@ pub(crate) fn token_of(session: &AccountSession) -> Result<SessionToken> {
 }
 
 /// Runs `work` on a new thread. It goes on to the end even if Swift stops waiting.
-async fn in_background<T: Send + 'static>(
-    work: impl FnOnce() -> Result<T> + Send + 'static,
-) -> Result<T> {
+pub(crate) async fn in_background<T: Send + 'static>(
+    work: impl FnOnce() -> T + Send + 'static,
+) -> T {
     let (sender, receiver) = oneshot::channel();
     thread::spawn(move || {
         let _ = sender.send(work());

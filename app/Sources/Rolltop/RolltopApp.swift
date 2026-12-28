@@ -1,4 +1,5 @@
 import AppKit
+import RolltopCore
 import RolltopEditor
 import RolltopNotes
 import SwiftUI
@@ -10,12 +11,17 @@ struct RolltopApp: App {
     var body: some Scene {
         // One window: every view of the notes shares one open note and one draft.
         Window("Rolltop", id: "main") {
-            RootView(app: appDelegate.app, settings: appDelegate.settings, focusMode: appDelegate.focusMode)
+            RootView(
+                app: appDelegate.app,
+                settings: appDelegate.settings,
+                focusMode: appDelegate.focusMode,
+                syncStatus: SyncStatusView(sync: appDelegate.sync, account: appDelegate.account)
+            )
         }
         .defaultSize(width: 1100, height: 720)
         .commands {
             AboutCommands()
-            AccountCommands(flow: appDelegate.account)
+            AccountCommands(flow: appDelegate.account, sync: appDelegate.sync)
             NotesCommands(app: appDelegate.app)
             ZoomCommands(settings: appDelegate.settings)
             SortCommands(app: appDelegate.app)
@@ -50,7 +56,14 @@ private struct AccountScene: View {
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let app = AppModel()
-    private(set) lazy var account = AccountFlow(account: AccountModel(app: app))
+    private let client = AccountClient()
+    private(set) lazy var account = AccountFlow(account: AccountModel(app: app, client: client))
+    private(set) lazy var sync = SyncModel(app: app, account: account.account, client: client) { [client] in
+        try? LiveConnection(client: client, session: $0)
+    }
+    private let network = NetworkWatcher()
+    private var isQuitting = false
+    private var hasReplied = false
     let settings = AppearanceSettings()
     let focusMode = FocusMode()
 
@@ -65,8 +78,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         ZoomCommands.handleKeys(for: settings)
+        startWatchingForSync()
         app.open()
         account.restore()
+    }
+
+    /// Call this before the account is restored, which starts the first sync.
+    private func startWatchingForSync() {
+        network.start { [sync] in sync.networkDidChange(isOnline: $0) }
+        NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated { self?.sync.macDidWake() }
+        }
     }
 
     func applicationWillResignActive(_ notification: Notification) {
@@ -79,7 +103,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
-        return saveBeforeClosing(app.notes) ? .terminateNow : .terminateCancel
+        guard saveBeforeClosing(app.notes) else { return .terminateCancel }
+        // Quitting a second time doesn't wait.
+        guard sync.hasWorkBeforeQuitting, !isQuitting else { return .terminateNow }
+        isQuitting = true
+        // To the user, the app has quit.
+        for window in NSApp.windows where window.isVisible { window.orderOut(nil) }
+        Task {
+            await sync.finishBeforeQuitting()
+            quit()
+        }
+        // If macOS asks this from the main queue, no task can run there until the app has
+        // quit. A timer can.
+        let timer = Timer(timeInterval: SyncModel.quitLimit / .seconds(1) + 0.1, repeats: false) { [weak self] _ in
+            MainActor.assumeIsolated { self?.quit() }
+        }
+        RunLoop.main.add(timer, forMode: .common)
+        RunLoop.main.add(timer, forMode: .modalPanel)
+        return .terminateLater
+    }
+
+    /// Ends what `terminateLater` began.
+    private func quit() {
+        guard !hasReplied else { return }
+        hasReplied = true
+        NSApp.reply(toApplicationShouldTerminate: true)
     }
 }
 

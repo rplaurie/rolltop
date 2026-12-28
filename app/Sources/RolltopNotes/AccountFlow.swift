@@ -99,6 +99,8 @@ public final class AccountFlow {
     public func open(_ screen: Screen) {
         guard !isWorking, account.recoveryKey == nil, self.screen != .otherNotes, self.screen != screen else { return }
         clear()
+        // Signing in again, after another Mac has ended the session.
+        if screen == .signIn { name = account.signedInName ?? "" }
         self.screen = screen
     }
 

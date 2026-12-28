@@ -99,6 +99,9 @@ pub struct Entry {
     /// have. Nil for folders and for notes last edited before the vault stored
     /// dates.
     pub edited_at: Option<SystemTime>,
+    /// For a conflict copy: the note it is a copy of, which may be deleted by now. It has
+    /// the text that didn't stay in that note when two Macs edited it at the same time.
+    pub conflict_of: Option<Uuid>,
 }
 
 /// A note with its Markdown body.
@@ -114,6 +117,16 @@ pub struct Note {
     /// When the title or body last changed; the created date if they never have.
     /// Nil if that was before the vault stored dates.
     pub edited_at: Option<SystemTime>,
+    /// See `Entry`.
+    pub conflict_of: Option<Uuid>,
+}
+
+/// What `save_note` did.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SavedNote {
+    pub note: Note,
+    /// The conflict copy that keeps the text a sync had put into the note meanwhile.
+    pub conflict_copy: Option<Uuid>,
 }
 
 impl From<core::Entry> for Entry {
@@ -129,6 +142,7 @@ impl From<core::Entry> for Entry {
             version: e.version,
             created_at: e.created_at,
             edited_at: e.edited_at,
+            conflict_of: e.conflict_of,
         }
     }
 }
@@ -143,6 +157,7 @@ impl From<core::Note> for Note {
             version: n.version,
             created_at: n.created_at,
             edited_at: n.edited_at,
+            conflict_of: n.conflict_of,
         }
     }
 }
@@ -159,7 +174,7 @@ pub struct Vault {
 }
 
 /// An open vault, locked for one call.
-struct OpenVault<'a>(MutexGuard<'a, Option<core::Vault>>);
+pub(crate) struct OpenVault<'a>(MutexGuard<'a, Option<core::Vault>>);
 
 impl Deref for OpenVault<'_> {
     type Target = core::Vault;
@@ -175,7 +190,7 @@ impl DerefMut for OpenVault<'_> {
 }
 
 impl Vault {
-    fn lock(&self) -> Result<OpenVault<'_>, VaultError> {
+    pub(crate) fn lock(&self) -> Result<OpenVault<'_>, VaultError> {
         let guard = self.lock_any();
         if guard.is_none() {
             return Err(VaultError::Closed);
@@ -183,7 +198,7 @@ impl Vault {
         Ok(OpenVault(guard))
     }
 
-    fn lock_any(&self) -> MutexGuard<'_, Option<core::Vault>> {
+    pub(crate) fn lock_any(&self) -> MutexGuard<'_, Option<core::Vault>> {
         // A panic mid-call can't leave SQLite inconsistent, so keep going.
         self.inner
             .lock()
@@ -262,8 +277,26 @@ impl Vault {
         Ok(self.lock()?.get_note(id)?.into())
     }
 
-    /// Replaces a note's title and body. The edited date changes only if one of
-    /// them does.
+    /// Saves what the user typed into a note, whose body was `loaded_body` when the
+    /// editor last loaded or saved it. If a sync has changed the note since, the typed
+    /// text keeps the note and the other becomes a conflict copy; if a sync has deleted
+    /// it, it comes back.
+    pub fn save_note(
+        &self,
+        id: Uuid,
+        loaded_body: String,
+        title: String,
+        body: String,
+    ) -> Result<SavedNote, VaultError> {
+        let saved = (self.lock()?).save_note(id, &loaded_body, &title, &body)?;
+        Ok(SavedNote {
+            note: saved.note.into(),
+            conflict_copy: saved.conflict_copy,
+        })
+    }
+
+    /// Replaces a note's title and body, whatever they are by now. An editor uses
+    /// `save_note`. The edited date changes only if one of them does.
     pub fn update_note(&self, id: Uuid, title: String, body: String) -> Result<Note, VaultError> {
         Ok(self.lock()?.update_note(id, &title, &body)?.into())
     }
@@ -287,6 +320,22 @@ impl Vault {
     /// nil: folders first, then by title.
     pub fn children(&self, parent_id: Option<Uuid>) -> Result<Vec<Entry>, VaultError> {
         Ok(entries(self.lock()?.list_children(parent_id)?))
+    }
+
+    /// Every note and folder, in no particular order. Unlike several calls of `children`,
+    /// this can't mix the states before and after a sync's changes.
+    pub fn entries(&self) -> Result<Vec<Entry>, VaultError> {
+        let vault = self.lock()?;
+        let mut found = vault.list_children(None)?;
+        let mut next = 0;
+        while let Some(entry) = found.get(next) {
+            if entry.kind == core::Kind::Folder {
+                let children = vault.list_children(Some(entry.id))?;
+                found.extend(children);
+            }
+            next += 1;
+        }
+        Ok(entries(found))
     }
 
     /// The `limit` most recently edited notes across all folders, newest first.
@@ -332,6 +381,8 @@ mod tests {
             vault.children(Some(folder.id)).unwrap()[0].kind,
             EntryKind::Note
         );
+        let all: Vec<_> = vault.entries().unwrap().iter().map(|e| e.id).collect();
+        assert_eq!(all, [folder.id, note.id]);
         assert!(matches!(
             vault.move_entry(folder.id, Some(folder.id)),
             Err(VaultError::Cycle { .. })

@@ -1,0 +1,91 @@
+import Foundation
+import RolltopCore
+
+/// How syncing is going, for the user. Only a `problem` needs them.
+public enum SyncState: Equatable, Sendable {
+    case synced
+    case syncing
+    /// Normal without a connection. Syncing goes on by itself.
+    case offline
+    /// The server can't sync right now. Rolltop keeps trying.
+    case delayed
+    case problem(SyncProblem)
+
+    public var title: String {
+        switch self {
+        case .synced: "Synced"
+        case .syncing: "Syncing…"
+        case .offline: "Offline"
+        case .delayed: "Not synced yet"
+        case .problem(let problem): problem.title
+        }
+    }
+
+    /// Whether nothing syncs until the user signs in again.
+    public var needsSignIn: Bool { self == .problem(.signedOut) || self == .problem(.wrongKey) }
+
+    /// One or two sentences. `waiting` is how many changes the server doesn't have.
+    public func message(waiting: Int) -> String {
+        let changes = waiting == 1 ? "1 change is" : "\(waiting) changes are"
+        switch self {
+        case .synced: return "All your notes are in your account. Your other Macs get them when they’re online."
+        case .syncing: return "Rolltop is sending and getting changes."
+        case .offline:
+            let rest = "You can go on writing. Rolltop syncs when you’re back online."
+            return waiting == 0 ? rest : "\(changes) only on this Mac for now. \(rest)"
+        case .delayed:
+            let rest = "Rolltop will try again by itself. If this goes on for days, look for a newer version of Rolltop."
+            return waiting == 0 ? "The server can’t sync right now. \(rest)" : "\(changes) only on this Mac for now. \(rest)"
+        case .problem(let problem): return problem.message
+        }
+    }
+}
+
+/// Something about syncing that the user has to do something about. All notes are still on
+/// this Mac.
+public enum SyncProblem: Equatable, Sendable {
+    /// The session has ended, because the password was changed on another Mac for example.
+    case signedOut
+    /// The account's notes have another key than the ones on this Mac.
+    case wrongKey
+    /// Bytes, if the server said how many.
+    case storageFull(limit: UInt64?)
+    /// The titles of the notes that are too large, and the first one's id.
+    case tooLarge(titles: [String], first: UUID)
+    /// This many of the account's records can't be read here.
+    case unreadable(Int)
+    /// The vault file couldn't be read or written.
+    case vault(String)
+
+    public var title: String {
+        switch self {
+        case .signedOut, .wrongKey: "Sign in again to sync"
+        case .storageFull: "Your account is full"
+        case .tooLarge(let titles, _): titles.count == 1 ? "A note is too large to sync" : "\(titles.count) notes are too large to sync"
+        case .unreadable: "Some notes can’t be read"
+        case .vault: "Rolltop can’t sync"
+        }
+    }
+
+    public var message: String {
+        switch self {
+        case .signedOut:
+            return "This Mac was signed out, perhaps because you changed your password on another one. Your notes are all still here. Sign in again to go on syncing."
+        case .wrongKey:
+            return "The notes on this Mac are encrypted with another key than the ones in your account. Your notes are all still here. Sign in again to fix this."
+        case .storageFull(let limit):
+            let size = limit.map { " All \(Int64($0).formatted(.byteCount(style: .memory))) is in use." } ?? ""
+            return "New changes stay on this Mac only.\(size) Delete notes you don’t need, and Rolltop syncs the rest."
+        case .tooLarge(let titles, _):
+            let first = titles.first.flatMap { $0.isEmpty ? nil : "“\($0)”" } ?? "A note without a title"
+            if titles.count > 1 {
+                return "\(first) and \(titles.count == 2 ? "one other" : "\(titles.count - 1) others") stay on this Mac only. Split them into smaller notes to sync them. Everything else syncs."
+            }
+            return "\(first) stays on this Mac only. Split it into smaller notes to sync it. Everything else syncs."
+        case .unreadable(let count):
+            return "\(count == 1 ? "One note or folder" : "\(count) notes or folders") in your account can’t be read on this Mac, perhaps because a newer version of Rolltop wrote \(count == 1 ? "it" : "them"). Update Rolltop on this Mac. Everything else syncs."
+        case .vault(let reason):
+            return "The vault file couldn’t be read or written: \(reason). Check that your disk isn’t full. Rolltop will try again by itself."
+        }
+    }
+}

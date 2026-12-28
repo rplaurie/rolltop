@@ -8,6 +8,7 @@ struct MainWindow: View {
     @Bindable var model: NotesModel
     let settings: AppearanceSettings
     let focusMode: FocusMode
+    var syncStatus: SyncStatusView?
     /// Where the main pane is in the window.
     @State private var pane = CGRect.zero
     @State private var windowWidth: CGFloat = 0
@@ -30,6 +31,7 @@ struct MainWindow: View {
                         DispatchQueue.main.async { proxy.scrollTo(id) }
                     }
             }
+            .safeAreaInset(edge: .bottom, spacing: 0) { syncStatus }
             .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 340)
         } detail: {
             // Stays in place under the open note, so it keeps its scroll position.
@@ -50,6 +52,7 @@ struct MainWindow: View {
         .overlay { openNote }
         .onExitCommand { focusMode.leave() }
         .onAppear {
+            model.editor = controller
             controller.onEscape = { [focusMode] in focusMode.leave() }
             focusedPane = .noteList
         }

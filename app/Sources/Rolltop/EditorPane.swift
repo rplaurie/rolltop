@@ -13,10 +13,22 @@ struct EditorPane: View {
     var body: some View {
         VStack(spacing: 0) {
             if let failure = model.saveFailure {
-                SaveFailureBanner(reason: failure) { model.save() }
+                Banner("Not saved. \(failure)", systemImage: "exclamationmark.triangle.fill", isWarning: true) {
+                    Button("Try Again") { model.save() }
+                }
+            }
+            if model.isOpenNoteDeleted {
+                Banner("This note was deleted on another Mac. If you change it, it comes back.", systemImage: "trash") {
+                    Button("Close Note") { model.closeNote() }
+                }
+            }
+            if let original = model.originalOfOpenNote {
+                ConflictBanner(model: model, copy: noteID, original: original)
             }
             MarkdownEditor(
-                text: Binding(get: { model.text }, set: { model.edit(noteID, text: $0) }),
+                text: Binding(get: { model.text }, set: { [generation = model.editorGeneration] in
+                    model.edit(noteID, text: $0, generation: generation)
+                }),
                 style: style,
                 controller: controller,
                 takesFocus: true,
@@ -30,22 +42,58 @@ struct EditorPane: View {
     }
 }
 
-/// Stays above the text until it's saved.
-private struct SaveFailureBanner: View {
-    let reason: String
-    let retry: () -> Void
+/// Says what a conflict copy is, for as long as it exists.
+private struct ConflictBanner: View {
+    let model: NotesModel
+    let copy: UUID
+    let original: UUID
+
+    var body: some View {
+        if let title = model.title(of: original).map(displayTitle) {
+            Banner(
+                "Conflict copy: “\(title)” was edited on two Macs at the same time. This is the text that isn’t in it. Copy what you need, then delete this copy.",
+                systemImage: "doc.on.doc"
+            ) {
+                Button("Open Original") { model.openNote(original) }
+                deleteButton
+            }
+        } else {
+            Banner("Conflict copy: a note was edited on two Macs at the same time. The other version has since been deleted.", systemImage: "doc.on.doc") {
+                deleteButton
+            }
+        }
+    }
+
+    private var deleteButton: some View {
+        Button("Delete Copy…") { model.requestDeletion(of: copy) }
+    }
+}
+
+/// Stays above the text while what it says is true.
+private struct Banner<Buttons: View>: View {
+    let message: String
+    let systemImage: String
+    let isWarning: Bool
+    let buttons: Buttons
+
+    init(_ message: String, systemImage: String, isWarning: Bool = false, @ViewBuilder buttons: () -> Buttons) {
+        self.message = message
+        self.systemImage = systemImage
+        self.isWarning = isWarning
+        self.buttons = buttons()
+    }
 
     var body: some View {
         HStack(alignment: .firstTextBaseline) {
-            Label("Not saved. \(reason)", systemImage: "exclamationmark.triangle.fill")
+            Label(message, systemImage: systemImage)
                 .textSelection(.enabled)
             Spacer()
-            Button("Try Again", action: retry)
+            buttons
         }
         .font(.callout)
         .foregroundStyle(Color(nsColor: Palette.text))
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color(nsColor: Palette.warning), ignoresSafeAreaEdges: [])
+        .background(Color(nsColor: isWarning ? Palette.warning : Palette.selection), ignoresSafeAreaEdges: [])
     }
 }

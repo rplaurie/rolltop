@@ -2,13 +2,15 @@
 
 mod account;
 mod live;
+mod sync;
 mod vault;
 
 pub use account::{
     AccountClient, AccountError, AccountField, AccountSession, PendingSignUp, SignedIn,
 };
 pub use live::{LiveConnection, LiveUpdate};
-pub use vault::{Entry, EntryKind, Note, Vault, VaultError};
+pub use sync::{AccountStorage, SyncError, SyncObserver, SyncReport, SyncStatus};
+pub use vault::{Entry, EntryKind, Note, SavedNote, Vault, VaultError};
 
 uniffi::setup_scaffolding!();
 

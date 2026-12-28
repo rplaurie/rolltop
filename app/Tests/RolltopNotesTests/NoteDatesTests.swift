@@ -20,7 +20,7 @@ import Testing
     }
 
     private func note(created: Date?, edited: Date?) -> Entry {
-        Entry(id: UUID(), kind: .note, parentId: nil, title: "", version: 1, createdAt: created, editedAt: edited)
+        Entry(id: UUID(), kind: .note, parentId: nil, title: "", version: 1, createdAt: created, editedAt: edited, conflictOf: nil)
     }
 
     @Test func wordsDatesByHowLongAgoTheyWere() throws {

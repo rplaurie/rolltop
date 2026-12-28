@@ -14,7 +14,12 @@ import RolltopCore
 @MainActor
 @Observable
 public final class AccountModel {
-    private var session: AccountSession?
+    /// The signed-in account. The notes on this Mac have its key.
+    private(set) var session: AccountSession? {
+        didSet { onChange() }
+    }
+    /// Called when `session` may have changed, and when `isWorking` has.
+    @ObservationIgnored var onChange: () -> Void = {}
     /// The 24 words to show, while a sign-up waits for the user to save them.
     public private(set) var recoveryKey: String?
     /// Whether one of the methods is running. Others fail with `.busy` until it's done.
@@ -164,6 +169,23 @@ public final class AccountModel {
     private func enter(_ signedIn: SignedIn) async throws {
         // It holds the key that the notes may be about to leave.
         cancelSignUp()
+        if let session, session.accountId != signedIn.session.accountId {
+            // The notes are about to get another key than this account's, so they must not
+            // sync with it any more, also not after a crash.
+            do {
+                // The notes can't move with this, so don't sign out for nothing.
+                if app.notes?.save() == false { throw AccountFailure.unsavedNote }
+                try store.delete()
+            } catch let failure as AccountFailure {
+                end(signedIn.session)
+                throw failure
+            } catch {
+                end(signedIn.session)
+                throw AccountFailure.keychain(error.localizedDescription)
+            }
+            end(session)
+            self.session = nil
+        }
         do {
             try await app.useVaultKey(signedIn.vaultKey)
         } catch {
@@ -234,7 +256,11 @@ public final class AccountModel {
     private func run(_ work: () async throws -> Void) async throws(AccountFailure) {
         guard !isWorking else { throw .busy }
         isWorking = true
-        defer { isWorking = false }
+        onChange()
+        defer {
+            isWorking = false
+            onChange()
+        }
         do {
             try await work()
         } catch let failure as AccountFailure {

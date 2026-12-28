@@ -16,14 +16,9 @@ struct VaultTree {
     init() {}
 
     init(reading vault: any VaultProtocol) throws {
-        var pending: [UUID?] = [nil]
-        while let parent = pending.popLast() {
-            let list = try vault.children(parentId: parent).sorted { NoteOrder.titlesAscend($0, $1) }
-            children[parent] = list
-            for entry in list {
-                entries[entry.id] = entry
-                if entry.kind == .folder { pending.append(entry.id) }
-            }
+        for entry in try vault.entries().sorted(by: { NoteOrder.titlesAscend($0, $1) }) {
+            entries[entry.id] = entry
+            children[entry.parentId, default: []].append(entry)
         }
     }
 
@@ -47,10 +42,13 @@ struct VaultTree {
         (children[folder] ?? []).filter { $0.kind == .note }
     }
 
-    mutating func update(_ id: UUID, title: String, editedAt: Date?) {
+    /// Takes in what saving the note changed.
+    mutating func update(_ note: Note) {
+        let id = note.id
         guard var entry = entries[id] else { return }
-        entry.title = title
-        entry.editedAt = editedAt
+        entry.title = note.title
+        entry.editedAt = note.editedAt
+        entry.version = note.version
         entries[id] = entry
         if let index = children[entry.parentId]?.firstIndex(where: { $0.id == id }) {
             children[entry.parentId]?[index] = entry

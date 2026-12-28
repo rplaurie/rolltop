@@ -156,8 +156,16 @@ private struct NoteRow: View {
             EditableTitle(model: model, id: note.id, title: note.title)
                 .textFieldStyle(.plain)
                 .font(Font(font.font(size: 17)))
-            if !dates.isEmpty {
+            if !dates.isEmpty || note.conflictOf != nil {
                 HStack(spacing: 16) {
+                    if note.conflictOf != nil {
+                        Label("Conflict copy", systemImage: "doc.on.doc")
+                            .foregroundStyle(Color(nsColor: Palette.text))
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 2)
+                            .background(Color(nsColor: Palette.warning), in: Capsule())
+                            .help("The same note was edited on two Macs at the same time. This is the text that isn’t in it.")
+                    }
                     ForEach(dates, id: \.self) { Text($0) }
                 }
                 .font(Font(font.font(size: 12.5)))

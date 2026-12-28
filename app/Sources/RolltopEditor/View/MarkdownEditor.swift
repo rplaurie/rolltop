@@ -20,6 +20,13 @@ public final class MarkdownEditorController {
         textView.window?.makeFirstResponder(textView)
     }
 
+    /// Replaces the text with one that changed outside the editor, on another Mac for
+    /// example. This doesn't set the text binding. If the result is `.done`, change the
+    /// text behind the binding before anything else happens.
+    public func replaceText(_ old: String, with new: String) -> TextReplacement {
+        textView?.replaceText(old, with: new) ?? .notShown
+    }
+
     /// Applies a formatting command to the editor's selection.
     public func perform(_ command: EditorCommand) {
         focus()
@@ -122,7 +129,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         }
 
         public func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? NSTextView else { return }
+            guard let textView = notification.object as? MarkdownTextView, !textView.isTakingInText else { return }
             if text.wrappedValue != textView.string {
                 text.wrappedValue = textView.string
             }

@@ -35,7 +35,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
 | `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
-| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account and sync clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window. |
+| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account and sync clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window and of two Macs that sync. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
@@ -183,11 +183,15 @@ A new password needs at least 10 characters. The Rust core checks that (`NEW_PAS
 
 The name and password fields are marked for password managers. Without an Apple Developer account the app can't be linked to the website, so macOS doesn't suggest the right login by itself. The address isn't marked, and is always typed by hand.
 
-## Sync in the Rust core
+## Sync
 
-`rolltop_sync::sync` pulls account records and pushes local changes. It saves progress in the vault, including the exact ciphertext of any unanswered push. On first sync, local and account notes are combined. The macOS app does not yet start sync automatically.
+`rolltop_sync::sync` pulls account records and pushes local changes. It saves progress in the vault, including the exact ciphertext of any unanswered push. On first sync, local and account notes are combined.
 
-When two Macs edit a note offline, the newer text stays in the note and the other becomes a conflict copy beside it. An edit survives a concurrent deletion. The [merge rules](core/rolltop-sync/src/lib.rs) cover clock differences, folder moves and server restores.
+When two Macs edit a note offline, the newer text stays in the note and the other becomes a conflict copy beside it. An edit survives a concurrent deletion. The app marks conflict copies in the note list and above their text. The [merge rules](core/rolltop-sync/src/lib.rs) cover clock differences, folder moves and server restores.
+
+[`SyncModel`](app/Sources/RolltopNotes/SyncModel.swift) decides when the app syncs: at launch, a few seconds after typing stops, when the Mac wakes up or goes online, for Sync Now in the Account menu, and when another Mac has changed something, and for at most 1.5 seconds when quitting. After errors it waits longer each time, from 5 seconds up to 5 minutes, or as long as the server says. Without an account it sends nothing and shows nothing.
+
+The open note takes in a synced text as one step for undo, with the cursor and the scroll position kept. If it has unsaved typing, that stays, and the synced text becomes a conflict copy.
 
 `rolltop_client::Live` keeps a WebSocket open on which the server says that another Mac has pushed something, or that a letter has arrived. The message has no content; the Mac then syncs as usual. Swift uses it as `LiveConnection`. It connects again by itself after a lost connection, and each time reports that there may be news, since some may have been missed. [`rolltop_wire`](core/rolltop-wire/src/lib.rs) documents the protocol.
 

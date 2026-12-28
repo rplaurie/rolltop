@@ -4,7 +4,7 @@ import AppKit
 /// the text's size changes.
 struct ReadingPlace {
     /// A character in the line.
-    let character: Int
+    var character: Int
     /// The line's top, measured down from the top of the visible part.
     let offset: CGFloat
     /// Where `keepingPlace` left the view scrolled to, and the text's length then.
@@ -14,13 +14,14 @@ struct ReadingPlace {
 }
 
 extension MarkdownTextView {
-    /// Runs `change`, which may resize the text but not edit it, and then scrolls so
-    /// that the reader's place hasn't moved: the caret's line if it's visible,
-    /// otherwise the top line.
-    func keepingPlace(_ change: () -> Void) {
+    /// Runs `change` and then scrolls so that the reader's place hasn't moved: the
+    /// caret's line if it's visible, otherwise the top line. If `change` edits the text,
+    /// `newPlace` says where a character is afterwards.
+    func keepingPlace(movedBy newPlace: (Int) -> Int = { $0 }, _ change: () -> Void) {
         guard let layout = textLayoutManager, let clipView = enclosingScrollView?.contentView,
-              let place = heldPlace(in: clipView) ?? currentPlace(in: clipView)
+              var place = heldPlace(in: clipView) ?? currentPlace(in: clipView)
         else { return change() }
+        place.character = newPlace(place.character)
         change()
         // TextKit only estimates the height of text it hasn't laid out, and the
         // view's height limits scrolling, so both have to be right first.

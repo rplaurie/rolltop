@@ -4,6 +4,7 @@ import SwiftUI
 /// The Account menu beside Settings, in the app's own menu.
 struct AccountCommands: Commands {
     let flow: AccountFlow
+    let sync: SyncModel
     @Environment(\.openWindow) private var openWindow
 
     var body: some Commands {
@@ -13,6 +14,9 @@ struct AccountCommands: Commands {
                     Button("Sign Up…") { open(.signUp) }
                     Button("Sign In…") { open(.signIn) }
                 } else {
+                    Button("Sync Now") { sync.syncNow() }
+                    Divider()
+                    if sync.state?.needsSignIn == true { Button("Sign In Again…") { open(.signIn) } }
                     Button("Change Password…") { open(.changePassword) }
                     Button("Sign Out…") { open(.signOut) }
                 }

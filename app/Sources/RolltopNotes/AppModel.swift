@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import RolltopCore
 
 /// Opens the vault and holds the notes, or the reason there are none to show.
 @MainActor
@@ -14,6 +15,10 @@ public final class AppModel {
     public private(set) var state: State = .opening
     public let opener: VaultOpener
     private var isChangingKey = false
+    /// The vault that `notes` shows, for syncing.
+    @ObservationIgnored private(set) var vault: Vault?
+    /// Called when the vault has opened, also if it was open before.
+    @ObservationIgnored var onOpen: () -> Void = {}
 
     public init(opener: VaultOpener = .standard) {
         self.opener = opener
@@ -29,10 +34,14 @@ public final class AppModel {
     public func open() {
         guard notes == nil, !isChangingKey else { return }
         do {
-            state = .ready(NotesModel(vault: try opener.open()))
+            let vault = try opener.open()
+            self.vault = vault
+            state = .ready(NotesModel(vault: vault))
         } catch {
             state = .failed(error)
+            return
         }
+        onOpen()
     }
 
     /// The key of the notes on this Mac, for a new account.
@@ -51,6 +60,9 @@ public final class AppModel {
 
     /// Moves the notes on this Mac to an account's vault key. The notes close while that
     /// happens and then open again, also if it fails.
+    ///
+    /// A sync that is still running can't get in the way: it only has the `Vault` that is
+    /// closed here, and stops when it next needs it.
     func useVaultKey(_ key: Data) async throws(AccountFailure) {
         guard !isChangingKey else { throw .busy }
         if let notes {
@@ -59,6 +71,7 @@ public final class AppModel {
         }
         let openNote = notes?.openNoteID
         state = .opening
+        vault = nil
         isChangingKey = true
         let opener = opener
         let failure = await Task.detached { () -> VaultOpenError? in

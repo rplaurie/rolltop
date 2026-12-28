@@ -53,11 +53,21 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         return try vault.updateNote(id: id, title: title, body: body)
     }
 
+    func saveNote(id: UUID, loadedBody: String, title: String, body: String) throws -> SavedNote {
+        if let updateError { throw updateError }
+        updates += 1
+        editedAt[id] = nil
+        return try vault.saveNote(id: id, loadedBody: loadedBody, title: title, body: body)
+    }
+
+    func syncStatus(accountId: String) throws -> SyncStatus? { try vault.syncStatus(accountId: accountId) }
+
     func delete(id: UUID) throws {
         if let deleteError { throw deleteError }
         try vault.delete(id: id)
     }
 
+    func entries() throws -> [Entry] { try vault.entries().map(dated) }
     func children(parentId: UUID?) throws -> [Entry] { try vault.children(parentId: parentId).map(dated) }
     func createFolder(parentId: UUID?, title: String) throws -> Entry { try vault.createFolder(parentId: parentId, title: title) }
     func createNote(parentId: UUID?, title: String, body: String) throws -> Note { try vault.createNote(parentId: parentId, title: title, body: body) }

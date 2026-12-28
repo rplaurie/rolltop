@@ -38,7 +38,7 @@ struct EditBuilder {
 
     mutating func replace(_ range: NSRange, with replacement: String) {
         if range.length == 0 && replacement.isEmpty { return }
-        if range.length > 0, text.substring(with: range) == replacement { return }
+        if range.length > 0, text.substring(with: range).isIdentical(to: replacement) { return }
         parts.append(Part(range: range, replacement: replacement))
     }
 

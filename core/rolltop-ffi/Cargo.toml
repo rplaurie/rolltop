@@ -16,6 +16,7 @@ name = "rolltop_ffi"
 futures-channel = "0.3.34"
 rolltop-client.workspace = true
 rolltop-crypto.workspace = true
+rolltop-sync.workspace = true
 rolltop-vault = { version = "0.1.0", path = "../rolltop-vault" }
 rolltop-wire.workspace = true
 thiserror = "2.0.27"

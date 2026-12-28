@@ -25,6 +25,13 @@ open class MarkdownTextView: NSTextView {
     /// Whether an edit is under way.
     var isEditingText: Bool { isChangingText || isInsertingText }
 
+    /// True while the text is being replaced with one that changed outside the editor.
+    var isTakingInText = false
+
+    /// Whether the mouse button is down after a click in the text, to select some of it
+    /// for example.
+    private(set) var isTrackingMouse = false
+
     /// Called for Esc when the editor itself has no use for it. Returns whether
     /// it did something.
     var onEscape: (() -> Bool)?
@@ -316,7 +323,10 @@ open class MarkdownTextView: NSTextView {
             NSWorkspace.shared.open(url)
             return
         }
+        // This returns once the button is up. Other things go on meanwhile.
+        isTrackingMouse = true
         super.mouseDown(with: event)
+        isTrackingMouse = false
     }
 
     private func linkURL(at event: NSEvent) -> URL? {
