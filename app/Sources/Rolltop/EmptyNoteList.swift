@@ -18,8 +18,8 @@ enum EmptyNoteList: Equatable {
         }
         switch model.sidebarSelection {
         case .allNotes, .recentNotes, .folder: self = .newNoteButton
-        case .inbox: self = .message(headline: "No letters yet", hint: "Letters you receive will be here.")
-        case .sent: self = .message(headline: "No letters yet", hint: "Letters you send will be here.")
+        // `MailboxView` has these.
+        case .inbox, .sent: return nil
         }
     }
 }

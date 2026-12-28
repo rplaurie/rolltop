@@ -32,17 +32,22 @@ struct NotesCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(app.notes == nil)
             Divider()
-            Button("Close Note") { app.notes?.closeNote() }
-                .keyboardShortcut("[")
-                .disabled(app.notes?.openNoteID == nil)
+            if let notes = app.notes, notes.isLetterOpen {
+                Button("Close Letter") { notes.mailbox.closeLetter() }
+                    .keyboardShortcut("[")
+            } else {
+                Button("Close Note") { app.notes?.closeNote() }
+                    .keyboardShortcut("[")
+                    .disabled(app.notes?.openNoteID == nil)
+            }
             if let notes = app.notes, let target = notes.moveTarget {
                 MoveMenu(model: notes, noteID: target)
             } else {
                 Menu("Move to") {}.disabled(true)
             }
-            Button(app.notes?.isDeletionTargetFolder == true ? "Delete Folder…" : "Delete Note…", action: delete)
+            Button(deletionTitle, action: delete)
                 .keyboardShortcut(.delete)
-                .disabled(app.notes?.deletionTarget == nil)
+                .disabled(app.notes?.letterTarget?.canDelete != true && app.notes?.deletionTarget == nil)
         }
         // There is no help book.
         CommandGroup(replacing: .help) {}
@@ -54,13 +59,23 @@ struct NotesCommands: Commands {
         }
     }
 
+    private var deletionTitle: String {
+        switch app.notes?.letterTarget {
+        case .letter: "Delete Letter…"
+        case .waiting: "Discard Letter…"
+        case nil: app.notes?.isDeletionTargetFolder == true ? "Delete Folder…" : "Delete Note…"
+        }
+    }
+
     private func delete() {
         // While the user is typing, ⌘⌫ keeps its usual meaning in text: delete
         // to the start of the line. Choosing the menu item always means the note.
-        if NSApp.currentEvent?.type == .keyDown, let textView = NSApp.keyWindow?.firstResponder as? NSTextView {
+        if NSApp.currentEvent?.type == .keyDown, let textView = NSApp.keyWindow?.firstResponder as? NSTextView, textView.isEditable {
             textView.doCommand(by: #selector(NSResponder.deleteToBeginningOfLine(_:)))
             return
         }
-        if let notes = app.notes, let target = notes.deletionTarget { notes.requestDeletion(of: target) }
+        if let notes = app.notes, let letter = notes.letterTarget {
+            notes.mailbox.requestDeletion(of: letter)
+        } else if let notes = app.notes, let target = notes.deletionTarget { notes.requestDeletion(of: target) }
     }
 }

@@ -27,18 +27,13 @@ import Testing
         return EmptyNoteList(model)
     }
 
-    private func isMessage(_ content: EmptyNoteList?) -> Bool {
-        if case .message = content { return true }
-        return false
-    }
-
     // MARK: Which lists have the button
 
     @Test func anEmptyVaultOffersANewNoteExceptInTheMailbox() {
         #expect(content(of: .allNotes) == .newNoteButton)
         #expect(content(of: .recentNotes) == .newNoteButton)
-        #expect(isMessage(content(of: .inbox)))
-        #expect(isMessage(content(of: .sent)))
+        #expect(content(of: .inbox) == nil)
+        #expect(content(of: .sent) == nil)
     }
 
     @Test func onlyAFolderWithoutNotesOffersOne() throws {

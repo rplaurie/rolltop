@@ -1,0 +1,250 @@
+import RolltopCore
+import RolltopEditor
+import RolltopNotes
+import SwiftUI
+
+/// The Inbox or Sent, in place of the note list. It looks and works like that one, but its
+/// rows can't be dragged, renamed or moved.
+struct MailboxView: View {
+    let mailbox: MailboxModel
+    let parts: LetterParts
+    let style: EditorStyle
+    var focusedPane: FocusState<Pane?>.Binding
+    /// Decides which dates are "today". Changes at midnight.
+    @State private var now = Date.now
+    @Environment(\.openWindow) private var openWindow
+
+    private static let top = "top"
+    private var font: EditorFont { style.typeface }
+    private var letters: LettersModel { parts.letters }
+    private var actions: LetterActions { LetterActions(parts: parts, openWindow: openWindow) }
+
+    var body: some View {
+        let rows = mailbox.rows
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: 16) {
+                        Text(mailbox.shown == .sent ? "Sent" : "Inbox")
+                            .font(Font(font.font(.bold, size: 28)))
+                            .foregroundStyle(Color(nsColor: Palette.text))
+                            .accessibilityAddTraits(.isHeader)
+                        ForEach(notices(hasRows: !rows.isEmpty), id: \.self) { NoticeView(notice: $0, actions: actions, font: font) }
+                    }
+                    .padding(.horizontal, NoteRow.inset)
+                    .padding(.top, 56)
+                    .padding(.bottom, 20)
+                    .id(Self.top)
+                    ForEach(rows) { row in
+                        LetterRow(
+                            row: row, mailbox: mailbox, actions: actions, dates: NoteDates(now: now), font: font,
+                            isSelected: row.id == mailbox.selection
+                        )
+                    }
+                    if rows.isEmpty { empty.padding(.top, 72) }
+                }
+                .frame(maxWidth: style.textWidth + 2 * NoteRow.inset)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity)
+            }
+            .id(mailbox.shown)
+            .focusable()
+            .focusEffectDisabled()
+            .focused(focusedPane, equals: .noteList)
+            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat], action: handleKey)
+            .onChange(of: mailbox.selection) { reveal(in: proxy) }
+        }
+        .background(Color(nsColor: Palette.paper))
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
+            now = .now
+        }
+    }
+
+    /// The empty list explains by itself that letters need an account.
+    private func notices(hasRows: Bool) -> [LettersNotice] {
+        guard let shown = mailbox.shown else { return [] }
+        return letters.notices(for: shown).filter { hasRows || $0 != .noAccount }
+    }
+
+    @ViewBuilder private var empty: some View {
+        VStack(spacing: 20) {
+            if !letters.hasAccount {
+                EmptyMessage(
+                    headline: "Letters need an account",
+                    hint: "With one, you can send a note to someone as a letter, and get letters from people who know your name and address. Only the two of you can read them.",
+                    font: font
+                )
+                PaperButton(title: "Sign Up…", font: font) { actions.openAccount(.signUp) }
+                PaperButton(title: "I already have an account", font: font, size: 14, isQuiet: true) { actions.openAccount(.signIn) }
+            } else if mailbox.shown == .sent {
+                EmptyMessage(headline: "No letters yet", hint: "Letters you send will be here. To send one, open a note and choose Send….", font: font)
+            } else {
+                EmptyMessage(headline: "No letters yet", hint: "Letters you receive will be here. People can write to you if they know the name and address of your account.", font: font)
+            }
+        }
+        .frame(maxWidth: .infinity)
+    }
+
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        guard press.modifiers.isDisjoint(with: [.command, .option, .control, .shift]) else { return .ignored }
+        switch press.key {
+        case .upArrow: mailbox.moveSelection(by: -1)
+        case .downArrow: mailbox.moveSelection(by: 1)
+        default:
+            guard press.phase == .down, let id = mailbox.selection else { return .ignored }
+            mailbox.open(id)
+        }
+        return .handled
+    }
+
+    private func reveal(in proxy: ScrollViewProxy) {
+        guard let id = mailbox.selection else { return }
+        if id == mailbox.rows.first?.id {
+            proxy.scrollTo(Self.top, anchor: .top)
+        } else {
+            proxy.scrollTo(id)
+        }
+    }
+}
+
+/// A letter's title, with whom it's from or to and its date below it.
+private struct LetterRow: View {
+    let row: MailboxModel.Row
+    let mailbox: MailboxModel
+    let actions: LetterActions
+    let dates: NoteDates
+    let font: EditorFont
+    let isSelected: Bool
+
+    var body: some View {
+        Button { mailbox.open(row.id) } label: { content.paperRow(isSelected: isSelected) }
+            .buttonStyle(RowButtonStyle())
+            // The arrow keys go through the list.
+            .focusable(false)
+            .contextMenu {
+                Button("Open") { mailbox.open(row.id) }
+                LetterButtons(row: row, mailbox: mailbox, actions: actions)
+            }
+            .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private var content: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                if row.isUnread {
+                    Circle()
+                        .fill(Color(nsColor: Palette.link))
+                        .frame(width: 8, height: 8)
+                        .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
+                        .accessibilityLabel("Unread")
+                }
+                Text(letterTitle(row.title))
+                    .font(Font(font.font(row.isUnread ? .bold : .regular, size: 17)))
+                    .foregroundStyle(Color(nsColor: row.title.isEmpty ? Palette.secondaryText : Palette.text))
+                    .lineLimit(1)
+            }
+            HStack(spacing: 16) {
+                Text(person(row)).lineLimit(1)
+                Text(dates.description(of: row)).lineLimit(1)
+            }
+            .font(Font(font.font(size: 12.5)))
+            .foregroundStyle(Color(nsColor: Palette.secondaryText))
+            if case .waiting(let letter) = row {
+                Label(actions.parts.letters.status(of: letter), systemImage: "clock")
+                    .font(Font(font.font(size: 12.5)))
+                    .foregroundStyle(Color(nsColor: Palette.text))
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 8)
+    }
+}
+
+/// Only the highlight of `paperRow` shows that a row is a button.
+private struct RowButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View { configuration.label }
+}
+
+/// What can be done with a letter, for menus and for the open letter.
+struct LetterButtons: View {
+    let row: MailboxModel.Row
+    let mailbox: MailboxModel
+    let actions: LetterActions
+
+    var body: some View {
+        switch row {
+        case .letter(let letter):
+            if letter.mailbox == .inbox { Button("Reply") { actions.compose(.reply(letter)) } }
+            Button("Delete…", role: .destructive) { mailbox.requestDeletion(of: row) }
+        case .waiting(let letter):
+            Button("Try Again") { actions.parts.letters.retry(letter.id) }
+            if letter.status == .noSuchPerson {
+                Button("Change Name or Address…") { actions.compose(.waiting(letter)) }
+            }
+            Button("Discard…", role: .destructive) { mailbox.requestDeletion(of: row) }
+                .disabled(!row.canDelete)
+        }
+    }
+}
+
+/// Something that the user should know about letters, with what to do about it.
+private struct NoticeView: View {
+    let notice: LettersNotice
+    let actions: LetterActions
+    let font: EditorFont
+
+    private var letters: LettersModel { actions.parts.letters }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(notice.message)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+            if hasButtons { HStack(spacing: 8) { buttons } }
+        }
+        .font(Font(font.font(size: 14)))
+        .foregroundStyle(Color(nsColor: Palette.text))
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color(nsColor: notice.isWarning ? Palette.warning : Palette.selection), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .contain)
+    }
+
+    private var hasButtons: Bool {
+        switch notice {
+        case .tooManyMacs, .unverified, .unreadable, .tooNew: false
+        default: true
+        }
+    }
+
+    @ViewBuilder private var buttons: some View {
+        switch notice {
+        case .noAccount, .signedOut:
+            Button("Sign In…") { actions.openAccount(.signIn) }
+        case .needsPassword:
+            Button("Turn On…") { letters.sheet = .turnOn }
+        case .keyChanged(_, let index):
+            Button("Review…") {
+                if letters.keyChanges.indices.contains(index) { letters.sheet = .keyChange(letters.keyChanges[index]) }
+            }
+        case .addedMacs(let numbers):
+            Button(numbers.count == 1 ? "It’s Mine" : "They’re Mine") { letters.dismissAddedMacs() }
+            Button("Macs with Letters…") { letters.sheet = .macs }
+        case .malformed:
+            Button("OK") { letters.dismissMalformed() }
+        case .tooManyMacs, .unverified, .unreadable, .tooNew:
+            EmptyView()
+        }
+    }
+}
+
+/// What to call a letter.
+func letterTitle(_ title: String) -> String { title.isEmpty ? "Letter without a title" : title }
+
+/// Whom a letter is from or to.
+func person(_ row: MailboxModel.Row) -> String {
+    let name = row.name.isEmpty ? "someone without a name" : row.name
+    if case .letter(let letter) = row, letter.mailbox == .inbox { return "From \(name)" }
+    return "To \(name)"
+}

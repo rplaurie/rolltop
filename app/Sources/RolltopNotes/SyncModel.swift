@@ -86,6 +86,9 @@ public final class SyncModel {
     /// Spreads out the tries of many Macs after the server had a problem.
     @ObservationIgnored private let jitter: ClosedRange<Double>
 
+    /// Called when letters may be waiting on the server.
+    @ObservationIgnored var onLetters: () -> Void = {}
+
     /// Make this before the account is restored. It then starts by itself. `connect` opens
     /// a live connection.
     public init(
@@ -223,8 +226,9 @@ public final class SyncModel {
 
     private func take(_ update: LiveUpdate, session: AccountSession) {
         switch update {
-        // Nothing receives letters yet.
-        case .lookForNews(let records, _): if records { serverDidChange() }
+        case .lookForNews(let records, let letters):
+            if records { serverDidChange() }
+            if letters { onLetters() }
         case .signedOut:
             running?.abandon()
             cancelRetry()
@@ -290,7 +294,7 @@ public final class SyncModel {
     private func syncOnce() async {
         guard let session = account.session, let vault = app.vault else { return }
         let changesBefore = changeCount
-        let observer = Observer { [weak self] in self?.app.notes?.takeInSyncedChanges() }
+        let observer = VaultObserver { [weak self] in self?.app.notes?.takeInSyncedChanges() }
         // Nil if it was abandoned.
         let result: Result<SyncReport, SyncError>? = await withCheckedContinuation { continuation in
             var waiting: CheckedContinuation<Result<SyncReport, SyncError>?, Never>? = continuation
@@ -392,8 +396,8 @@ public final class SyncModel {
     }
 }
 
-/// Follows one sync, on its thread.
-private final class Observer: SyncObserver {
+/// Follows one sync or one exchange of letters, on its thread.
+final class VaultObserver: SyncObserver {
     private struct State {
         var shouldStop = false
         var hasChanges = false

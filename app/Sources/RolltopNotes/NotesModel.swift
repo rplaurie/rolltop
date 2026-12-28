@@ -70,7 +70,14 @@ public final class NotesModel {
     public var expandedFolders: Set<UUID> = []
     /// What the note list is about, unless the user is searching.
     public private(set) var sidebarSelection: SidebarItem = .allNotes {
-        didSet { sidebarHighlight = sidebarSelection }
+        didSet {
+            sidebarHighlight = sidebarSelection
+            mailbox.shown = switch sidebarSelection {
+            case .inbox: .inbox
+            case .sent: .sent
+            default: nil
+            }
+        }
     }
     /// The sidebar's highlighted row. Differs from `sidebarSelection` only for a
     /// moment, after a click that was refused.
@@ -97,6 +104,7 @@ public final class NotesModel {
                 }
                 show(nil)
             }
+            if isSearching { mailbox.closeLetter() }
             reloadList()
         }
     }
@@ -146,6 +154,9 @@ public final class NotesModel {
     /// The pane with the keyboard focus. The view keeps it up to date.
     public var focusedPane: Pane?
 
+    /// The letters in the vault.
+    public let mailbox: MailboxModel
+
     /// The editor that shows the open note.
     @ObservationIgnored public weak var editor: MarkdownEditorController?
     /// Called while the user types and after every change to the vault, except those that
@@ -178,10 +189,18 @@ public final class NotesModel {
         self.scheduler = scheduler
         self.defaults = defaults
         order = NoteOrder(savedIn: defaults)
+        mailbox = MailboxModel(vault: vault)
         refresh()
+        mailbox.onChange = { [weak self] in self?.onChange() }
     }
 
     public var isSearching: Bool { !searchText.allSatisfy(\.isWhitespace) }
+
+    /// Whether the main pane belongs to the Inbox or to Sent. An open note is above it.
+    public var isMailboxShown: Bool { mailbox.shown != nil && !isSearching }
+
+    /// Whether the main pane shows a letter.
+    public var isLetterOpen: Bool { isMailboxShown && openNoteID == nil && mailbox.openLetter != nil }
 
     /// Whether there is any note at all.
     var hasNotes: Bool { !vault.recentNotes(limit: 1).isEmpty }
@@ -440,6 +459,27 @@ public final class NotesModel {
     public func takeInSyncedChanges() {
         takeInOpenNote()
         refreshWhenPossible()
+        mailbox.reload()
+        mailbox.onSync()
+    }
+
+    /// Shows the letters and contacts that `LettersModel` has put into the vault. The user's
+    /// other Macs get them by syncing.
+    func takeInLetters() {
+        mailbox.reload()
+        onChange()
+    }
+
+    /// Shows a note that was written outside this model, and lets it sync.
+    func takeInWrittenNote() {
+        takeInOpenNote()
+        refreshWhenPossible()
+        onChange()
+    }
+
+    /// The current text of a note, also if it can't be saved.
+    func currentText(of id: UUID) throws -> String {
+        id == openNoteID ? text : try vault.note(id: id).body
     }
 
     /// Reads the folders and notes again, but not while a name is being edited, because
@@ -634,6 +674,11 @@ public final class NotesModel {
     }
 
     public var isDeletionTargetFolder: Bool { focusedPane == .sidebar }
+
+    /// The letter that commands apply to, if the Inbox or Sent is in the main pane.
+    public var letterTarget: MailboxModel.Row? {
+        isMailboxShown && openNoteID == nil && focusedPane != .sidebar ? mailbox.target : nil
+    }
 
     /// Asks the user to confirm deleting `id`.
     public func requestDeletion(of id: UUID) {

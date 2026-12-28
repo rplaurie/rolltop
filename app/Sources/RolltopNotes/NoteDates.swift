@@ -1,7 +1,7 @@
 import Foundation
 import RolltopCore
 
-/// How the note list words a note's dates: the time for today, "yesterday", and
+/// How the lists word the dates of notes and letters: the time for today, "yesterday", and
 /// otherwise the day, with the year only if it isn't this one.
 public struct NoteDates {
     private let now: Date
@@ -19,6 +19,25 @@ public struct NoteDates {
     public func descriptions(of note: Entry) -> [String] {
         [note.createdAt.map { "Created \(text(for: $0))" }, note.editedAt.map { "Edited \(text(for: $0))" }]
             .compactMap(\.self)
+    }
+
+    /// When a letter was sent, such as "Yesterday", or when one that is waiting was written.
+    public func description(of row: MailboxModel.Row) -> String {
+        switch row {
+        case .letter(let letter):
+            let text = text(for: letter.date)
+            return text.prefix(1).capitalized + text.dropFirst()
+        case .waiting(let letter):
+            return "Written \(text(for: letter.writtenAt))"
+        }
+    }
+
+    /// A time to wait for, less than a day away, such as "tomorrow at 9:00".
+    func time(ofRetry date: Date) -> String {
+        guard date > now else { return "in a moment" }
+        let style = Date.FormatStyle(locale: locale, calendar: calendar, timeZone: calendar.timeZone)
+        let time = date.formatted(style.hour().minute())
+        return calendar.isDate(date, inSameDayAs: now) ? "at \(time)" : "tomorrow at \(time)"
     }
 
     func text(for date: Date) -> String {

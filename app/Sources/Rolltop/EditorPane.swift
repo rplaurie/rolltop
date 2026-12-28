@@ -70,7 +70,7 @@ private struct ConflictBanner: View {
 }
 
 /// Stays above the text while what it says is true.
-private struct Banner<Buttons: View>: View {
+struct Banner<Buttons: View>: View {
     let message: String
     let systemImage: String
     let isWarning: Bool

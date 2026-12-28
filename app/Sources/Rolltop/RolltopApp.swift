@@ -16,7 +16,8 @@ struct RolltopApp: App {
                 settings: appDelegate.settings,
                 focusMode: appDelegate.focusMode,
                 syncStatus: SyncStatusView(sync: appDelegate.sync, account: appDelegate.account),
-                account: appDelegate.account
+                account: appDelegate.account,
+                letters: appDelegate.letterParts
             )
         }
         .defaultSize(width: 1100, height: 720)
@@ -24,6 +25,7 @@ struct RolltopApp: App {
             AboutCommands()
             AccountCommands(flow: appDelegate.account, sync: appDelegate.sync, lockNow: appDelegate.lockNow)
             NotesCommands(app: appDelegate.app)
+            LetterCommands(app: appDelegate.app, parts: appDelegate.letterParts)
             ZoomCommands(settings: appDelegate.settings)
             SortCommands(app: appDelegate.app)
             FocusModeCommands(app: appDelegate.app, focusMode: appDelegate.focusMode)
@@ -35,6 +37,15 @@ struct RolltopApp: App {
         .windowResizability(.contentSize)
         .defaultPosition(.center)
         // It opens only from Settings and the menu, never by itself.
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+        Window("Letter", id: ComposeWindow.id) {
+            ComposeScene(parts: appDelegate.letterParts, settings: appDelegate.settings)
+        }
+        .windowResizability(.contentMinSize)
+        .defaultSize(width: 680, height: 760)
+        .defaultPosition(.center)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .commandsRemoved()
@@ -55,6 +66,19 @@ private struct AccountScene: View {
     }
 }
 
+/// The letter window's contents, which close the window themselves.
+private struct ComposeScene: View {
+    let parts: LetterParts
+    let settings: AppearanceSettings
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        ComposeWindow(composer: parts.composer, account: parts.account, settings: settings) {
+            dismissWindow(id: ComposeWindow.id)
+        }
+    }
+}
+
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let app = AppModel()
@@ -63,6 +87,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var sync = SyncModel(app: app, account: account.account, client: client) { [client] in
         try? LiveConnection(client: client, session: $0)
     }
+    /// Has the number of unread letters, too.
+    private(set) lazy var letters = LettersModel(app: app, account: account.account, sync: sync) { [client] in
+        try? Letters(client: client, vault: $0, session: $1)
+    }
+    private(set) lazy var letterParts = LetterParts(
+        letters: letters, composer: LetterComposer(app: app, letters: letters), account: account
+    )
     private let network = NetworkWatcher()
     private var isQuitting = false
     private var hasReplied = false
@@ -80,6 +111,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
         ZoomCommands.handleKeys(for: settings)
+        account.letters = letters
         startWatchingForSync()
         app.open()
         account.restore()
@@ -87,18 +119,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     /// Call this before the account is restored, which starts the first sync.
     private func startWatchingForSync() {
-        network.start { [sync] in sync.networkDidChange(isOnline: $0) }
+        network.start { [sync, letters] in
+            sync.networkDidChange(isOnline: $0)
+            letters.networkDidChange(isOnline: $0)
+        }
         NSWorkspace.shared.notificationCenter.addObserver(
             forName: NSWorkspace.didWakeNotification, object: nil, queue: .main
         ) { [weak self] _ in
-            MainActor.assumeIsolated { self?.sync.macDidWake() }
+            MainActor.assumeIsolated {
+                self?.sync.macDidWake()
+                self?.letters.macDidWake()
+            }
         }
     }
 
     /// Closes the notes until the user types the password.
     func lockNow() {
         if let question = account.stopQuestion, !askToStop(question, button: "Lock") { return }
-        guard account.canStop, saveBeforeClosing(app.notes) else { return }
+        guard account.canStop, saveBeforeClosing(app.notes), saveBeforeClosing(letterParts.composer) else { return }
+        // Its window closes too.
+        letterParts.composer.stop { _ in true }
         account.stop()
         focusMode.leave()
         do {
@@ -113,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillResignActive(_ notification: Notification) {
         app.notes?.save()
+        letterParts.composer.save()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -121,7 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
-        guard saveBeforeClosing(app.notes) else { return .terminateCancel }
+        guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app.notes) else { return .terminateCancel }
         // Quitting a second time doesn't wait.
         guard sync.hasWorkBeforeQuitting, !isQuitting else { return .terminateNow }
         isQuitting = true
@@ -154,13 +195,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor
 func saveBeforeClosing(_ notes: NotesModel?) -> Bool {
     guard let notes else { return true }
-    return notes.prepareToClose { reason in
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "This note has changes that couldn’t be saved"
-        alert.informativeText = reason
-        alert.addButton(withTitle: "Keep Editing")
-        alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
-        return alert.runModal() == .alertSecondButtonReturn
-    }
+    return notes.prepareToClose { askToDiscard($0, title: "This note has changes that couldn’t be saved") }
+}
+
+/// The same for what the user has typed in the letter window.
+@MainActor
+func saveBeforeClosing(_ composer: LetterComposer) -> Bool {
+    composer.save() || askToDiscard(composer.saveFailure ?? "", title: "Your letter couldn’t be kept as a note")
 }

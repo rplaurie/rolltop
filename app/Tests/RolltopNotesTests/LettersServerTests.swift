@@ -1,0 +1,102 @@
+import Foundation
+import RolltopCore
+@testable import RolltopNotes
+@testable import RolltopTestSupport
+import Testing
+
+private let server = ProcessInfo.processInfo.environment["ROLLTOP_TEST_SERVER"]
+
+/// Two people who write to each other through the Worker in `cf dev`.
+/// `scripts/test-server.sh swift test …` starts it.
+@MainActor
+@Suite(.enabled(if: server != nil, "There is no local server. Run this with scripts/test-server.sh."))
+struct LettersServerTests {
+    private let client: AccountClient
+    private let id = UUID().uuidString
+
+    init() throws { client = try AccountClient.withServer(url: #require(server)) }
+
+    private func makeMac() throws -> TestMac {
+        let client = client
+        let mac = try TestMac(client: client)
+        mac.makeLetters = { try? Letters(client: client, vault: $0, session: $1) }
+        mac.connect = { try? LiveConnection(client: client, session: $0) }
+        _ = mac.letters
+        return mac
+    }
+
+    private func signUp(_ name: String, address: String) async throws -> TestMac {
+        let mac = try makeMac()
+        try await mac.flow.account.startSignUp(name: "\(name) \(id)", address: address, password: "\(name)'s password")
+        try await mac.flow.account.finishSignUp()
+        // The password that was just typed also turns on letters.
+        try await mac.wait { mac.letters.isTurnedOn }
+        return mac
+    }
+
+    private func send(from mac: TestMac) async throws {
+        mac.composer.send()
+        try await mac.wait { !mac.composer.isSending }
+    }
+
+    @Test func twoPeople() async throws {
+        let ada = try await signUp("Ada", address: "12 St James’s Square, London")
+        let ben = try await signUp("Ben", address: "221B Baker Street, London")
+        let adasNotes = try #require(ada.app.notes), bensNotes = try #require(ben.app.notes)
+
+        // Nobody lives at the first address.
+        try ada.write("# Hello\n\nDear **Ben**")
+        let note = try #require(adasNotes.notes.first?.id)
+        ada.composer.start(.note(note))
+        ada.composer.name = "Ben \(id)"
+        ada.composer.address = "221C Baker Street, London"
+        try await send(from: ada)
+        #expect(ada.composer.screen == .writing)
+        #expect(ada.composer.failure != nil)
+        ada.composer.address = "221B Baker Street, London"
+        try await send(from: ada)
+        #expect(ada.composer.screen == .sent)
+        #expect(ada.letters.waiting.isEmpty)
+        #expect(ada.composer.stop())
+        #expect(adasNotes.notes.map(\.title) == ["Hello"])
+
+        // Ben asks for nothing: the live connection tells their Mac.
+        try await ben.wait { ben.letters.unreadCount == 1 }
+        bensNotes.selectSidebar(.inbox)
+        let arrived = try #require(bensNotes.mailbox.rows.first)
+        #expect(arrived.name == "Ada \(id)")
+        bensNotes.mailbox.open(arrived.id)
+        #expect(bensNotes.mailbox.openLetter?.body == "# Hello\n\nDear **Ben**")
+        #expect(ben.letters.unreadCount == 0)
+
+        guard case .letter(let entry) = arrived else { throw TestMac.TimedOut() }
+        ben.composer.start(.reply(entry))
+        ben.composer.edit("# Re: Hello\n\nDear Ada", generation: ben.composer.generation)
+        try await send(from: ben)
+        #expect(ben.composer.screen == .sent)
+        #expect(ben.composer.stop())
+        #expect(bensNotes.notes.allSatisfy { $0.title != "Re: Hello" })
+        bensNotes.selectSidebar(.sent)
+        #expect(bensNotes.mailbox.rows.map(\.title) == ["Re: Hello"])
+
+        // Ada wrote to Ben's name and address, so Ben is a contact under the name she typed.
+        try await ada.wait { ada.letters.unreadCount == 1 }
+        adasNotes.selectSidebar(.inbox)
+        #expect(adasNotes.mailbox.rows.map(\.title) == ["Re: Hello"])
+        #expect(adasNotes.mailbox.contacts.map(\.name) == ["Ben \(id)"])
+        adasNotes.selectSidebar(.sent)
+        #expect(adasNotes.mailbox.rows.map(\.title) == ["Hello"])
+
+        // Ada's second Mac gets the copies by syncing.
+        let second = try makeMac()
+        try await second.flow.account.signIn(name: "Ada \(id)", address: "12 St James’s Square, London", password: "Ada's password")
+        try await second.wait { second.letters.unreadCount == 1 && second.letters.isTurnedOn }
+        #expect(second.letters.macs.count == 2)
+
+        // Signing out there also turns its letters off.
+        try await second.letters.turnOffHere(password: "Ada's password")
+        #expect(!second.letters.isTurnedOn)
+        try await second.flow.account.signOut()
+        for mac in [ada, ben] { try await mac.flow.account.signOut() }
+    }
+}

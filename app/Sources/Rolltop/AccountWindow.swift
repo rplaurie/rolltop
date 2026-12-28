@@ -89,9 +89,7 @@ struct AccountWindow: View {
     // MARK: Sizes
 
     private var font: EditorFont { settings.font }
-    /// A little smaller than the notes, but always readable.
-    private var size: CGFloat { max(settings.textSize - 2, 12) }
-    private var smallSize: CGFloat { max(size - 2, 11) }
+    private var size: CGFloat { settings.formTextSize }
     private var width: CGFloat { min(size * 31, (NSScreen.main?.visibleFrame.width ?? 1200) - 80) }
     private var maximumHeight: CGFloat { (NSScreen.main?.visibleFrame.height ?? 800) - 60 }
 
@@ -110,6 +108,7 @@ struct AccountWindow: View {
             title("Sign out?")
             text("Your notes stay on this Mac, and you can go on writing. To sign in again, you need your name, address and password.")
             if flow.account.isLockOn { text("Rolltop still asks for this password when it opens. You can turn that off in Settings.") }
+            if flow.letters?.isTurnedOn == true { lettersAfterSigningOut }
             footer("Sign Out")
         case .turnOnLock:
             title("Lock Rolltop with your password?")
@@ -221,6 +220,16 @@ struct AccountWindow: View {
         footer("Change Password")
     }
 
+    @ViewBuilder private var lettersAfterSigningOut: some View {
+        VStack(alignment: .leading, spacing: size * 0.35) {
+            Toggle("Turn off letters on this Mac", isOn: $flow.turnsOffLetters)
+                .toggleStyle(.checkbox)
+                .disabled(flow.isWorking)
+            note("Do this if you won’t sign in here again. Otherwise, new letters wait for this Mac for up to 90 days.")
+        }
+        if flow.turnsOffLetters { currentPasswordField("Password") }
+    }
+
     @ViewBuilder private func done(_ outcome: AccountFlow.Outcome) -> some View {
         let name = flow.account.signedInName ?? ""
         switch outcome {
@@ -302,23 +311,12 @@ struct AccountWindow: View {
     private func labelled(
         _ label: String, _ id: AccountFlow.Field, hint: String? = nil, @ViewBuilder field: () -> some View
     ) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 8)
-        let isFocused = focus == .field(id)
-        return VStack(alignment: .leading, spacing: size * 0.35) {
-            // The field has the same label for VoiceOver.
-            Text(label).accessibilityHidden(true)
-            field()
-                .textFieldStyle(.plain)
+        let field = field()
+        return PaperField(label: label, hint: hint, isFocused: focus == .field(id), font: font, size: size) {
+            field
                 .focused($focus, equals: .field(id))
-                .accessibilityHint(hint ?? "")
                 .disabled(flow.isWorking)
-                .padding(.horizontal, size * 0.6)
-                .padding(.vertical, size * 0.45)
-                .background(Color(nsColor: Palette.panel), in: shape)
-                .overlay {
-                    shape.strokeBorder(Color(nsColor: Palette.secondaryText).opacity(isFocused ? 1 : 0.6), lineWidth: isFocused ? 2 : 1)
-                }
-            if let hint { note(hint).accessibilityHidden(true) }
+        } failure: {
             if flow.failedField == id { failure }
         }
     }
@@ -336,18 +334,11 @@ struct AccountWindow: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text)
-            .font(Font(font.font(size: smallSize)))
-            .foregroundStyle(Color(nsColor: Palette.secondaryText))
-            .fixedSize(horizontal: false, vertical: true)
+        PaperNote(text, font: font, size: size)
     }
 
     private func warning(_ message: String) -> some View {
-        text(message)
-            .textSelection(.enabled)
-            .padding(size * 0.8)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color(nsColor: Palette.warning), in: RoundedRectangle(cornerRadius: 8))
+        PaperWarning(message, size: size)
     }
 
     @ViewBuilder private var failure: some View {
@@ -408,7 +399,7 @@ struct AccountWindow: View {
 }
 
 /// Reaches the window for what SwiftUI can't do in it.
-private struct WindowReader: NSViewRepresentable {
+struct WindowReader: NSViewRepresentable {
     let view: ReaderView
     /// Called when the window is there, and when it opens again without a keyboard focus.
     /// Before that, no field can get it.

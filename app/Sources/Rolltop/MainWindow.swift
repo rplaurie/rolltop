@@ -9,6 +9,7 @@ struct MainWindow: View {
     let settings: AppearanceSettings
     let focusMode: FocusMode
     var syncStatus: SyncStatusView?
+    var letters: LetterParts?
     /// Where the main pane is in the window.
     @State private var pane = CGRect.zero
     @State private var windowWidth: CGFloat = 0
@@ -16,6 +17,9 @@ struct MainWindow: View {
     @State private var columns = NavigationSplitViewVisibility.all
     @FocusState private var focusedPane: Pane?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.openWindow) private var openWindow
+
+    private var letterActions: LetterActions? { letters.map { LetterActions(parts: $0, openWindow: openWindow) } }
 
     /// How long focus mode takes to start and end.
     private var focusDuration: TimeInterval { reduceMotion ? 0 : 0.3 }
@@ -35,7 +39,7 @@ struct MainWindow: View {
             .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 340)
         } detail: {
             // Stays in place under the open note, so it keeps its scroll position.
-            NoteListView(model: model, style: settings.editorStyle, focusedPane: $focusedPane)
+            list
                 .opacity(model.openNoteID == nil ? 1 : 0)
                 .disabled(model.openNoteID != nil)
                 .accessibilityHidden(model.openNoteID != nil)
@@ -67,6 +71,10 @@ struct MainWindow: View {
             // focus is still moving there now.
             DispatchQueue.main.async { if focusedPane == nil { focusedPane = .noteList } }
         }
+        .onChange(of: model.mailbox.openLetter == nil) {
+            guard model.mailbox.openLetter == nil else { return }
+            DispatchQueue.main.async { if focusedPane == nil, model.openNoteID == nil { focusedPane = .noteList } }
+        }
         .onChange(of: model.renamingID) { old, new in
             // Folders are named in the sidebar, which may be hidden.
             if let new, new != model.openNoteID, !model.notes.contains(where: { $0.id == new }) { columns = .all }
@@ -89,6 +97,27 @@ struct MainWindow: View {
             DispatchQueue.main.async { focusedPane = .search }
         }
         .modifier(NotesAlerts(model: model))
+        .modifier(MailboxAlerts(mailbox: model.mailbox, letters: letters?.letters, settings: settings))
+    }
+
+    /// The notes, or the letters if the Inbox or Sent is selected.
+    @ViewBuilder private var list: some View {
+        if let letters, model.isMailboxShown {
+            let mailbox = model.mailbox
+            MailboxView(mailbox: mailbox, parts: letters, style: settings.editorStyle, focusedPane: $focusedPane)
+                .disabled(mailbox.openLetter != nil)
+                .accessibilityHidden(mailbox.openLetter != nil)
+                .overlay {
+                    if let open = mailbox.openLetter {
+                        LetterPane(open: open, mailbox: mailbox, parts: letters, style: settings.editorStyle)
+                    }
+                }
+        } else {
+            NoteListView(
+                model: model, style: settings.editorStyle, focusedPane: $focusedPane,
+                send: letterActions.map { actions in { actions.compose(.note($0)) } }
+            )
+        }
     }
 
     /// The open note, above both panes so that focus mode can centre it in the
@@ -134,7 +163,37 @@ struct MainWindow: View {
                 MarkdownToolbar(controller: controller)
             }
         }
+        if model.isLetterOpen, let open = model.mailbox.openLetter, let letterActions {
+            ToolbarItem(placement: .navigation) {
+                Button { model.mailbox.closeLetter() } label: {
+                    Label("Close Letter", systemImage: "chevron.left")
+                }
+                .help("Back to the list (⌘[)")
+            }
+            if case .letter(let letter) = open.row {
+                ToolbarItemGroup {
+                    if letter.mailbox == .inbox {
+                        Button { letterActions.compose(.reply(letter)) } label: {
+                            Label("Reply", systemImage: "arrowshape.turn.up.left")
+                        }
+                        .help("Reply (⌘R)")
+                    }
+                    Button { model.mailbox.requestDeletion(of: open.row) } label: {
+                        Label("Delete Letter", systemImage: "trash")
+                    }
+                    .help("Delete the letter (⌘⌫)")
+                }
+            }
+        }
         ToolbarItem { Spacer() }
+        if let note = model.openNoteID, let letterActions {
+            ToolbarItem {
+                Button { letterActions.compose(.note(note)) } label: {
+                    Label("Send…", systemImage: "paperplane")
+                }
+                .help("Send as a letter (⌘⇧D)")
+            }
+        }
         if model.openNoteID != nil {
             ToolbarItem {
                 Button { focusMode.toggle() } label: {
@@ -193,7 +252,56 @@ private struct NotesAlerts: ViewModifier {
         return "Delete “\(displayTitle(deletion.title))”?"
     }
 
-    private func presence<Value>(of value: Value?, dismiss: @escaping () -> Void) -> Binding<Bool> {
-        Binding(get: { value != nil }, set: { if !$0 { dismiss() } })
+}
+
+/// The same for letters, and what `LettersModel` asks.
+private struct MailboxAlerts: ViewModifier {
+    @Bindable var mailbox: MailboxModel
+    let letters: LettersModel?
+    let settings: AppearanceSettings
+
+    func body(content: Content) -> some View {
+        content
+            .alert(
+                deletionTitle,
+                isPresented: presence(of: mailbox.pendingDeletion) { mailbox.cancelDeletion() },
+                presenting: mailbox.pendingDeletion
+            ) { row in
+                Button(isWaiting(row) ? "Discard" : "Delete", role: .destructive) { mailbox.confirmDeletion() }
+                Button("Cancel", role: .cancel) { mailbox.cancelDeletion() }
+            } message: { row in
+                Text(isWaiting(row)
+                    ? "It hasn’t been sent, and won’t be. If you sent it from a note, the note stays."
+                    : "This deletes it on all your Macs. The other person keeps theirs. You can’t undo this.")
+            }
+            .alert(
+                "That didn’t work",
+                isPresented: presence(of: mailbox.errorMessage) { mailbox.errorMessage = nil },
+                presenting: mailbox.errorMessage
+            ) { _ in
+                Button("OK") {}
+            } message: { message in
+                Text(message)
+            }
+            .sheet(item: Binding(get: { letters?.sheet }, set: { letters?.sheet = $0 })) { sheet in
+                if let letters {
+                    LettersSheet(sheet: sheet, letters: letters, settings: settings) { letters.sheet = nil }
+                }
+            }
     }
+
+    private var deletionTitle: String {
+        guard let row = mailbox.pendingDeletion else { return "" }
+        return "\(isWaiting(row) ? "Discard" : "Delete") “\(letterTitle(row.title))”?"
+    }
+
+    private func isWaiting(_ row: MailboxModel.Row) -> Bool {
+        if case .waiting = row { return true }
+        return false
+    }
+}
+
+@MainActor
+private func presence<Value>(of value: Value?, dismiss: @escaping () -> Void) -> Binding<Bool> {
+    Binding(get: { value != nil }, set: { if !$0 { dismiss() } })
 }

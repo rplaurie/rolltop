@@ -10,6 +10,7 @@ struct RootView: View {
     let focusMode: FocusMode
     let syncStatus: SyncStatusView
     let account: AccountFlow
+    let letters: LetterParts
 
     var body: some View {
         content.background(WindowRestoration(isAllowed: !app.isLockOn))
@@ -20,7 +21,7 @@ struct RootView: View {
         case .opening:
             Color(nsColor: Palette.paper)
         case .ready(let notes):
-            MainWindow(model: notes, settings: settings, focusMode: focusMode, syncStatus: syncStatus)
+            MainWindow(model: notes, settings: settings, focusMode: focusMode, syncStatus: syncStatus, letters: letters)
         case .failed(let error):
             VaultErrorView(error: error, vaultURL: app.opener.vaultURL, retry: retry)
         case .locked(let name):

@@ -25,6 +25,8 @@ public enum AccountFailure: Error, Equatable {
     case otherAccount
     /// The task was cancelled, and nothing changed.
     case cancelled
+    /// Letters couldn't be turned off, so the user is still signed in.
+    case letters(LettersError)
 
     public var message: String {
         switch self {
@@ -41,6 +43,8 @@ public enum AccountFailure: Error, Equatable {
         case .busy: "Rolltop is still busy with your account. Try again in a moment."
         case .otherAccount: "The notes on this Mac belong to another account."
         case .cancelled: "This was cancelled."
+        case .letters(.WrongPassword): LettersError.WrongPassword.message
+        case .letters(let error): "Letters are still on, and you’re still signed in. \(error.message) You can also sign out without turning them off."
         }
     }
 

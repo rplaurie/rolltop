@@ -1,0 +1,217 @@
+import Foundation
+import Observation
+import RolltopCore
+
+/// Inbox and Sent: their lists and the open letter, which take the main pane like the note
+/// list and the open note. Letters can be read and deleted, but never changed.
+///
+/// This reads the vault. `LettersModel` puts letters into it, and tells this one which
+/// letters haven't been sent. Those are at the top of Sent.
+@MainActor
+@Observable
+public final class MailboxModel {
+    /// A row of a list.
+    public enum Row: Identifiable, Equatable, Sendable {
+        case letter(LetterEntry)
+        /// Not sent yet.
+        case waiting(WaitingLetter)
+
+        public var id: UUID {
+            switch self {
+            case .letter(let letter): letter.id
+            case .waiting(let letter): letter.id
+            }
+        }
+
+        public var title: String {
+            switch self {
+            case .letter(let letter): letter.title
+            case .waiting(let letter): letter.title
+            }
+        }
+
+        /// The other person's name. Can be empty.
+        public var name: String {
+            switch self {
+            case .letter(let letter): letter.name
+            case .waiting(let letter): letter.recipientName
+            }
+        }
+
+        public var isUnread: Bool {
+            if case .letter(let letter) = self { return !letter.isRead }
+            return false
+        }
+
+        /// Whether it can be deleted, or taken back if it hasn't been sent.
+        public var canDelete: Bool {
+            if case .waiting(let letter) = self { return !letter.mayBeSent }
+            return true
+        }
+    }
+
+    public struct OpenLetter: Equatable, Sendable {
+        public fileprivate(set) var row: Row
+        /// Markdown.
+        public let body: String
+    }
+
+    /// The mailbox in the main pane. Nil if the notes are there.
+    public internal(set) var shown: LetterMailbox? {
+        didSet {
+            closeLetter()
+            if shown != oldValue { selection = nil }
+        }
+    }
+    private var inbox: [LetterEntry] = []
+    private var sent: [LetterEntry] = []
+    /// Oldest first.
+    var waiting: [WaitingLetter] = [] {
+        didSet { if waiting != oldValue { keepPlace(from: rows(waiting: oldValue)) } }
+    }
+    /// How many letters in the Inbox haven't been read.
+    public private(set) var unreadCount = 0
+    /// Everyone the user has written to or got a letter from, by name.
+    public private(set) var contacts: [Contact] = []
+    /// The highlighted row. While a letter is open, that one's.
+    public private(set) var selection: UUID?
+    public private(set) var openLetter: OpenLetter?
+    /// What the user has been asked about deleting.
+    public private(set) var pendingDeletion: Row?
+    public var errorMessage: String?
+
+    /// Called after the user changed something that other Macs should know.
+    @ObservationIgnored var onChange: () -> Void = {}
+    /// Called after a sync may have changed letters or contacts.
+    @ObservationIgnored var onSync: () -> Void = {}
+    /// These two reach the letters that haven't been sent.
+    @ObservationIgnored var readWaiting: (UUID) throws -> String = { _ in throw LettersError.NotFound }
+    @ObservationIgnored var discardWaiting: (UUID) throws -> Void = { _ in throw LettersError.NotFound }
+
+    @ObservationIgnored private let vault: any VaultProtocol
+
+    init(vault: any VaultProtocol) {
+        self.vault = vault
+        reload()
+    }
+
+    /// The rows of the shown list, newest first.
+    public var rows: [Row] { rows(waiting: waiting) }
+
+    private func rows(waiting: [WaitingLetter]) -> [Row] {
+        switch shown {
+        case .inbox: inbox.map(Row.letter)
+        case .sent: waiting.reversed().map(Row.waiting) + sent.map(Row.letter)
+        case nil: []
+        }
+    }
+
+    /// Reads the letters and contacts again. An open letter that was deleted on another Mac
+    /// closes.
+    func reload() {
+        let old = rows
+        do {
+            inbox = try vault.letters(mailbox: .inbox)
+            sent = try vault.letters(mailbox: .sent)
+            contacts = try vault.contacts()
+            unreadCount = Int(try vault.unreadLetters())
+        } catch VaultError.Closed {
+            // The notes are moving to another key, and a new model comes after that.
+        } catch {
+            errorMessage = NotesModel.describe(error)
+        }
+        keepPlace(from: old)
+    }
+
+    /// Follows a change of the rows. If the highlighted one is gone, highlights the one that
+    /// took its place.
+    private func keepPlace(from old: [Row]) {
+        let rows = rows
+        if let open = openLetter {
+            if let row = rows.first(where: { $0.id == open.row.id }) {
+                if row != open.row { openLetter?.row = row }
+            } else {
+                openLetter = nil
+            }
+        }
+        guard let selection, !rows.contains(where: { $0.id == selection }) else { return }
+        let position = old.firstIndex { $0.id == selection } ?? 0
+        self.selection = rows.isEmpty ? nil : rows[min(position, rows.count - 1)].id
+    }
+
+    // MARK: Reading
+
+    /// Moves the highlight by `offset` rows, stopping at the ends of the list.
+    public func moveSelection(by offset: Int) {
+        let rows = rows
+        guard openLetter == nil, !rows.isEmpty else { return }
+        let last = rows.count - 1
+        let current = rows.firstIndex { $0.id == selection } ?? (offset > 0 ? -1 : last + 1)
+        selection = rows[min(max(current + offset, 0), last)].id
+    }
+
+    /// Opens a letter of the shown list. That marks it as read.
+    public func open(_ id: UUID) {
+        guard let row = rows.first(where: { $0.id == id }) else { return }
+        do {
+            switch row {
+            case .letter:
+                openLetter = OpenLetter(row: row, body: try vault.letter(id: id).body)
+            case .waiting:
+                openLetter = OpenLetter(row: row, body: try readWaiting(id))
+            }
+            selection = id
+        } catch {
+            errorMessage = Self.describe(error)
+            reload()
+            return
+        }
+        // If this fails, the letter only stays marked.
+        if row.isUnread, (try? vault.markLetterRead(id: id)) != nil {
+            reload()
+            onChange()
+        }
+    }
+
+    public func closeLetter() {
+        if openLetter != nil { openLetter = nil }
+    }
+
+    // MARK: Deleting
+
+    /// The row that the Delete command applies to.
+    public var target: Row? {
+        openLetter?.row ?? rows.first { $0.id == selection }
+    }
+
+    /// Asks the user to confirm deleting a letter, or taking back one that hasn't been sent.
+    public func requestDeletion(of row: Row) {
+        if row.canDelete { pendingDeletion = row }
+    }
+
+    public func cancelDeletion() { pendingDeletion = nil }
+
+    public func confirmDeletion() {
+        guard let row = pendingDeletion else { return }
+        pendingDeletion = nil
+        do {
+            switch row {
+            case .letter:
+                try vault.deleteLetter(id: row.id)
+                reload()
+                onChange()
+            case .waiting:
+                try discardWaiting(row.id)
+            }
+        } catch VaultError.NotFound {
+            // Another Mac was faster.
+            reload()
+        } catch {
+            errorMessage = Self.describe(error)
+        }
+    }
+
+    private static func describe(_ error: any Error) -> String {
+        (error as? LettersError)?.message ?? NotesModel.describe(error)
+    }
+}

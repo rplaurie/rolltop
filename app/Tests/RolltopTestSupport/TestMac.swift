@@ -9,6 +9,7 @@ final class TestMac {
 
     private let directory: TemporaryDirectory
     private let settings: SettingsDomain
+    var defaults: UserDefaults { settings.defaults }
     let keys: MemoryKeyStore
     let store: MemoryAccountStore
     let client: FakeClient
@@ -22,6 +23,19 @@ final class TestMac {
     private(set) lazy var sync = SyncModel(
         app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: 1...1
     )
+    let mail = FakeLetters()
+    /// Gives the letters of a session. Set this before `letters` is used.
+    lazy var makeLetters: (Vault, AccountSession) -> (any LettersProtocol)? = { [mail] _, _ in mail }
+    /// Nothing is exchanged until a test uses this.
+    private(set) lazy var letters: LettersModel = {
+        let letters = LettersModel(
+            app: app, account: flow.account, sync: sync, make: { [unowned self] in makeLetters($0, $1) },
+            scheduler: scheduler, defaults: settings.defaults, jitter: 1...1
+        )
+        flow.letters = letters
+        return letters
+    }()
+    private(set) lazy var composer = LetterComposer(app: app, letters: letters, scheduler: scheduler)
     private let clientInUse: any AccountClientProtocol
     private let wrapper: any PasswordWrapper
 

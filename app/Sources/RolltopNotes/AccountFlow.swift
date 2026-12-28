@@ -46,6 +46,8 @@ public final class AccountFlow {
     public static let newPasswordMinimum = Int(newPasswordMinChars())
 
     public let account: AccountModel
+    /// For turning off letters while signing out.
+    public weak var letters: LettersModel?
     /// Nil while the window is closed.
     public private(set) var screen: Screen?
 
@@ -59,6 +61,9 @@ public final class AccountFlow {
     public var words: [String] = []
     /// Which words those are, counted from 1.
     public private(set) var wordPositions: [Int] = []
+
+    /// Whether signing out also turns off letters on this Mac. That takes the password.
+    public var turnsOffLetters = false
 
     public private(set) var failure: String?
     /// The field that `failure` is about, if it's about one.
@@ -206,7 +211,11 @@ public final class AccountFlow {
                 try await account.changePassword(current: password, new: newPassword)
             }
         case .signOut:
-            run(then: .done(.signedOut)) { [self] () async throws(AccountFailure) in try await account.signOut() }
+            guard !turnsOffLetters || isPasswordTyped() else { return }
+            run(then: .done(.signedOut)) { [self] () async throws(AccountFailure) in
+                if turnsOffLetters { try await turnOffLetters() }
+                try await account.signOut()
+            }
         case .turnOnLock:
             guard isPasswordTyped() else { return }
             run(then: .done(.lockOn)) { [self] () async throws(AccountFailure) in try await account.turnOnLock(password: password) }
@@ -215,6 +224,14 @@ public final class AccountFlow {
             run(then: .done(.lockOff)) { [self] () async throws(AccountFailure) in try await account.turnOffLock(password: password) }
         case .done:
             break
+        }
+    }
+
+    private func turnOffLetters() async throws(AccountFailure) {
+        do {
+            try await letters?.turnOffHere(password: password)
+        } catch {
+            throw .letters(error)
         }
     }
 
@@ -288,6 +305,8 @@ public final class AccountFlow {
         case (.confirmation, _):
             accountMayExist = false
             fail("Your account wasn’t created. \(failure.message) You can try again with the same recovery key. If you stop now, those words are of no use.")
+        case (.signOut, .letters(.WrongPassword)):
+            fail(failure.message, in: .password)
         case (.changePassword, .account(.WrongPassword)):
             fail("The current password is wrong.", in: .password)
         case (.turnOnLock, .account(.WrongPassword)), (.turnOffLock, .vault(.wrongPassword)):
@@ -338,6 +357,7 @@ public final class AccountFlow {
         words = []
         wordPositions = []
         accountMayExist = false
+        turnsOffLetters = false
     }
 
     private func clearPasswords() {

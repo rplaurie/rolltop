@@ -27,6 +27,7 @@ struct SidebarView: View {
             }
             Section {
                 Label { Text("Inbox").rowTitleColor() } icon: { Image(systemName: "tray") }
+                    .badge(unreadCount)
                     .tag(SidebarItem.inbox)
                 Label { Text("Sent").rowTitleColor() } icon: { Image(systemName: "paperplane") }
                     .tag(SidebarItem.sent)
@@ -52,6 +53,12 @@ struct SidebarView: View {
             focusedPane.wrappedValue = .noteList
             return true
         }
+    }
+
+    private var unreadCount: Text? {
+        let count = model.mailbox.unreadCount
+        guard count > 0 else { return nil }
+        return Text("\(count)").foregroundStyle(Color(nsColor: Palette.text)).accessibilityLabel(count == 1 ? "1 unread letter" : "\(count) unread letters")
     }
 
     private func sectionTitle(_ title: String) -> some View {

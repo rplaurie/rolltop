@@ -1,0 +1,331 @@
+import Foundation
+import RolltopCore
+@testable import RolltopNotes
+@testable import RolltopTestSupport
+import Synchronization
+import Testing
+
+/// When letters are exchanged and what the app says about them, with a stand-in for the core.
+@MainActor
+@Suite struct LettersModelTests {
+    private let mac: TestMac
+    private let scheduler = ManualScheduler()
+    private var mail: FakeLetters { mac.mail }
+    private var letters: LettersModel { mac.letters }
+    private var account: AccountModel { mac.flow.account }
+    private var exchanges: Int { mail.exchanges.withLock { $0 } }
+
+    init() throws {
+        mac = try TestMac()
+        mac.scheduler = scheduler
+    }
+
+    /// The app has opened on a Mac that is signed in, and the first exchange is done.
+    private func launch(_ report: LettersReport = lettersReport()) async throws {
+        mac.store.session = session("token")
+        answer(report)
+        _ = letters
+        try account.restore()
+        try await idle()
+        #expect(exchanges == 1)
+    }
+
+    private func answer(_ report: LettersReport) { mail.onExchange = { _, _ in report } }
+    private func idle() async throws { try await mac.wait { !letters.isExchanging } }
+
+    private func advance(_ time: Duration) async throws {
+        scheduler.advance(by: time)
+        try await idle()
+    }
+
+    // MARK: When
+
+    @Test func withoutAnAccountNothingHappens() async throws {
+        _ = letters
+        try account.restore()
+        letters.macDidWake()
+        letters.networkDidChange(isOnline: false)
+        letters.networkDidChange(isOnline: true)
+        try await advance(.seconds(3600))
+        #expect(exchanges == 0)
+        #expect(letters.notices(for: .inbox) == [.noAccount])
+        #expect(!letters.needsPassword)
+        #expect(throws: LettersError.SignedOut) { try letters.write(to: .contact(id: UUID()), title: "", body: "") }
+    }
+
+    @Test func liveNewsTheNetworkAndWakingUp() async throws {
+        let live = FakeLive()
+        mac.connect = { _ in live }
+        try await launch()
+        live.send(.lookForNews(records: false, letters: true))
+        try await mac.wait { exchanges == 2 }
+        live.send(.lookForNews(records: true, letters: false))
+        try await mac.wait { mac.client.syncs.withLock { $0 } == 2 }
+        try await idle()
+        #expect(exchanges == 2)
+        letters.macDidWake()
+        try await idle()
+        letters.networkDidChange(isOnline: true)
+        letters.networkDidChange(isOnline: false)
+        try await idle()
+        #expect(exchanges == 3)
+        letters.networkDidChange(isOnline: true)
+        try await idle()
+        #expect(exchanges == 4)
+    }
+
+    @Test func errorsAreTriedAgainMoreAndMoreSlowly() async throws {
+        try await launch(lettersReport(.Offline(message: "")))
+        try await advance(.seconds(4))
+        #expect(exchanges == 1)
+        try await advance(.seconds(1))
+        #expect(exchanges == 2)
+        try await advance(.seconds(9))
+        #expect(exchanges == 2)
+        try await advance(.seconds(1))
+        #expect(exchanges == 3)
+        // Still online, as far as the Mac knows, but this may have helped.
+        letters.networkDidChange(isOnline: true)
+        try await idle()
+        #expect(exchanges == 4)
+    }
+
+    @Test func aRateLimitIsKept() async throws {
+        try await launch(lettersReport(.RateLimited(retryAfterSeconds: 60)))
+        letters.macDidWake()
+        letters.networkDidChange(isOnline: false)
+        letters.networkDidChange(isOnline: true)
+        try await advance(.seconds(59))
+        #expect(exchanges == 1)
+        answer(lettersReport())
+        try await advance(.seconds(2))
+        #expect(exchanges == 2)
+    }
+
+    @Test func aLetterThatHasToWaitIsTriedAgainInTime() async throws {
+        mail.waiting = [waitingLetter(status: .tooManyTries(until: .now.addingTimeInterval(600)))]
+        try await launch()
+        try await advance(.seconds(590))
+        #expect(exchanges == 1)
+        try await advance(.seconds(12))
+        #expect(exchanges == 2)
+    }
+
+    @Test func aDeadSessionIsLeftAloneUntilTheUserSignsIn() async throws {
+        try await launch(lettersReport(.SignedOut))
+        letters.macDidWake()
+        try await advance(.seconds(3600))
+        #expect(exchanges == 1)
+        #expect(letters.notices(for: .sent) == [.signedOut])
+        answer(lettersReport())
+        try await account.signIn(name: "Ada", address: "address", password: "password")
+        try await mac.wait { exchanges > 1 }
+        try await idle()
+        #expect(letters.problem == nil)
+    }
+
+    /// Otherwise its letters would go to the other account.
+    @Test func anExchangeStopsBeforeTheVaultGetsAnotherKey() async throws {
+        try await launch()
+        let gate = Gate(), observers = Mutex<[any SyncObserver]>([])
+        mail.onExchange = { _, observer in
+            observers.withLock { $0.append(observer) }
+            await gate.wait()
+            return lettersReport(.TooManyMacs)
+        }
+        letters.macDidWake()
+        try await mac.wait { observers.withLock { $0.count } == 1 }
+        mac.client.accountID = "other"
+        var wasStopped: Bool?
+        mac.client.duringSignIn = { #expect(observers.withLock { !$0[0].shouldStop() }) }
+        let onChange = account.onChange
+        account.onChange = {
+            onChange()
+            if account.session == nil, wasStopped == nil { wasStopped = observers.withLock { $0[0].shouldStop() } }
+        }
+        try await account.signIn(name: "Ben", address: "address", password: "password")
+        #expect(wasStopped == true)
+        #expect(mac.keys.key == accountKey)
+        gate.open()
+        try await idle()
+    }
+
+    @Test func whatOneAccountHadIsGoneForTheNext() async throws {
+        mail.changes = [FakeKeyChange(name: "Ben")]
+        mail.waiting = [waitingLetter()]
+        try await launch(lettersReport(addedMacs: [2]))
+        #expect(letters.notices(for: .inbox) == [.addedMacs([2]), .keyChanged(name: "Ben", index: 0)])
+        mac.app.notes?.selectSidebar(.sent)
+        #expect(mac.app.notes?.mailbox.rows.count == 1)
+        try await account.signOut()
+        #expect(letters.waiting.isEmpty)
+        #expect(mac.app.notes?.mailbox.rows.isEmpty == true)
+        #expect(letters.notices(for: .inbox) == [.noAccount])
+    }
+
+    @Test func nothingIsExchangedWhileTheNotesAreLocked() async throws {
+        _ = letters
+        try await account.signIn(name: "Ada", address: "address", password: "password")
+        try await account.turnOnLock(password: "password")
+        try await idle()
+        mail.changes = [FakeKeyChange(name: "Ben")]
+        let gate = Gate(), observers = Mutex<[any SyncObserver]>([])
+        mail.onExchange = { _, observer in
+            observers.withLock { $0.append(observer) }
+            await gate.wait()
+            return lettersReport(.Vault(message: "closed"))
+        }
+        letters.macDidWake()
+        try await mac.wait { observers.withLock { $0.count } == 1 }
+        let waiting = try letters.write(to: .person(name: "Ben", address: "address"), title: "Hello", body: "# Hello")
+        letters.sheet = .macs
+
+        // In the middle of an exchange.
+        try account.lockNow()
+        #expect(observers.withLock { $0[0].shouldStop() })
+        #expect(letters.waiting.isEmpty && letters.keyChanges.isEmpty && letters.macs.isEmpty)
+        #expect(letters.sheet == nil)
+        #expect(letters.unreadCount == 0)
+        gate.open()
+        try await idle()
+        let before = exchanges
+        letters.macDidWake()
+        letters.networkDidChange(isOnline: false)
+        letters.networkDidChange(isOnline: true)
+        try await advance(.seconds(3600))
+        #expect(exchanges == before)
+        #expect(letters.problem == nil)
+
+        mail.onExchange = { _, _ in lettersReport() }
+        #expect(await mac.flow.unlock(password: "password") == nil)
+        #expect(letters.waiting.map(\.id) == [waiting])
+        try await idle()
+        #expect(exchanges == before + 1)
+    }
+
+    // MARK: Passwords and Macs
+
+    @Test func turningOnLetters() async throws {
+        mail.list = []
+        try await launch(lettersReport(.NeedsPassword))
+        #expect(letters.needsPassword)
+        #expect(letters.sheet == nil)
+        try await advance(.seconds(3600))
+        #expect(exchanges == 1)
+        mail.passwordError = .WrongPassword
+        await #expect(throws: LettersError.WrongPassword) { try await letters.turnOn(password: "wrong") }
+        mail.passwordError = nil
+        await #expect(throws: LettersError.NeedsPassword) { try await letters.turnOn(password: "right") }
+        mail.onExchange = { letters, _ in
+            letters.list = [MacWithLetters(number: 1, isThisMac: true)]
+            return lettersReport()
+        }
+        try await letters.turnOn(password: "right")
+        #expect(letters.isTurnedOn && !letters.needsPassword)
+        #expect(letters.notices(for: .inbox).isEmpty)
+    }
+
+    @Test func aNewMacIsShownUntilTheUserHasSeenIt() async throws {
+        try await launch(lettersReport(addedMacs: [3, 2]))
+        answer(lettersReport())
+        letters.macDidWake()
+        try await idle()
+        #expect(letters.notices(for: .inbox) == [.addedMacs([2, 3])])
+        #expect(letters.notices(for: .sent) == [.addedMacs([2, 3])])
+        // After a relaunch.
+        let sync = mac.sync
+        let next = LettersModel(app: mac.app, account: account, sync: sync, make: { [mail] _, _ in mail }, scheduler: scheduler, defaults: mac.defaults)
+        account.onChange()
+        #expect(next.notices(for: .inbox) == [.addedMacs([2, 3])])
+        try await letters.removeMac(3, password: "password")
+        #expect(mail.removed == [3])
+        #expect(letters.notices(for: .inbox) == [.addedMacs([2])])
+        letters.dismissAddedMacs()
+        #expect(letters.notices(for: .inbox).isEmpty)
+    }
+
+    @Test func signingOutCanTurnOffLetters() async throws {
+        try await launch()
+        let flow = mac.flow
+        flow.open(.signOut)
+        flow.turnsOffLetters = true
+        flow.submit()
+        #expect(flow.failedField == .password)
+        mail.passwordError = .WrongPassword
+        flow.password = "wrong"
+        flow.submit()
+        await mac.waitUntilIdle()
+        #expect(flow.failure == "The password is wrong.")
+        #expect(flow.failedField == .password)
+        mail.passwordError = .Offline(message: "")
+        flow.submit()
+        await mac.waitUntilIdle()
+        #expect(flow.failure?.contains("still signed in") == true)
+        #expect(letters.hasAccount)
+        mail.passwordError = nil
+        // The failed attempts are followed by an exchange.
+        try await mac.wait { !letters.isExchanging }
+        let before = exchanges
+        flow.submit()
+        await mac.waitUntilIdle()
+        #expect(flow.screen == .done(.signedOut))
+        #expect(mail.removed == [1])
+        #expect(!letters.hasAccount)
+        // Nothing may turn them on again.
+        #expect(exchanges == before)
+        #expect(!flow.turnsOffLetters)
+    }
+
+    // MARK: What it says
+
+    @Test func acceptingAKeySendsWhatWaited() async throws {
+        let change = FakeKeyChange(name: "Ben")
+        mail.changes = [change]
+        mail.waiting = [waitingLetter(status: .keyChanged)]
+        try await launch()
+        #expect(letters.status(of: letters.waiting[0]).contains("The key of “Ben” has changed"))
+        #expect(letters.waiting.count == 1)
+        mail.onExchange = { letters, _ in
+            letters.waiting = []
+            return lettersReport()
+        }
+        try letters.accept(change)
+        try await idle()
+        #expect(letters.keyChanges.isEmpty && letters.waiting.isEmpty)
+        #expect(throws: LettersError.NotFound) { try letters.accept(change) }
+    }
+
+    @Test func aKeyThatAnotherMacAcceptedStartsAnExchange() async throws {
+        mail.changes = [FakeKeyChange(name: "Ben")]
+        try await launch()
+        mac.app.notes?.takeInSyncedChanges()
+        try await idle()
+        #expect(exchanges == 1)
+        mail.changes = []
+        mac.app.notes?.takeInSyncedChanges()
+        try await idle()
+        #expect(exchanges == 2)
+    }
+
+    @Test func everyStatusSaysWhatHappensNext() async throws {
+        try await launch(lettersReport(.Offline(message: "")))
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = try #require(TimeZone(identifier: "Europe/London"))
+        let now = try Date("2026-03-10T22:00:00Z", strategy: .iso8601)
+        let dates = NoteDates(now: now, calendar: calendar, locale: Locale(identifier: "en_GB"))
+        func status(_ status: LetterStatus) -> String { letters.status(of: waitingLetter(status: status), dates: dates) }
+        #expect(status(.tooManyTries(until: now.addingTimeInterval(1800))) == "Not sent yet, after too many tries. Rolltop tries again at 22:30.")
+        #expect(status(.mailboxFull(until: now.addingTimeInterval(3 * 3600))).hasSuffix("tries again tomorrow at 01:00."))
+        #expect(status(.tooManyTries(until: now)).hasSuffix("tries again in a moment."))
+        #expect(status(.noSuchPerson).contains("Nobody has this name and address"))
+        #expect(status(.waiting).contains("when you’re online"))
+    }
+
+    @Test func lettersThatCannotBeShownAreCounted() async throws {
+        try await launch(lettersReport(unverified: 2, malformed: 1))
+        #expect(letters.notices(for: .inbox) == [.unverified(2), .malformed(1)])
+        #expect(letters.notices(for: .sent).isEmpty)
+        letters.dismissMalformed()
+        #expect(letters.notices(for: .inbox) == [.unverified(2)])
+    }
+}

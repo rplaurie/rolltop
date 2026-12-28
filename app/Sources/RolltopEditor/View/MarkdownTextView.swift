@@ -164,6 +164,7 @@ open class MarkdownTextView: NSTextView {
 
     /// Applies a toolbar or shortcut command to the current selection.
     public func perform(_ command: EditorCommand) {
+        guard isEditable else { return }
         var suggestedURL: String?
         if command == .link {
             suggestedURL = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -180,7 +181,7 @@ open class MarkdownTextView: NSTextView {
     /// Replaces text through the normal editing path, so it's undoable and the
     /// delegate hears about it.
     public func apply(_ edit: TextEdit) {
-        guard let textStorage, shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
+        guard isEditable, let textStorage, shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
         textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
         didChangeText()
         setSelectedRange(edit.selection)
@@ -188,7 +189,7 @@ open class MarkdownTextView: NSTextView {
     }
 
     open override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if window?.firstResponder === self, let command = Self.command(for: event) {
+        if isEditable, window?.firstResponder === self, let command = Self.command(for: event) {
             perform(command)
             return true
         }

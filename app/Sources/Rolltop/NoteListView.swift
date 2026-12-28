@@ -12,6 +12,8 @@ struct NoteListView: View {
     /// The editor's look. The list shares its font and the place of its text.
     let style: EditorStyle
     var focusedPane: FocusState<Pane?>.Binding
+    /// Sends a note as a letter. Nil without letters.
+    var send: ((UUID) -> Void)?
     /// Decides which dates are "today". Changes at midnight.
     @State private var now = Date.now
 
@@ -39,7 +41,8 @@ struct NoteListView: View {
                             note: note,
                             dates: NoteDates(now: now).descriptions(of: note),
                             font: font,
-                            isSelected: note.id == model.listSelection
+                            isSelected: note.id == model.listSelection,
+                            send: send
                         )
                     }
                 }
@@ -64,7 +67,8 @@ struct NoteListView: View {
         .overlay {
             switch EmptyNoteList(model) {
             case .newNoteButton: NewNoteButton(model: model, font: font)
-            case .message(let headline, let hint): emptyMessage(headline, hint)
+            case .message(let headline, let hint):
+                EmptyMessage(headline: headline, hint: hint, font: font).allowsHitTesting(false)
             case nil: EmptyView()
             }
         }
@@ -119,12 +123,19 @@ struct NoteListView: View {
         case .allNotes: return "All Notes"
         case .recentNotes: return "Recent Notes"
         case .folder: return model.selectedFolderTitle
-        case .inbox: return "Inbox"
-        case .sent: return "Sent"
+        // `MailboxView` has these.
+        case .inbox, .sent: return ""
         }
     }
+}
 
-    private func emptyMessage(_ headline: String, _ hint: String) -> some View {
+/// What a list says in place of rows.
+struct EmptyMessage: View {
+    let headline: String
+    let hint: String
+    let font: EditorFont
+
+    var body: some View {
         VStack(spacing: 8) {
             Text(headline)
                 .font(Font(font.font(size: 19)))
@@ -132,16 +143,38 @@ struct NoteListView: View {
             Text(hint)
                 .font(Font(font.font(size: 14)))
                 .foregroundStyle(Color(nsColor: Palette.secondaryText))
-                .lineLimit(2)
+                .frame(maxWidth: 440)
         }
         .multilineTextAlignment(.center)
         .padding(.horizontal, 48)
-        .allowsHitTesting(false)
+    }
+}
+
+extension View {
+    /// Gives the content of a list row its space and the highlight behind it.
+    func paperRow(isSelected: Bool) -> some View { modifier(PaperRow(isSelected: isSelected)) }
+}
+
+private struct PaperRow: ViewModifier {
+    let isSelected: Bool
+    @State private var isHovered = false
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.horizontal, NoteRow.inset)
+            .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+            .background {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color(nsColor: Palette.selection))
+                    .opacity(isSelected ? 1 : isHovered ? 0.5 : 0)
+            }
+            .contentShape(Rectangle())
+            .onHover { isHovered = $0 }
     }
 }
 
 /// A note's title with its dates below it.
-private struct NoteRow: View {
+struct NoteRow: View {
     static let inset: CGFloat = 16
 
     let model: NotesModel
@@ -149,7 +182,7 @@ private struct NoteRow: View {
     let dates: [String]
     let font: EditorFont
     let isSelected: Bool
-    @State private var isHovered = false
+    let send: ((UUID) -> Void)?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -173,21 +206,14 @@ private struct NoteRow: View {
                 .lineLimit(1)
             }
         }
-        .padding(.horizontal, Self.inset)
-        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
-        .background {
-            RoundedRectangle(cornerRadius: 10)
-                .fill(Color(nsColor: Palette.selection))
-                .opacity(isSelected ? 1 : isHovered ? 0.5 : 0)
-        }
-        .contentShape(Rectangle())
-        .onHover { isHovered = $0 }
+        .paperRow(isSelected: isSelected)
         .onTapGesture { if model.renamingID != note.id { model.openNote(note.id) } }
         .onDrag { DraggedEntry.provider(for: note.id) } preview: { Text(displayTitle(note.title)).lineLimit(1).padding(8) }
         .contextMenu {
             Button("Open") { model.openNote(note.id) }
             Button("Rename") { model.beginRenaming(note.id) }
             MoveMenu(model: model, noteID: note.id)
+            if let send { Button("Send…") { send(note.id) } }
             Button("Delete…", role: .destructive) { model.requestDeletion(of: note.id) }
         }
         .accessibilityElement(children: model.renamingID == note.id ? .contain : .combine)

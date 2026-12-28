@@ -35,7 +35,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
 | `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
-| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window and of two Macs that sync. |
+| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
@@ -199,7 +199,9 @@ The open note takes in a synced text as one step for undo, with the cursor and t
 
 ## Letters
 
-The Rust core sends and receives letters; the app has no screens for them yet. Swift uses `Letters` to write to someone, to exchange letters with the server, and to see what hasn't been sent and why. The Inbox, Sent and the contacts are records of the vault, so they sync like notes. Letters can't be edited. Reading or deleting one shows on the user's other Macs, and the other person isn't told.
+"Send…" on a note opens it in the letter window, addressed to a name and an address or to someone you've written to before. The Mailbox in the sidebar has the Inbox and Sent, where a letter that is still waiting shows why.
+
+The Rust core sends and receives letters. [`LettersModel`](app/Sources/RolltopNotes/LettersModel.swift) decides when the app exchanges them with the server, and has the number of unread letters. The Inbox, Sent and the contacts are records of the vault, so they sync like notes. Letters can't be edited. Reading or deleting one shows on the user's other Macs, and the other person isn't told.
 
 A Mac's private letter keys, its sessions and letters that haven't been sent are in a table of the vault that never syncs. They belong to one account: signing out keeps them, and another account on the same Mac gets its own. A Mac asks for the password once to turn on letters, which signing up or in already covers until the app quits.
 

@@ -49,6 +49,8 @@ public struct MarkdownEditor: NSViewRepresentable {
     /// without one is shown with it straight away, but `text` only changes with
     /// the first edit.
     public var hasTitle: Bool
+    /// Whether the text can be changed. If not, it can still be selected and copied.
+    public var isEditable: Bool
     /// Where the text column goes in the window. Nil centres it in the editor.
     public var placement: EditorPlacement?
 
@@ -58,6 +60,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         controller: MarkdownEditorController? = nil,
         takesFocus: Bool = false,
         hasTitle: Bool = false,
+        isEditable: Bool = true,
         placement: EditorPlacement? = nil
     ) {
         _text = text
@@ -65,6 +68,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         self.controller = controller
         self.takesFocus = takesFocus
         self.hasTitle = hasTitle
+        self.isEditable = isEditable
         self.placement = placement
     }
 
@@ -79,6 +83,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         textView.configure(style: style)
         textView.delegate = context.coordinator
         textView.hasTitle = hasTitle
+        textView.isEditable = isEditable
         textView.string = shownText
         // Moves the caret out of the title's mark.
         textView.setSelectedRange(textView.selectedRange())
