@@ -17,6 +17,12 @@ cargo run --quiet -p uniffi-bindgen -- \
   generate --library target/release/librolltop_ffi.a \
   --language swift --out-dir "$out"
 
+# SwiftPM doesn't notice when only the library changed, and would keep an app or
+# tests linked to the old one. A constant with its hash makes it link them again;
+# a comment wouldn't, because it doesn't change the compiled file.
+hash="$(shasum -a 256 target/release/librolltop_ffi.a | cut -d ' ' -f 1)"
+printf '\n/// The Rust library this file was generated from.\npublic let rustLibraryHash = "%s"\n' "$hash" >> "$out/RolltopCore.swift"
+
 # Copy only when changed, so SwiftPM doesn't rebuild on every run.
 install_if_changed() {
   mkdir -p "$(dirname "$2")"
