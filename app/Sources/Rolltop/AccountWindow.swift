@@ -51,8 +51,14 @@ struct AccountWindow: View {
         // Its fields are there only after this update.
         DispatchQueue.main.async {
             windowReader.turnOffSuggestions()
-            focus = firstFocus
+            moveFocus(to: firstFocus)
         }
+    }
+
+    /// Waits until the window is in front. Moving the focus in a window behind another,
+    /// for example when a slow server answers, takes it from the text field in front.
+    private func moveFocus(to place: Focus) {
+        windowReader.whenKey { focus = place }
     }
 
     private var scrollingContent: some View {
@@ -75,7 +81,7 @@ struct AccountWindow: View {
         AccessibilityNotification.Announcement(failure).post()
         // The message is there only after this update, and the fields work again.
         DispatchQueue.main.async {
-            focus = flow.failedField.map(Focus.field) ?? .mainButton
+            moveFocus(to: flow.failedField.map(Focus.field) ?? .mainButton)
             proxy.scrollTo(Self.failureID)
         }
     }
@@ -413,6 +419,8 @@ private struct WindowReader: NSViewRepresentable {
 
     final class ReaderView: NSView {
         var onOpen: () -> Void = {}
+        /// What `whenKey` still has to do.
+        private var waiting: (() -> Void)?
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
@@ -426,7 +434,25 @@ private struct WindowReader: NSViewRepresentable {
         }
 
         @objc private func windowBecameKey() {
-            if let window, window.firstResponder === window { onOpen() }
+            if waiting != nil {
+                // SwiftUI hears that the window is key at the same time as this.
+                DispatchQueue.main.async {
+                    if let waiting = self.waiting { self.whenKey(waiting) }
+                }
+            } else if let window, window.firstResponder === window {
+                onOpen()
+            }
+        }
+
+        /// Does `action` now if this is the key window, or when it next is. Only the
+        /// last action waits.
+        func whenKey(_ action: @escaping () -> Void) {
+            if window?.isKeyWindow == true {
+                waiting = nil
+                action()
+            } else {
+                waiting = action
+            }
         }
 
         /// Turns off macOS's suggestions in all text fields, so that it can't learn or

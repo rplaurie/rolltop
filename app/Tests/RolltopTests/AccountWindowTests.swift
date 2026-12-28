@@ -37,55 +37,76 @@ import Testing
             closing.count += 1
         }
         let window = try await KeyWindow.open(view, width: 500, height: 600)
-        try await waitForField(in: window)
+        // Every screen that these tests open starts in its first field.
+        try await waitForFocus(inField: 0, in: window)
         return window
     }
 
+    /// From top to bottom.
     private func fields(in window: NSWindow) -> [NSTextField] {
         func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
+        func top(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: nil).maxY }
         return all(in: window.contentView!).compactMap { $0 as? NSTextField }.filter(\.isEditable)
+            .sorted { top($0) > top($1) }
     }
 
-    /// Every screen that these tests open starts in a field.
-    private func waitForField(in window: KeyWindow) async throws {
-        for _ in 0..<200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
-        try await window.settle()
+    /// Waits until the keyboard types into the field at `index`, of `count` if the screen
+    /// before it has another number.
+    private func waitForFocus(inField index: Int, of count: Int? = nil, in window: KeyWindow) async throws {
+        try await wait("field \(index)", in: window) {
+            let fields = fields(in: window)
+            guard fields.indices.contains(index), fields.count == count ?? fields.count else { return false }
+            return (window.firstResponder as? NSTextView)?.delegate === fields[index]
+        }
     }
 
-    /// Types into the field that has the focus, as the keyboard does.
-    private func type(_ text: String, in window: KeyWindow) async throws {
-        try await waitForField(in: window)
-        let editor = try #require(window.firstResponder as? NSTextView, "\(String(describing: flow.screen)) \(text)")
+    /// Waits until the main button has the focus. SwiftUI draws it, so AppKit sees the
+    /// focus in the view around everything.
+    private func waitForFocusInButton(in window: KeyWindow) async throws {
+        try await wait("button", in: window) { window.firstResponder === window.contentView }
+    }
+
+    private func wait(_ what: String, in window: KeyWindow, until condition: () -> Bool) async throws {
+        do {
+            try await mac.wait(until: condition)
+        } catch {
+            Issue.record("No \(what) on \(String(describing: flow.screen)), focus: \(String(describing: window.firstResponder))")
+            throw error
+        }
+    }
+
+    /// Types into the field at `index` as the keyboard does, once it has the focus.
+    private func type(_ text: String, inField index: Int, in window: KeyWindow) async throws {
+        try await waitForFocus(inField: index, in: window)
+        let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText(text, replacementRange: editor.selectedRange())
-        try await window.settle()
     }
 
     @Test func signingUpWithTheKeyboard() async throws {
         let closing = Closing()
         let window = try await open(.signUp, closing: closing)
         defer { window.close() }
-        for text in ["Ada", "12 St James’s Square", "new password", "new password"] {
-            try await type(text, in: window)
-            if flow.repeatedPassword.isEmpty { try await window.press(.tab) }
+        for (index, text) in ["Ada", "12 St James’s Square", "new password", "new password"].enumerated() {
+            if index > 0 { try await window.press(.tab) }
+            try await type(text, inField: index, in: window)
         }
+        try await wait("typed password", in: window) { flow.repeatedPassword == "new password" }
         try await window.press(.return)
-        await mac.waitUntilIdle()
+        try await wait("recovery key", in: window) { flow.screen == .recoveryKey }
         #expect(mac.client.typed == ["Ada", "12 St James’s Square", "new password"])
-        #expect(flow.screen == .recoveryKey)
-        try await window.settle()
+        try await waitForFocusInButton(in: window)
         try await window.press(.return)
-        #expect(flow.screen == .confirmation)
-        try await window.settle()
-        for position in flow.wordPositions {
-            try await type("word\(position)", in: window)
-            if flow.words.last == "" { try await window.press(.tab) }
+        try await wait("confirmation", in: window) { flow.screen == .confirmation }
+        for (index, position) in flow.wordPositions.enumerated() {
+            if index > 0 { try await window.press(.tab) }
+            try await type("word\(position)", inField: index, in: window)
         }
+        try await wait("typed words", in: window) { flow.words == flow.wordPositions.map { "word\($0)" } }
         try await window.press(.return)
-        await mac.waitUntilIdle()
-        #expect(flow.screen == .done(.signedUp))
-        try await window.settle()
+        try await wait("end", in: window) { flow.screen == .done(.signedUp) }
+        try await waitForFocusInButton(in: window)
         try await window.press(.return)
-        #expect(closing.count == 1)
+        try await wait("closing", in: window) { closing.count == 1 }
         #expect(closing.questions.isEmpty)
         #expect(flow.screen == nil)
     }
@@ -94,9 +115,9 @@ import Testing
         let window = try await open(.signIn)
         defer { window.close() }
         try await window.press(.return)
-        #expect(flow.failedField == .password)
-        try await type("secret", in: window)
-        #expect(flow.password == "secret")
+        try await wait("failure", in: window) { flow.failedField == .password }
+        try await type("secret", inField: 2, in: window)
+        try await wait("typed password", in: window) { flow.password == "secret" }
     }
 
     @Test func closingAsksOnlyWhileARecoveryKeyWouldBeLost() async throws {
@@ -124,15 +145,45 @@ import Testing
     @Test func openingItAgainStartsInTheFirstField() async throws {
         let window = try await open(.signIn)
         defer { window.close() }
-        try await type("Ada", in: window)
+        try await type("Ada", inField: 0, in: window)
+        try await wait("typed name", in: window) { flow.name == "Ada" }
         #expect(window.delegate!.windowShouldClose!(window))
         window.close()
-        try await window.settle()
+        try await wait("empty window", in: window) { fields(in: window).isEmpty }
         flow.open(.signUp)
         try await window.showOffScreen()
+        try await waitForFocus(inField: 0, of: 4, in: window)
+        try await type("Grace", inField: 0, in: window)
+        try await wait("typed name", in: window) { flow.name == "Grace" }
+    }
+
+    /// A slow server can answer while the user already types in another window.
+    @Test func aNewScreenLeavesTheFocusInTheWindowInFront() async throws {
+        struct Search: View {
+            @State private var text = ""
+            @FocusState private var isFocused: Bool
+            var body: some View {
+                TextField("Search", text: $text).focused($isFocused).onAppear { isFocused = true }
+            }
+        }
+        let window = try await open(.signIn)
+        defer { window.close() }
+        // Only one can be open, and a closed one is behind the others too.
+        window.close()
+        let front = try await KeyWindow.open(Search(), width: 300, height: 100)
+        defer { front.close() }
+        try await waitForFocus(inField: 0, in: front)
+        flow.change(to: .signUp)
+        try await wait("new screen", in: window) { fields(in: window).count == 4 }
+        // Long enough for the focus to move, if it does.
         try await window.settle()
-        try await type("Grace", in: window)
-        #expect(flow.name == "Grace")
+        try await front.settle()
+        #expect((front.firstResponder as? NSTextView)?.delegate === fields(in: front).first)
+        #expect(window.firstResponder === window)
+
+        front.close()
+        try await window.showOffScreen()
+        try await waitForFocus(inField: 0, of: 4, in: window)
     }
 
     @Test func escapeCancels() async throws {
@@ -140,7 +191,7 @@ import Testing
         let window = try await open(.signIn, closing: closing)
         defer { window.close() }
         try await window.press(.escape)
-        #expect(closing.count == 1)
+        try await wait("closing", in: window) { closing.count == 1 }
         #expect(flow.screen == nil)
     }
 
@@ -151,7 +202,7 @@ import Testing
         #expect(fields(in: window).map(\.contentType) == [.username, nil, .newPassword, .newPassword])
         #expect(fields(in: window).map { $0 is NSSecureTextField } == [false, false, true, true])
         flow.change(to: .signIn)
-        try await window.settle()
+        try await waitForFocus(inField: 0, of: 3, in: window)
         #expect(fields(in: window).map(\.contentType) == [.username, nil, .password])
         let address = fields(in: window)[1]
         #expect(!address.isAutomaticTextCompletionEnabled)
