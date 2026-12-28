@@ -10,6 +10,7 @@ The product doc and technical plan live on the project's kban board (Documents).
 core/      Rust workspace: crypto, protocol, vault, sync, wire, ffi (UniFFI)
 app/       Swift package: SwiftUI app over the Rust core
 server/    Cloudflare Worker (workers-rs), Durable Objects, D1 migrations, download page
+licences/  licences of the fonts, emoji data and libraries Rolltop contains
 scripts/   build, bundle and test scripts
 ```
 
@@ -32,7 +33,8 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run build` | Builds a release `build/Rolltop.app`. Quit Rolltop first if you opened it from there. |
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), then `swift build` and `swift test` for the app. CI runs the same script. |
+| `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
@@ -115,6 +117,18 @@ Drag a note or folder onto a folder to move it there, or onto All Notes to move 
 The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither. Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.
 
 The font, text size, theme and sort order are ordinary preferences, saved in `UserDefaults`.
+
+## Licence
+
+Copyright © 2026 Rolltop contributors
+
+Rolltop is free software under the [GNU Affero General Public License, version 3 only](LICENSE) (`AGPL-3.0-only`). It comes with no warranty.
+
+Rolltop also contains work by others, under their own licences. [`licences/app.txt`](licences/app.txt) lists what is in the app and [`licences/server.txt`](licences/server.txt) what is in the Worker and the download page, with the full licence texts. The app's list and the AGPL ship inside the app; the About panel links to both.
+
+`bun run licences` writes both lists from Cargo's dependencies. `scripts/test.sh` fails if they are out of date, or if a new crate's licence isn't known to fit with the AGPL. If a merge or rebase conflicts in them, run it again instead of resolving the conflict by hand.
+
+When the repository has a public address, fill in `repository` in `core/Cargo.toml`. The About panel and the download page then link to it.
 
 ## Third-party data
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Adds the generated files to server/public, the folder the Worker serves: the
-# download page with the app's version, its icons, and the zipped app. `cf` runs this
+# download page with the app's version and a link to the source code, its icons, and the zipped app. `cf` runs this
 # before every dev, build and deploy.
 #
 # Fails if build/Rolltop-<version>.zip is missing, so a deploy can't publish a dead
@@ -28,7 +28,9 @@ else
   exit 1
 fi
 
-sed "s/{{version}}/$version/g" server/index.template.html > "$public/index.html"
+source_url="$(scripts/source-url.sh)"
+source_link="${source_url:+ <a href=\"$source_url\">Source code</a>}"
+sed -e "s/{{version}}/$version/g" -e "s|{{source}}|$source_link|" server/index.template.html > "$public/index.html"
 for size in 64 256 512; do
   sips -s format png -z "$size" "$size" app/Resources/AppIcon.icns --out "$public/icon-$size.png" >/dev/null
 done

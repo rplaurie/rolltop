@@ -16,8 +16,12 @@ cp "$bin_dir/Rolltop" "$app/Contents/MacOS/Rolltop"
 # SwiftPM resource bundles. EditorResources looks for them in Contents/Resources.
 cp -R "$bin_dir"/*.bundle "$app/Contents/Resources/"
 cp app/Resources/AppIcon.icns "$app/Contents/Resources/"
+# The About panel links to these.
+cp LICENSE "$app/Contents/Resources/Licence.txt"
+cp licences/app.txt "$app/Contents/Resources/Third-Party Licences.txt"
 
 version="$(scripts/app-version.sh)"
+source_url="$(scripts/source-url.sh)"
 
 cat > "$app/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -50,9 +54,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
     <true/>
     <key>NSPrincipalClass</key>
     <string>NSApplication</string>
+    <key>NSHumanReadableCopyright</key>
+    <string>Copyright © 2026 Rolltop contributors</string>
 </dict>
 </plist>
 PLIST
+if [[ -n "$source_url" ]]; then
+  plutil -insert RolltopSourceURL -string "$source_url" "$app/Contents/Info.plist"
+fi
 
 # Ad-hoc signature so the bundle's seal matches its contents. Not a Developer ID
 # signature; notarization comes later.

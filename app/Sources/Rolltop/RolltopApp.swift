@@ -14,6 +14,7 @@ struct RolltopApp: App {
         }
         .defaultSize(width: 1100, height: 720)
         .commands {
+            AboutCommands()
             NotesCommands(app: appDelegate.app)
             ZoomCommands(settings: appDelegate.settings)
             SortCommands(app: appDelegate.app)
