@@ -1,0 +1,118 @@
+import AppKit
+@testable import RolltopEditor
+import Testing
+
+/// Drives the real text view, without a window.
+@MainActor
+@Suite struct MarkdownTextViewBehaviour {
+    private func makeTextView(_ text: String) -> MarkdownTextView {
+        let textView = MarkdownTextView(usingTextLayoutManager: true)
+        textView.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
+        textView.configure(style: .standard)
+        textView.string = text
+        return textView
+    }
+
+    private func font(_ textView: MarkdownTextView, at index: Int) -> NSFont? {
+        textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont
+    }
+
+    private func color(_ textView: MarkdownTextView, at index: Int) -> NSColor? {
+        textView.textStorage?.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
+    }
+
+    @Test func usesTextKit2() {
+        #expect(makeTextView("").textLayoutManager != nil)
+    }
+
+    @Test func stylesWhileKeepingTheSource() {
+        let textView = makeTextView("# Title\n**bold** [l](https://x.com)")
+        #expect(textView.string == "# Title\n**bold** [l](https://x.com)")
+        let style = EditorStyle.standard
+        #expect(font(textView, at: 3)?.pointSize == style.headingFont(level: 1).pointSize)
+        #expect(font(textView, at: 10)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+        #expect(color(textView, at: 8) == style.syntaxColor)
+        #expect(textView.textStorage?.attribute(.markdownLinkDestination, at: 18, effectiveRange: nil) as? String == "https://x.com")
+
+        // Typing restyles the edited line.
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        textView.insertText("#", replacementRange: textView.selectedRange())
+        #expect(font(textView, at: 4)?.pointSize == style.headingFont(level: 2).pointSize)
+    }
+
+    @Test func centresAReadableColumn() {
+        let textView = makeTextView("text")
+        let style = EditorStyle.standard
+        let column = textView.bounds.width - 2 * textView.textContainerInset.width
+        let characters = (column - 2 * textView.textContainer!.lineFragmentPadding) / style.averageCharacterWidth
+        #expect(abs(characters - style.columnWidth) < 1)
+    }
+
+    @Test func commandsEditTheSource() {
+        let textView = makeTextView("hello world")
+        textView.setSelectedRange(NSRange(location: 6, length: 5))
+        textView.perform(.bold)
+        #expect(textView.string == "hello **world**")
+        #expect(textView.selectedRange() == NSRange(location: 8, length: 5))
+        textView.perform(.heading(2))
+        #expect(textView.string == "## hello **world**")
+    }
+
+    @Test func enterContinuesLists() {
+        let textView = makeTextView("- one")
+        textView.setSelectedRange(NSRange(location: 5, length: 0))
+        textView.insertNewline(nil)
+        #expect(textView.string == "- one\n- ")
+        textView.insertNewline(nil)
+        #expect(textView.string == "- one\n")
+    }
+
+    @Test func pastesRichTextAsMarkdown() throws {
+        let textView = makeTextView("x ")
+        textView.setSelectedRange(NSRange(location: 2, length: 0))
+        let rich = NSMutableAttributedString(string: "plain ", attributes: [.font: NSFont.systemFont(ofSize: 12)])
+        rich.append(NSAttributedString(string: "strong", attributes: [.font: NSFont.boldSystemFont(ofSize: 12)]))
+        let rtf = try #require(rich.rtf(from: NSRange(location: 0, length: rich.length)))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.declareTypes([.rtf, .string], owner: nil)
+        pasteboard.setData(rtf, forType: .rtf)
+        pasteboard.setString("plain strong", forType: .string)
+
+        #expect(textView.readSelection(from: pasteboard, type: .rtf))
+        #expect(textView.string == "x plain **strong**")
+    }
+
+    @Test func refusesImages() throws {
+        let textView = makeTextView("x")
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let image = NSImage(size: NSSize(width: 4, height: 4))
+        pasteboard.clearContents()
+        pasteboard.writeObjects([image])
+        #expect(textView.readablePasteboardTypes.allSatisfy { ![.tiff, .png, .fileURL].contains($0) })
+        #expect(pasteboard.availableType(from: textView.readablePasteboardTypes) == nil)
+        #expect(!textView.readSelection(from: pasteboard, type: .tiff))
+        #expect(textView.string == "x")
+    }
+
+    @Test func copiesOnlyTheSource() {
+        #expect(makeTextView("").writablePasteboardTypes == [.string])
+    }
+
+    @Test func shortcuts() {
+        func key(_ characters: String, _ modifiers: NSEvent.ModifierFlags) -> NSEvent {
+            NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0,
+                context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: false, keyCode: 0
+            )!
+        }
+        #expect(MarkdownTextView.command(for: key("b", .command)) == .bold)
+        #expect(MarkdownTextView.command(for: key("i", .command)) == .italic)
+        #expect(MarkdownTextView.command(for: key("k", .command)) == .link)
+        #expect(MarkdownTextView.command(for: key("2", .command)) == .heading(2))
+        #expect(MarkdownTextView.command(for: key("0", .command)) == .heading(0))
+        #expect(MarkdownTextView.command(for: key("b", [.command, .shift])) == nil)
+        #expect(MarkdownTextView.command(for: key("4", .command)) == nil)
+    }
+}

@@ -1,0 +1,84 @@
+import AppKit
+import SwiftUI
+
+/// Connects toolbar buttons and other UI to an editor's text view.
+@MainActor
+public final class MarkdownEditorController {
+    /// The editor's text view, once it's on screen. For features that extend
+    /// the editor, such as the emoji picker.
+    public internal(set) weak var textView: MarkdownTextView?
+
+    public init() {}
+
+    /// Applies a formatting command to the editor's selection.
+    public func perform(_ command: EditorCommand) {
+        guard let textView else { return }
+        textView.window?.makeFirstResponder(textView)
+        textView.perform(command)
+    }
+}
+
+/// A Markdown editor bound to a `String`. The string is always the Markdown
+/// source.
+public struct MarkdownEditor: NSViewRepresentable {
+    @Binding public var text: String
+    public var style: EditorStyle
+    public var controller: MarkdownEditorController?
+
+    public init(text: Binding<String>, style: EditorStyle = .standard, controller: MarkdownEditorController? = nil) {
+        _text = text
+        self.style = style
+        self.controller = controller
+    }
+
+    public func makeCoordinator() -> Coordinator {
+        Coordinator(text: $text)
+    }
+
+    public func makeNSView(context: Context) -> NSScrollView {
+        let textView = MarkdownTextView(usingTextLayoutManager: true)
+        textView.configure(style: style)
+        textView.delegate = context.coordinator
+        textView.string = text
+        textView.textStorage.map { textView.styler?.restyleAll($0) }
+
+        let scrollView = NSScrollView()
+        scrollView.hasVerticalScroller = true
+        scrollView.autohidesScrollers = true
+        scrollView.drawsBackground = false
+        scrollView.borderType = .noBorder
+        scrollView.documentView = textView
+        controller?.textView = textView
+        return scrollView
+    }
+
+    public func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.text = $text
+        guard let textView = scrollView.documentView as? MarkdownTextView else { return }
+        controller?.textView = textView
+        textView.setStyle(style)
+        if textView.string != text, !textView.hasMarkedText() {
+            let selection = textView.selectedRange()
+            textView.string = text
+            let length = (text as NSString).length
+            let location = min(selection.location, length)
+            textView.setSelectedRange(NSRange(location: location, length: min(selection.length, length - location)))
+        }
+    }
+
+    @MainActor
+    public final class Coordinator: NSObject, NSTextViewDelegate {
+        var text: Binding<String>
+
+        init(text: Binding<String>) {
+            self.text = text
+        }
+
+        public func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            if text.wrappedValue != textView.string {
+                text.wrappedValue = textView.string
+            }
+        }
+    }
+}

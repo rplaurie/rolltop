@@ -25,13 +25,20 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [.unsafeFlags(["-L", rustLibDir])]
         ),
+        // The Markdown note editor. Its parsing and editing logic is plain
+        // Swift, so RolltopEditorTests covers it without a UI.
+        .target(name: "RolltopEditor"),
         .executableTarget(
             name: "Rolltop",
-            dependencies: ["RolltopCore"]
+            dependencies: ["RolltopCore", "RolltopEditor"]
         ),
         .testTarget(
             name: "RolltopCoreTests",
             dependencies: ["RolltopCore"]
+        ),
+        .testTarget(
+            name: "RolltopEditorTests",
+            dependencies: ["RolltopEditor"]
         ),
     ]
 )
