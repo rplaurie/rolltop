@@ -1,0 +1,7 @@
+# Names used by the generated Swift bindings. They must match app/Package.swift
+# and app/Sources/RolltopCoreFFI/module.modulemap.
+[bindings.swift]
+module_name = "RolltopCore"
+ffi_module_name = "RolltopCoreFFI"
+ffi_module_filename = "RolltopCoreFFI"
+generate_module_map = false

@@ -1,0 +1,20 @@
+[package]
+name = "rolltop-server"
+description = "Rolltop backend: Cloudflare Worker, Durable Objects and D1."
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+publish = false
+
+[lib]
+# cdylib: the Wasm module worker-build packages. rlib: native `cargo test`.
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+worker = { version = "0.10", features = ["d1"] }
+
+[profile.release]
+lto = true
+codegen-units = 1

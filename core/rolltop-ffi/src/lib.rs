@@ -1,0 +1,22 @@
+//! UniFFI surface of the Rolltop core. Swift sees only what this crate exports.
+
+uniffi::setup_scaffolding!();
+
+/// Version of the Rust core, shown in the app.
+#[uniffi::export]
+pub fn core_version() -> String {
+    format!("rolltop-core {}", env!("CARGO_PKG_VERSION"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn core_version_includes_package_version() {
+        assert_eq!(
+            core_version(),
+            concat!("rolltop-core ", env!("CARGO_PKG_VERSION"))
+        );
+    }
+}

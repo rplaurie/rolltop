@@ -1,0 +1,26 @@
+[workspace]
+resolver = "3"
+members = [
+    "rolltop-crypto",
+    "rolltop-protocol",
+    "rolltop-vault",
+    "rolltop-sync",
+    "rolltop-wire",
+    "rolltop-ffi",
+    "uniffi-bindgen",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.85"
+license = "AGPL-3.0-only"
+publish = false
+
+[workspace.dependencies]
+rolltop-crypto = { path = "rolltop-crypto" }
+rolltop-protocol = { path = "rolltop-protocol" }
+rolltop-vault = { path = "rolltop-vault" }
+rolltop-sync = { path = "rolltop-sync" }
+rolltop-wire = { path = "rolltop-wire" }
+uniffi = "0.33"

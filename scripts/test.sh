@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Builds everything and runs all tests. Exits non-zero on the first failure.
+# Run from anywhere; paths are relative to the repository root.
+set -euo pipefail
+
+root="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$root"
+
+step() { printf '\n==> %s\n' "$*"; }
+
+step "core: cargo test"
+cargo test --manifest-path core/Cargo.toml --workspace --locked
+
+step "server: cargo test"
+cargo test --manifest-path server/Cargo.toml --locked
+
+step "server: worker-build"
+if ! command -v worker-build >/dev/null; then
+  echo "worker-build not found. Install it with:" >&2
+  echo "  rustup target add wasm32-unknown-unknown && cargo install worker-build --locked" >&2
+  exit 1
+fi
+(cd server && worker-build --release)
+
+step "core: build static library and Swift bindings"
+scripts/build-core.sh
+
+step "app: swift build"
+swift build --package-path app
+
+step "app: swift test"
+# With only the Command Line Tools installed, Swift Testing is present but not on
+# the default search paths. Xcode doesn't need these flags.
+swift_test_flags=()
+dev_dir="$(xcode-select -p 2>/dev/null || true)"
+if [[ "$dev_dir" == */CommandLineTools ]]; then
+  frameworks="$dev_dir/Library/Developer/Frameworks"
+  libs="$dev_dir/Library/Developer/usr/lib"
+  swift_test_flags=(
+    -Xswiftc -F -Xswiftc "$frameworks"
+    -Xlinker -rpath -Xlinker "$frameworks"
+    -Xlinker -rpath -Xlinker "$libs"
+  )
+fi
+swift test --package-path app ${swift_test_flags[@]+"${swift_test_flags[@]}"}
+
+step "All tests passed"
