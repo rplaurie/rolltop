@@ -1,0 +1,424 @@
+import AppKit
+import RolltopEditor
+import RolltopNotes
+import SwiftUI
+
+/// Signing up, signing in and the other things to do with an account. Everything in it
+/// grows with the text size of the notes.
+struct AccountWindow: View {
+    static let id = "account"
+    private static let failureID = "failure"
+
+    private enum Focus: Hashable {
+        case field(AccountFlow.Field)
+        case mainButton
+    }
+
+    @Bindable var flow: AccountFlow
+    let settings: AppearanceSettings
+    /// Asks before something unfinished is lost. Returns whether to stop.
+    var ask: (AccountFlow.Question) -> Bool = { askToStop($0, button: "Stop") }
+    let close: () -> Void
+    @FocusState private var focus: Focus?
+    @State private var contentHeight: CGFloat = 400
+    @State private var hasCopied = false
+    /// Whether the window is there. It can't give a field the focus before.
+    @State private var hasWindow = false
+    @State private var windowReader = WindowReader.ReaderView()
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            scrollingContent
+                .onChange(of: flow.failureCount) { showFailure(in: proxy) }
+        }
+        .frame(width: width, height: min(contentHeight, maximumHeight))
+        .font(Font(font.font(size: size)))
+        .foregroundStyle(Color(nsColor: Palette.text))
+        .onSubmit { flow.submit() }
+        .background(WindowCloseGuard(mayClose: stop))
+        .background(WindowReader(view: windowReader) { hasWindow = true })
+        .containerBackground(Color(nsColor: Palette.paper), for: .window)
+        .toolbarBackground(.hidden, for: .windowToolbar)
+        .onChange(of: flow.screen) {
+            hasCopied = false
+            startScreen()
+        }
+        .onChange(of: hasWindow, startScreen)
+        .onChange(of: flow.isWorking) {
+            if flow.isWorking { AccessibilityNotification.Announcement(progress).post() }
+        }
+    }
+
+    /// Puts the focus where a new screen starts.
+    private func startScreen() {
+        // Its fields are there only after this update.
+        DispatchQueue.main.async {
+            windowReader.turnOffSuggestions()
+            focus = firstFocus
+        }
+    }
+
+    private var scrollingContent: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: size * 1.2) {
+                // A new screen gets new fields, so the focus and VoiceOver start over.
+                screen.id(flow.screen)
+            }
+            .padding(.horizontal, size * 2.4)
+            .padding(.top, 20)
+            .padding(.bottom, size * 2.2)
+            .frame(width: width, alignment: .leading)
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { contentHeight = $0 }
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
+    private func showFailure(in proxy: ScrollViewProxy) {
+        guard let failure = flow.failure else { return }
+        AccessibilityNotification.Announcement(failure).post()
+        // The message is there only after this update, and the fields work again.
+        DispatchQueue.main.async {
+            focus = flow.failedField.map(Focus.field) ?? .mainButton
+            proxy.scrollTo(Self.failureID)
+        }
+    }
+
+    // MARK: Sizes
+
+    private var font: EditorFont { settings.font }
+    /// A little smaller than the notes, but always readable.
+    private var size: CGFloat { max(settings.textSize - 2, 12) }
+    private var smallSize: CGFloat { max(size - 2, 11) }
+    private var width: CGFloat { min(size * 31, (NSScreen.main?.visibleFrame.width ?? 1200) - 80) }
+    private var maximumHeight: CGFloat { (NSScreen.main?.visibleFrame.height ?? 800) - 60 }
+
+    // MARK: Screens
+
+    @ViewBuilder private var screen: some View {
+        switch flow.screen {
+        case .signUp: signUp
+        case .recoveryKey: recoveryKey
+        case .confirmation: confirmation
+        case .signIn: signIn
+        case .resetPassword: resetPassword
+        case .otherNotes: otherNotes
+        case .changePassword: changePassword
+        case .signOut:
+            title("Sign out?")
+            text("Your notes stay on this Mac, and you can go on writing. To sign in again, you need your name, address and password.")
+            footer("Sign Out")
+        case .done(let outcome): done(outcome)
+        case nil: EmptyView()
+        }
+    }
+
+    @ViewBuilder private var signUp: some View {
+        title("Sign up")
+        text("You don’t need an account to write notes. With one, you can get back the key to your notes if this Mac’s Keychain is lost.")
+        if flow.account.hasNotesOfAnotherAccount {
+            warning("The notes on this Mac were last used with another account. If you sign up, all of them join the new account. If you don’t want that, cancel now.")
+        }
+        nameField
+        addressField(hint: "At least 12 characters without the spaces, such as 123 Shady Lane. You type it by hand each time you sign in.")
+        newPasswordFields("Password")
+        footer("Continue")
+        link("I already have an account", to: .signIn)
+    }
+
+    @ViewBuilder private var recoveryKey: some View {
+        title("Save your recovery key")
+        text("If you forget your password, these 24 words are the only way back into your account. Write them down or print them. Nobody can show them to you again.")
+        RecoveryKeyWords(words: flow.recoveryWords, font: font, size: size)
+        HStack(spacing: size * 0.4) {
+            quietButton(hasCopied ? "Copied" : "Copy") {
+                RecoveryKeyOutput.copy(flow.recoveryWords, to: .general)
+                hasCopied = true
+                AccessibilityNotification.Announcement("Copied").post()
+            }
+            quietButton("Print…") {
+                RecoveryKeyOutput.print(flow.recoveryWords, over: NSApp.keyWindow)
+            }
+        }
+        .padding(.leading, -size * 0.5)
+        note("Your account doesn’t exist yet. It’s created after the next step.")
+        footer("I’ve Saved Them")
+    }
+
+    @ViewBuilder private var confirmation: some View {
+        title("Check your recovery key")
+        text("Type these words from what you saved. Then your account is created.")
+        ForEach(Array(flow.wordPositions.enumerated()), id: \.offset) { index, position in
+            field("Word \(position)", .word(index), text: Binding(
+                get: { flow.words.indices.contains(index) ? flow.words[index] : "" },
+                set: { if flow.words.indices.contains(index) { flow.words[index] = $0 } }
+            ))
+            .autocorrectionDisabled()
+        }
+        footer(flow.failedField == nil && flow.failure != nil ? "Try Again" : "Create Account")
+        quietButton("Show the recovery key again") { flow.showRecoveryKeyAgain() }
+            .disabled(flow.isWorking)
+            .padding(.leading, -size * 0.5)
+    }
+
+    @ViewBuilder private var signIn: some View {
+        title("Sign in")
+        text("The notes on this Mac stay here, and become part of the account.")
+        nameField
+        addressField(hint: nil)
+        currentPasswordField("Password")
+        footer("Sign In")
+        HStack(spacing: size * 0.4) {
+            link("Forgot password?", to: .resetPassword)
+            link("I don’t have an account", to: .signUp)
+        }
+    }
+
+    @ViewBuilder private var resetPassword: some View {
+        title("Forgot your password?")
+        text("Set a new one with your recovery key. This signs you in here and signs out your other Macs. The recovery key keeps working.")
+        nameField
+        addressField(hint: nil)
+        labelled("Recovery key", .recoveryKey, hint: "All 24 words, in order.") {
+            TextField("Recovery key", text: $flow.recoveryKey, prompt: Text(""), axis: .vertical)
+                .lineLimit(4...8)
+                .autocorrectionDisabled()
+        }
+        newPasswordFields("New password")
+        footer("Set Password")
+        link("Back to signing in", to: .signIn)
+    }
+
+    @ViewBuilder private var otherNotes: some View {
+        title("Add the notes on this Mac?")
+        if flow.outcomeOfJoining == .passwordReset { text("Your new password is set.") }
+        text("The notes on this Mac were last used with another account. If you go on, all of them join the account of “\(flow.account.waitingName ?? "")”.")
+        text("If you don’t want that, cancel. The notes then stay as they are, and you aren’t signed in.")
+        footer("Add Notes and Sign In")
+    }
+
+    @ViewBuilder private var changePassword: some View {
+        title("Change password")
+        text("This signs out your other Macs. Your recovery key keeps working.")
+        currentPasswordField("Current password")
+        newPasswordFields("New password")
+        footer("Change Password")
+    }
+
+    @ViewBuilder private func done(_ outcome: AccountFlow.Outcome) -> some View {
+        let name = flow.account.signedInName ?? ""
+        switch outcome {
+        case .signedUp:
+            title("Your account is ready")
+            text("You’re signed in as “\(name)”. Keep your recovery key somewhere safe.")
+        case .signedIn:
+            title("You’re signed in")
+            text("Welcome back, “\(name)”.")
+        case .passwordReset:
+            title("Your new password is set")
+            text("You’re signed in as “\(name)”. Your recovery key still works.")
+        case .passwordChanged:
+            title("Your password is changed")
+            text("You’re still signed in here. On your other Macs, sign in with the new password.")
+        case .signedOut:
+            title("You’re signed out")
+            text("Your notes are still on this Mac.")
+        }
+        failure
+        PaperButton(title: "Done", font: font, size: size, action: leave)
+            .focused($focus, equals: .mainButton)
+            .keyboardShortcut(.cancelAction)
+    }
+
+    // MARK: Fields
+
+    private var firstFocus: Focus {
+        switch flow.screen {
+        case .signUp, .signIn, .resetPassword: .field(.name)
+        case .changePassword: .field(.password)
+        case .confirmation: .field(.word(0))
+        default: .mainButton
+        }
+    }
+
+    private var nameField: some View {
+        field("Name", .name, text: $flow.name)
+            .textContentType(.username)
+            .autocorrectionDisabled()
+    }
+
+    /// Has no content type, so nothing offers to fill it in, and nothing remembers it.
+    private func addressField(hint: String?) -> some View {
+        field("Address", .address, text: $flow.address, hint: hint)
+            .textContentType(nil)
+            .autocorrectionDisabled()
+    }
+
+    private func currentPasswordField(_ label: String) -> some View {
+        labelled(label, .password) {
+            SecureField(label, text: $flow.password, prompt: Text(""))
+                .textContentType(.password)
+        }
+    }
+
+    @ViewBuilder private func newPasswordFields(_ label: String) -> some View {
+        labelled(label, .newPassword, hint: "At least \(AccountFlow.newPasswordMinimum) characters. A password manager can make one and remember it.") {
+            SecureField(label, text: $flow.newPassword, prompt: Text(""))
+                .textContentType(.newPassword)
+        }
+        labelled("Repeat password", .repeatedPassword) {
+            SecureField("Repeat password", text: $flow.repeatedPassword, prompt: Text(""))
+                .textContentType(.newPassword)
+        }
+    }
+
+    private func field(_ label: String, _ field: AccountFlow.Field, text: Binding<String>, hint: String? = nil) -> some View {
+        labelled(label, field, hint: hint) { TextField(label, text: text, prompt: Text("")) }
+    }
+
+    /// A field with its label above it, and a hint and what is wrong with it below.
+    private func labelled(
+        _ label: String, _ id: AccountFlow.Field, hint: String? = nil, @ViewBuilder field: () -> some View
+    ) -> some View {
+        let shape = RoundedRectangle(cornerRadius: 8)
+        let isFocused = focus == .field(id)
+        return VStack(alignment: .leading, spacing: size * 0.35) {
+            // The field has the same label for VoiceOver.
+            Text(label).accessibilityHidden(true)
+            field()
+                .textFieldStyle(.plain)
+                .focused($focus, equals: .field(id))
+                .accessibilityHint(hint ?? "")
+                .disabled(flow.isWorking)
+                .padding(.horizontal, size * 0.6)
+                .padding(.vertical, size * 0.45)
+                .background(Color(nsColor: Palette.panel), in: shape)
+                .overlay {
+                    shape.strokeBorder(Color(nsColor: Palette.secondaryText).opacity(isFocused ? 1 : 0.6), lineWidth: isFocused ? 2 : 1)
+                }
+            if let hint { note(hint).accessibilityHidden(true) }
+            if flow.failedField == id { failure }
+        }
+    }
+
+    // MARK: Text and buttons
+
+    private func title(_ title: String) -> some View {
+        Text(title)
+            .font(Font(font.font(.bold, size: (size * 1.6).rounded())))
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func text(_ text: String) -> some View {
+        Text(text).lineSpacing(size * 0.25).fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func note(_ text: String) -> some View {
+        Text(text)
+            .font(Font(font.font(size: smallSize)))
+            .foregroundStyle(Color(nsColor: Palette.secondaryText))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+
+    private func warning(_ message: String) -> some View {
+        text(message)
+            .textSelection(.enabled)
+            .padding(size * 0.8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(Color(nsColor: Palette.warning), in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    @ViewBuilder private var failure: some View {
+        if let failure = flow.failure { warning(failure).id(Self.failureID) }
+    }
+
+    private func quietButton(_ title: String, action: @escaping () -> Void) -> some View {
+        PaperButton(title: title, font: font, size: size, isQuiet: true, action: action)
+    }
+
+    private func link(_ title: String, to screen: AccountFlow.Screen) -> some View {
+        quietButton(title) { flow.change(to: screen) }
+            .disabled(flow.isWorking)
+            .padding(.leading, -size * 0.5)
+    }
+
+    /// What went wrong, unless a field shows it, then the main button and Cancel.
+    @ViewBuilder private func footer(_ title: String) -> some View {
+        if flow.failedField == nil { failure }
+        HStack(spacing: size * 0.8) {
+            PaperButton(title: title, font: font, size: size) { flow.submit() }
+                .focused($focus, equals: .mainButton)
+                .disabled(flow.isWorking)
+            quietButton("Cancel", action: leave)
+                .keyboardShortcut(.cancelAction)
+                .disabled(!flow.canStop)
+            if flow.isWorking {
+                ProgressView().controlSize(.small).accessibilityLabel(progress)
+                note(progress).accessibilityHidden(true)
+            }
+        }
+    }
+
+    private var progress: String {
+        switch flow.screen {
+        case .signUp: "Checking…"
+        case .confirmation: "Creating account…"
+        case .signOut: "Signing out…"
+        case .changePassword, .resetPassword: "Setting password…"
+        default: "Signing in…"
+        }
+    }
+
+    // MARK: Closing
+
+    private func leave() {
+        if stop() { close() }
+    }
+
+    /// Forgets everything if the window may close. Returns whether it may.
+    private func stop() -> Bool {
+        guard flow.canStop else { return false }
+        if let question = flow.stopQuestion, !ask(question) { return false }
+        flow.stop()
+        return true
+    }
+}
+
+/// Reaches the window for what SwiftUI can't do in it.
+private struct WindowReader: NSViewRepresentable {
+    let view: ReaderView
+    let onWindow: () -> Void
+
+    func makeNSView(context: Context) -> ReaderView { view }
+    func updateNSView(_ view: ReaderView, context: Context) { view.onWindow = onWindow }
+
+    final class ReaderView: NSView {
+        var onWindow: () -> Void = {}
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            // Not in the middle of an update.
+            if window != nil { DispatchQueue.main.async { self.onWindow() } }
+        }
+
+        /// Turns off macOS's suggestions in all text fields, so that it can't learn or
+        /// offer an address.
+        func turnOffSuggestions() {
+            func turnOff(in view: NSView) {
+                (view as? NSTextField)?.isAutomaticTextCompletionEnabled = false
+                view.subviews.forEach(turnOff)
+            }
+            if let content = window?.contentView { turnOff(in: content) }
+        }
+    }
+}
+
+/// Asks whether to leave a sign-up unfinished.
+@MainActor
+func askToStop(_ question: AccountFlow.Question, button: String) -> Bool {
+    let alert = NSAlert()
+    alert.messageText = question.title
+    alert.informativeText = question.message
+    alert.addButton(withTitle: "Keep Going")
+    alert.addButton(withTitle: button)
+    return alert.runModal() == .alertSecondButtonReturn
+}

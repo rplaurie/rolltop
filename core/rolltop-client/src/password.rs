@@ -1,6 +1,8 @@
 use unicode_normalization::UnicodeNormalization;
 use zeroize::Zeroizing;
 
+use crate::{Error, Result};
+
 /// A password as OPAQUE gets it: the typed text in Unicode NFC, as UTF-8. Case,
 /// spaces and everything else count as typed.
 ///
@@ -27,6 +29,43 @@ impl Password {
 
     pub(crate) fn as_bytes(&self) -> &[u8] {
         self.0.as_bytes()
+    }
+}
+
+/// Fewest characters in a [`NewPassword`].
+pub const NEW_PASSWORD_MIN_CHARS: usize = 10;
+
+/// A password that the user is choosing now, and that is long enough. Signing in takes a
+/// plain [`Password`] of any length, so raising the minimum locks nobody out.
+///
+/// Characters are Unicode scalar values after NFC: "é" counts as 1, however it was typed.
+/// Nothing else is checked, such as digits or symbols.
+#[derive(Debug)]
+pub struct NewPassword(Password);
+
+impl NewPassword {
+    pub fn new(typed: &str) -> Result<Self> {
+        let password = Password::new(typed);
+        let actual = password.0.chars().count();
+        if actual < NEW_PASSWORD_MIN_CHARS {
+            return Err(Error::PasswordTooShort {
+                min: NEW_PASSWORD_MIN_CHARS,
+                actual,
+            });
+        }
+        Ok(Self(password))
+    }
+
+    pub(crate) fn into_password(self) -> Password {
+        self.0
+    }
+}
+
+impl std::ops::Deref for NewPassword {
+    type Target = Password;
+
+    fn deref(&self) -> &Password {
+        &self.0
     }
 }
 
@@ -79,6 +118,26 @@ mod tests {
             })
             .max();
         assert_eq!(longest, Some(MAX_GROWTH));
+    }
+
+    #[test]
+    fn a_new_password_has_ten_characters_after_nfc() {
+        let too_short = |actual| Some(Error::PasswordTooShort { min: 10, actual });
+        for (typed, error) in [
+            ("", too_short(0)),
+            ("123456789", too_short(9)),
+            ("1234567890", None),
+            // Spaces count, and so does each character of any script.
+            ("a b c d e ", None),
+            ("\u{5bc6}\u{7801}".repeat(5).as_str(), None),
+            // 10 as typed and 18 bytes, but 9 after NFC.
+            ("12345678e\u{301}", too_short(9)),
+            ("\u{e9}".repeat(9).as_str(), too_short(9)),
+        ] {
+            assert_eq!(NewPassword::new(typed).err(), error, "{typed:?}");
+        }
+        let password = NewPassword::new("cafe\u{301} au lait").unwrap();
+        assert_eq!(password.as_bytes(), "caf\u{e9} au lait".as_bytes());
     }
 
     #[test]

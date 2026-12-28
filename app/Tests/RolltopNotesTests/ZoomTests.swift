@@ -1,5 +1,6 @@
 import AppKit
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
 
 @MainActor

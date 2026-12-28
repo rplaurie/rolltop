@@ -35,7 +35,7 @@ use rolltop_wire::opaque::*;
 use rolltop_wire::{ApiError, Identity, RuleError};
 use zeroize::Zeroizing;
 
-pub use password::Password;
+pub use password::{NEW_PASSWORD_MIN_CHARS, NewPassword, Password};
 use transport::Transport;
 
 /// The address of Rolltop's server.
@@ -58,6 +58,9 @@ pub enum Error {
     /// The name or address can't be used.
     #[error(transparent)]
     Rule(#[from] RuleError),
+    /// Only for a password that is being set. Lengths are those after NFC.
+    #[error("a new password needs at least {min} characters and has {actual}")]
+    PasswordTooShort { min: usize, actual: usize },
     /// The typed words aren't a recovery key.
     #[error(transparent)]
     RecoveryKey(#[from] RecoveryKeyError),
@@ -130,9 +133,10 @@ impl Client {
     pub fn prepare_sign_up(
         &self,
         identity: Identity,
-        password: Password,
+        password: NewPassword,
         vault_key: &VaultKey,
     ) -> Result<PendingSignUp> {
+        let password = password.into_password();
         let (state, registration_request) = start_registration(&password)?;
         let request = SignUpStartRequest {
             identity: identity.clone(),
@@ -187,7 +191,7 @@ impl Client {
         identity: &Identity,
         token: &SessionToken,
         current: &Password,
-        new: &Password,
+        new: &NewPassword,
     ) -> Result<Session> {
         let (login, credential_request) = start_login(current)?;
         let (registration, registration_request) = start_registration(new)?;
@@ -227,7 +231,7 @@ impl Client {
         &self,
         identity: &Identity,
         recovery_key: &RecoveryKey,
-        new: &Password,
+        new: &NewPassword,
     ) -> Result<SignedIn> {
         let (state, registration_request) = start_registration(new)?;
         let request = ResetPasswordStartRequest {

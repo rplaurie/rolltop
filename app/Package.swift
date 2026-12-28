@@ -51,13 +51,19 @@ let package = Package(
             name: "RolltopEditorTests",
             dependencies: ["RolltopEditor"]
         ),
+        // Stand-ins for the Keychain and the server, for the two below.
+        .target(
+            name: "RolltopTestSupport",
+            dependencies: ["RolltopCore", "RolltopNotes"],
+            path: "Tests/RolltopTestSupport"
+        ),
         .testTarget(
             name: "RolltopNotesTests",
-            dependencies: ["RolltopNotes"]
+            dependencies: ["RolltopNotes", "RolltopTestSupport"]
         ),
         .testTarget(
             name: "RolltopTests",
-            dependencies: ["Rolltop"]
+            dependencies: ["Rolltop", "RolltopTestSupport"]
         ),
     ]
 )

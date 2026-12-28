@@ -1,66 +1,8 @@
 import Foundation
 import RolltopCore
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
-
-private let accountKey = Data(repeating: 2, count: 32)
-
-private func session(_ token: String) -> AccountSession {
-    AccountSession(name: "Ada", accountId: "id", identity: "identity", token: token)
-}
-
-/// Answers as a test tells it to.
-private final class FakeClient: AccountClientProtocol, @unchecked Sendable {
-    /// Thrown by every method while it is set.
-    var error: AccountError?
-    var signUp = FakeSignUp()
-    private(set) var signUpKey: Data?
-    private(set) var ended: [String] = []
-    /// Runs in the middle of signing in.
-    var duringSignIn: @MainActor () async -> Void = {}
-
-    func prepareSignUp(name: String, address: String, password: String, vaultKey: Data) async throws -> PendingSignUp {
-        if let error { throw error }
-        signUpKey = vaultKey
-        return signUp
-    }
-
-    func signIn(name: String, address: String, password: String) async throws -> SignedIn {
-        await duringSignIn()
-        if let error { throw error }
-        return SignedIn(session: session("signed in"), vaultKey: accountKey)
-    }
-
-    func signOut(session: AccountSession) async throws {
-        ended.append(session.token)
-        if let error { throw error }
-    }
-
-    func changePassword(session: AccountSession, current: String, new: String) async throws -> AccountSession {
-        if let error { throw error }
-        return RolltopNotesTests.session("changed")
-    }
-
-    func resetPassword(name: String, address: String, recoveryKey: String, newPassword: String) async throws -> SignedIn {
-        if let error { throw error }
-        return SignedIn(session: session("reset"), vaultKey: accountKey)
-    }
-}
-
-private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
-    var error: AccountError?
-    private(set) var isCancelled = false
-
-    init() { super.init(noHandle: NoHandle()) }
-    required init(unsafeFromHandle handle: UInt64) { super.init(unsafeFromHandle: handle) }
-
-    override func recoveryKey() throws -> String { "twenty four words" }
-    override func cancel() { isCancelled = true }
-    override func finish() async throws -> AccountSession {
-        if let error { throw error }
-        return session("signed up")
-    }
-}
 
 @MainActor
 @Suite struct AccountModelTests {
@@ -68,6 +10,7 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
     private let keys = MemoryKeyStore()
     private let store = MemoryAccountStore()
     private let client = FakeClient()
+    private let settings = SettingsDomain()
     private let app: AppModel
     private let account: AccountModel
     private let localKey: Data
@@ -77,7 +20,7 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
         directory = try TemporaryDirectory()
         app = AppModel(opener: VaultOpener(vaultURL: directory.url.appending(path: "vault.sqlite"), keyStore: keys))
         app.open()
-        account = AccountModel(app: app, client: client, store: store)
+        account = AccountModel(app: app, client: client, store: store, defaults: settings.defaults)
         localKey = try #require(keys.key)
         try write("Local note")
     }
@@ -121,7 +64,7 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
         #expect(keys.key == localKey)
 
         // The next launch remembers it.
-        let relaunched = AccountModel(app: app, client: client, store: store)
+        let relaunched = AccountModel(app: app, client: client, store: store, defaults: settings.defaults)
         #expect(relaunched.signedInName == nil)
         try relaunched.restore()
         #expect(relaunched.signedInName == "Ada")
@@ -188,6 +131,7 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
         #expect(keys.hasCrashed)
         #expect(account.signedInName == nil)
         #expect(store.session == nil)
+        await client.waitForEnd()
         #expect(client.ended == ["signed in"])
 
         let relaunched = AppModel(opener: VaultOpener(vaultURL: app.opener.vaultURL, keyStore: keys.relaunched()))
@@ -205,6 +149,7 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
         #expect(app.notes === notes)
         #expect(notes.text == text)
         #expect(keys.key == localKey)
+        await client.waitForEnd()
         #expect(client.ended == ["signed in"])
         // The vault is still open.
         notes.edit(try #require(notes.openNoteID), text: "Short")
@@ -218,6 +163,7 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
         try await account.signOut()
         #expect(account.signedInName == nil)
         #expect(store.session == nil)
+        await client.waitForEnd()
         #expect(client.ended == ["signed in"])
         #expect(app.notes === notes)
         #expect(titles == ["Local note"])
@@ -280,7 +226,7 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
         let empty = MemoryKeyStore()
         let app = AppModel(opener: VaultOpener(vaultURL: app.opener.vaultURL, keyStore: empty))
         app.open()
-        let account = AccountModel(app: app, client: client, store: store)
+        let account = AccountModel(app: app, client: client, store: store, defaults: settings.defaults)
         await #expect(throws: AccountFailure.vault(.missingKey)) {
             try await account.startSignUp(name: "Ada", address: "address", password: "password")
         }
@@ -296,9 +242,9 @@ private final class FakeSignUp: PendingSignUp, @unchecked Sendable {
     /// The real client, through the Rust core, with nothing at the other end.
     @Test func theRealClientReportsAMissingServer() async throws {
         let client = try AccountClient.withServer(url: "http://127.0.0.1:1")
-        let account = AccountModel(app: app, client: client, store: store)
+        let account = AccountModel(app: app, client: client, store: store, defaults: settings.defaults)
         do throws(AccountFailure) {
-            try await account.startSignUp(name: "Ada Lovelace", address: "12 St James’s Square", password: "p")
+            try await account.startSignUp(name: "Ada Lovelace", address: "12 St James’s Square", password: "a new password")
             Issue.record("There is no server.")
         } catch {
             guard case .account(.Connection) = error else { throw error }

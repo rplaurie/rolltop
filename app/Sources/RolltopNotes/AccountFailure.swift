@@ -15,6 +15,11 @@ public enum AccountFailure: Error, Equatable {
     case keychain(String)
     /// Something else with the account is still going on.
     case busy
+    /// The notes on this Mac belong to another account than the one that the user is
+    /// signing in to. `AccountModel.joinNotes` goes on, and `cancelSignIn` doesn't.
+    case otherAccount
+    /// The task was cancelled, and nothing changed.
+    case cancelled
 
     public var message: String {
         switch self {
@@ -25,6 +30,8 @@ public enum AccountFailure: Error, Equatable {
             "You’re signed in, but this couldn’t be saved in your Keychain, so you’ll have to sign in again the next time you open Rolltop. \(reason)"
         case .keychain(let reason): "Rolltop can’t use the “Rolltop account” item in your Keychain. \(reason)"
         case .busy: "Rolltop is still busy with your account. Try again in a moment."
+        case .otherAccount: "The notes on this Mac belong to another account."
+        case .cancelled: "This was cancelled."
         }
     }
 
@@ -36,6 +43,8 @@ public enum AccountFailure: Error, Equatable {
             "The \(name(of: field)) can have at most \(max) characters, not counting spaces."
         case .UnsupportedCharacter(let field, _):
             "The \(name(of: field)) has a character that can’t be used."
+        case .PasswordTooShort(let min, _):
+            "The new password needs at least \(min) characters."
         case .RecoveryKeyWordCount(let count):
             "A recovery key has 24 words. This has \(count)."
         case .RecoveryKeyUnknownWord(let position):
@@ -61,7 +70,7 @@ public enum AccountFailure: Error, Equatable {
         case .Unconfirmed:
             "The connection was lost before the server confirmed, so it may or may not have worked. Try again when you’re online."
         case .Unavailable:
-            "Accounts aren’t available right now. Try again later."
+            "Accounts aren’t available right now. Try again later. Your notes on this Mac work as always."
         case .UnexpectedAnswer, .InvalidServer, .Malformed:
             "Rolltop doesn’t understand its server. Check whether there is a newer version of the app."
         }
@@ -74,8 +83,15 @@ public enum AccountFailure: Error, Equatable {
         }
     }
 
+    /// Rounded up, so that trying again then works.
     private static func wait(_ seconds: UInt32) -> String {
-        let minutes = (seconds + 59) / 60
-        return minutes <= 1 ? "a minute" : "\(minutes) minutes"
+        let minutes = (Int(seconds) + 59) / 60
+        let hours = (minutes + 59) / 60
+        return switch minutes {
+        case ...1: "a minute"
+        case ..<60: "\(minutes) minutes"
+        case 60: "an hour"
+        default: "\(hours) hours"
+        }
     }
 }

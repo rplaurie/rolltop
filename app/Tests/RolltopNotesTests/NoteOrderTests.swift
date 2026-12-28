@@ -1,6 +1,7 @@
 import Foundation
 import RolltopCore
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
 
 @Suite struct NoteOrderTests {

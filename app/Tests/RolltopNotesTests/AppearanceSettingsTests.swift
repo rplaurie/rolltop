@@ -1,6 +1,7 @@
 import AppKit
 import RolltopEditor
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
 
 @MainActor

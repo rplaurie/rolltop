@@ -1,6 +1,7 @@
 import Foundation
 import RolltopCore
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
 
 /// Moving notes with the "Move to" menu.

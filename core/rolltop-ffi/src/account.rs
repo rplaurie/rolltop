@@ -55,6 +55,10 @@ pub enum AccountError {
         field: AccountField,
         code_point: u32,
     },
+    /// Only for a password that is being set. "é" counts as one character, however it was
+    /// typed.
+    #[error("a new password needs at least {min} characters and has {actual}")]
+    PasswordTooShort { min: u32, actual: u32 },
     /// A recovery key has 24 words.
     #[error("the recovery key has {count} words")]
     RecoveryKeyWordCount { count: u32 },
@@ -120,6 +124,10 @@ impl From<core::Error> for AccountError {
         use core::Error as E;
         match error {
             E::Rule(error) => error.into(),
+            E::PasswordTooShort { min, actual } => Self::PasswordTooShort {
+                min: small(min),
+                actual: small(actual),
+            },
             E::RecoveryKey(error) => error.into(),
             E::Api(error) => match error {
                 ApiError::IdentityTaken => Self::IdentityTaken,
@@ -253,6 +261,12 @@ async fn in_background<T: Send + 'static>(
     receiver.await.expect("the thread doesn't panic")
 }
 
+/// Fewest characters in a new password.
+#[uniffi::export]
+pub fn new_password_min_chars() -> u32 {
+    small(core::NEW_PASSWORD_MIN_CHARS)
+}
+
 /// Creates and signs in to accounts.
 #[derive(uniffi::Object)]
 pub struct AccountClient {
@@ -292,7 +306,7 @@ impl AccountClient {
             let person = Person::new(&name, &address)?;
             let pending = client.prepare_sign_up(
                 person.identity.clone(),
-                core::Password::new(&password),
+                core::NewPassword::new(&password)?,
                 &vault_key,
             )?;
             Ok(Arc::new(PendingSignUp {
@@ -346,7 +360,7 @@ impl AccountClient {
                 &person.identity,
                 &token_of(&session)?,
                 &core::Password::new(&current),
-                &core::Password::new(&new),
+                &core::NewPassword::new(&new)?,
             )?;
             Ok(person.session(&changed))
         })
@@ -367,7 +381,7 @@ impl AccountClient {
         in_background(move || {
             let person = Person::new(&name, &address)?;
             let recovery_key = RecoveryKey::parse(&recovery_key)?;
-            let new = core::Password::new(&new);
+            let new = core::NewPassword::new(&new)?;
             let result = client.reset_password(&person.identity, &recovery_key, &new)?;
             Ok(person.signed_in(&result))
         })
@@ -459,10 +473,33 @@ mod tests {
             Some(AccountError::Connection { .. })
         ));
 
-        let reset = |words: &str| {
-            let name = "Ada Lovelace".into();
-            block_on(client.reset_password(name, address.into(), words.into(), "new".into())).err()
+        // Only a new password has a minimum length.
+        let too_short = Some(AccountError::PasswordTooShort { min: 10, actual: 9 });
+        let name = "Ada Lovelace";
+        let sign_up =
+            client.prepare_sign_up(name.into(), address.into(), "123456789".into(), vec![1; 32]);
+        assert_eq!(block_on(sign_up).err(), too_short);
+        let session = AccountSession {
+            name: name.into(),
+            account_id: "id".into(),
+            identity: Identity::of(&Name::new(name).unwrap(), &Address::new(address).unwrap())
+                .to_text(),
+            token: "A".repeat(43),
         };
+        let change = |new: &str| {
+            block_on(client.change_password(session.clone(), "old".into(), new.into())).err()
+        };
+        assert_eq!(change("123456789"), too_short);
+        assert!(matches!(
+            change("1234567890"),
+            Some(AccountError::Connection { .. })
+        ));
+
+        let reset = |words: &str| {
+            let new = "123456789".into();
+            block_on(client.reset_password(name.into(), address.into(), words.into(), new)).err()
+        };
+        assert_eq!(reset(&("abandon ".repeat(23) + "art")), too_short);
         let almost = "abandon ".repeat(23);
         assert_eq!(
             reset(&almost),

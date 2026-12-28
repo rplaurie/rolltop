@@ -6,7 +6,10 @@ import RolltopCore
 ///
 /// Signing up takes two steps, because nobody can ever show the recovery key again:
 /// `startSignUp` makes it, and `finishSignUp` creates the account once the user has saved
-/// it. The methods throw what went wrong. Unless that is `.sessionNotSaved` or
+/// it. Signing in can also take two, if the notes on this Mac belong to another account:
+/// it then fails with `.otherAccount`, and `joinNotes` goes on.
+///
+/// The methods throw what went wrong. Unless that is `.sessionNotSaved` or
 /// `.account(.Unconfirmed)`, the account is as it was.
 @MainActor
 @Observable
@@ -16,24 +19,45 @@ public final class AccountModel {
     public private(set) var recoveryKey: String?
     /// Whether one of the methods is running. Others fail with `.busy` until it's done.
     public private(set) var isWorking = false
+    /// Whether cancelling the task of the running method still stops it.
+    public private(set) var canCancel = false
 
+    /// The account that the notes on this Mac were last used with, also after signing
+    /// out. The id says nothing about the user.
+    private static let lastAccountKey = "lastAccountID"
+    /// Signed in, but the user hasn't agreed to move the notes yet.
+    private var waiting: SignedIn?
     @ObservationIgnored private var signUp: PendingSignUp?
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored private let client: any AccountClientProtocol
     @ObservationIgnored private let store: any AccountStore
+    @ObservationIgnored private let defaults: UserDefaults
 
     public init(
         app: AppModel,
         client: any AccountClientProtocol = AccountClient(),
-        store: any AccountStore = KeychainAccountStore()
+        store: any AccountStore = KeychainAccountStore(),
+        defaults: UserDefaults = .standard
     ) {
         self.app = app
         self.client = client
         self.store = store
+        self.defaults = defaults
     }
 
     /// The name of the signed-in account as the user typed it, or nil.
     public var signedInName: String? { session?.name }
+
+    /// The name of the account that `.otherAccount` was about.
+    public var waitingName: String? { waiting?.session.name }
+
+    /// Whether there are notes here that would leave the account they were last used
+    /// with if the user signed up for a new one.
+    public var hasNotesOfAnotherAccount: Bool {
+        session == nil && defaults.string(forKey: Self.lastAccountKey) != nil && hasNotes
+    }
+
+    private var hasNotes: Bool { app.notes?.hasNotes == true }
 
     /// Reads who is signed in. Call it once, at launch.
     public func restore() throws(AccountFailure) {
@@ -51,9 +75,12 @@ public final class AccountModel {
     public func startSignUp(name: String, address: String, password: String) async throws(AccountFailure) {
         try await run {
             cancelSignUp()
-            let signUp = try await client.prepareSignUp(
-                name: name, address: address, password: password, vaultKey: try app.vaultKey()
-            )
+            let vaultKey = try app.vaultKey()
+            let signUp = try await cancellable {
+                try await client.prepareSignUp(name: name, address: address, password: password, vaultKey: vaultKey)
+            } undo: {
+                $0.cancel()
+            }
             recoveryKey = try signUp.recoveryKey()
             self.signUp = signUp
         }
@@ -89,7 +116,11 @@ public final class AccountModel {
     /// Signs in and moves the notes on this Mac to the account's key.
     public func signIn(name: String, address: String, password: String) async throws(AccountFailure) {
         try await run {
-            try await enter(client.signIn(name: name, address: address, password: password))
+            try await askOrEnter(cancellable {
+                try await client.signIn(name: name, address: address, password: password)
+            } undo: {
+                end($0.session)
+            })
         }
     }
 
@@ -98,10 +129,34 @@ public final class AccountModel {
         name: String, address: String, recoveryKey: String, newPassword: String
     ) async throws(AccountFailure) {
         try await run {
-            try await enter(client.resetPassword(
+            try await askOrEnter(client.resetPassword(
                 name: name, address: address, recoveryKey: recoveryKey, newPassword: newPassword
             ))
         }
+    }
+
+    /// Goes on signing in after `.otherAccount`, and moves the notes to that account.
+    public func joinNotes() async throws(AccountFailure) {
+        try await run {
+            guard let signedIn = waiting else { throw AccountError.SessionEnded }
+            waiting = nil
+            try await enter(signedIn)
+        }
+    }
+
+    /// Stops signing in after `.otherAccount`. The notes stay as they are.
+    public func cancelSignIn() {
+        if let waiting { end(waiting.session) }
+        waiting = nil
+    }
+
+    private func askOrEnter(_ signedIn: SignedIn) async throws {
+        cancelSignIn()
+        if let last = defaults.string(forKey: Self.lastAccountKey), last != signedIn.session.accountId, hasNotes {
+            waiting = signedIn
+            throw AccountFailure.otherAccount
+        }
+        try await enter(signedIn)
     }
 
     /// The notes move first and the session is kept last, so whoever is signed in always
@@ -112,7 +167,7 @@ public final class AccountModel {
         do {
             try await app.useVaultKey(signedIn.vaultKey)
         } catch {
-            try? await client.signOut(session: signedIn.session)
+            end(signedIn.session)
             throw error
         }
         try keep(signedIn.session)
@@ -136,26 +191,44 @@ public final class AccountModel {
 
     /// Signs out on this Mac, also without a connection. The notes and their key stay.
     public func signOut() async throws(AccountFailure) {
-        let ended = session
         try await run {
             do {
                 try store.delete()
             } catch {
                 throw AccountFailure.keychain(error.localizedDescription)
             }
+            if let session { end(session) }
             session = nil
         }
-        // Only the token could use the session, and it's gone, so it's fine if this fails.
-        if let ended { try? await client.signOut(session: ended) }
+    }
+
+    /// Tells the server that a session is over, without waiting for it. Only the token
+    /// could use the session, and it's gone, so it's fine if this fails.
+    private func end(_ session: AccountSession) {
+        Task { [client] in try? await client.signOut(session: session) }
     }
 
     private func keep(_ session: AccountSession) throws(AccountFailure) {
         self.session = session
+        defaults.set(session.accountId, forKey: Self.lastAccountKey)
         do {
             try store.save(session)
         } catch {
             throw .sessionNotSaved(error.localizedDescription)
         }
+    }
+
+    /// Runs `work`, which creates or changes nothing that `undo` can't take back if the
+    /// task has been cancelled meanwhile.
+    private func cancellable<T>(_ work: () async throws -> T, undo: (T) -> Void) async throws -> T {
+        canCancel = true
+        defer { canCancel = false }
+        let result = try await work()
+        guard !Task.isCancelled else {
+            undo(result)
+            throw AccountFailure.cancelled
+        }
+        return result
     }
 
     private func run(_ work: () async throws -> Void) async throws(AccountFailure) {

@@ -1,0 +1,329 @@
+import Foundation
+import Observation
+import RolltopCore
+
+/// What the account window shows: one screen at a time, what the user has typed, and
+/// what went wrong. It goes through signing up, signing in and the rest step by step.
+@MainActor
+@Observable
+public final class AccountFlow {
+    public enum Screen: Hashable, Sendable {
+        /// Signing up goes through these in order. The account exists after the last.
+        case signUp, recoveryKey, confirmation
+        case signIn
+        /// "Forgot password".
+        case resetPassword
+        /// Asks whether the notes here may join an account they weren't in.
+        case otherNotes
+        case changePassword
+        case signOut
+        case done(Outcome)
+    }
+
+    public enum Outcome: Sendable {
+        case signedUp, signedIn, passwordReset, passwordChanged, signedOut
+    }
+
+    public enum Field: Hashable, Sendable {
+        case name, address
+        /// The one the account has now.
+        case password
+        case newPassword, repeatedPassword
+        case recoveryKey
+        /// An index in `wordPositions`.
+        case word(Int)
+    }
+
+    /// What to ask before the user leaves something unfinished.
+    public struct Question: Equatable, Sendable {
+        public let title: String
+        public let message: String
+    }
+
+    /// Fewest characters in a new password. The Rust core checks it.
+    public static let newPasswordMinimum = Int(newPasswordMinChars())
+
+    public let account: AccountModel
+    /// Nil while the window is closed.
+    public private(set) var screen: Screen?
+
+    public var name = ""
+    public var address = ""
+    public var password = ""
+    public var newPassword = ""
+    public var repeatedPassword = ""
+    public var recoveryKey = ""
+    /// The words of the recovery key that the user types to confirm that they saved it.
+    public var words: [String] = []
+    /// Which words those are, counted from 1.
+    public private(set) var wordPositions: [Int] = []
+
+    public private(set) var failure: String?
+    /// The field that `failure` is about, if it's about one.
+    public private(set) var failedField: Field?
+    /// Goes up with every failure, also if it's the same one again.
+    public private(set) var failureCount = 0
+    /// Why it isn't known who is signed in.
+    public private(set) var restoreFailure: String?
+
+    private var task: Task<Void, Never>?
+    /// The server may have created the account without the app hearing of it.
+    private var accountMayExist = false
+    /// Where joining the notes leads.
+    public private(set) var outcomeOfJoining = Outcome.signedIn
+
+    public init(account: AccountModel) {
+        self.account = account
+    }
+
+    public var isWorking: Bool { task != nil }
+
+    /// The words of the new recovery key, while signing up.
+    public var recoveryWords: [String] {
+        account.recoveryKey?.split(separator: " ").map(String.init) ?? []
+    }
+
+    /// Reads who is signed in. Call it at launch, or again after `restoreFailure`.
+    public func restore() {
+        do {
+            try account.restore()
+            restoreFailure = nil
+        } catch {
+            restoreFailure = error.message
+        }
+    }
+
+    // MARK: Moving between screens
+
+    /// Starts something from Settings or the menu. An unfinished sign-up stays.
+    public func open(_ screen: Screen) {
+        guard !isWorking, account.recoveryKey == nil, self.screen != .otherNotes, self.screen != screen else { return }
+        clear()
+        self.screen = screen
+    }
+
+    /// Goes to a related screen, such as "Forgot password", with the same name and address.
+    public func change(to screen: Screen) {
+        guard !isWorking else { return }
+        clearFailure()
+        clearPasswords()
+        self.screen = screen
+    }
+
+    /// Shows the recovery key again before the user confirms that they saved it.
+    public func showRecoveryKeyAgain() {
+        guard !isWorking, screen == .confirmation else { return }
+        clearFailure()
+        screen = .recoveryKey
+    }
+
+    /// Whether the window can close now. Not while something is changing.
+    public var canStop: Bool { !isWorking || account.canCancel }
+
+    /// What to ask before closing the window or quitting. Nil if nothing would be lost.
+    public var stopQuestion: Question? {
+        guard screen == .recoveryKey || screen == .confirmation else { return nil }
+        if accountMayExist || isWorking {
+            return Question(
+                title: "Your account may or may not exist",
+                message: "The server hasn’t confirmed it yet. Keep your recovery key. To find out, sign in later with the same name, address and password."
+            )
+        }
+        return Question(
+            title: "Stop signing up?",
+            message: "Your account hasn’t been created. If you stop now, the recovery key you’ve just seen is of no use, so throw it away."
+        )
+    }
+
+    /// Forgets everything that was typed, and the recovery key. Call it when the window
+    /// closes, if `canStop`.
+    public func stop() {
+        guard canStop else { return }
+        task?.cancel()
+        task = nil
+        account.cancelSignUp()
+        account.cancelSignIn()
+        clear()
+        screen = nil
+    }
+
+    // MARK: Going on
+
+    /// Does what the screen's main button says.
+    public func submit() {
+        guard !isWorking, let screen else { return }
+        clearFailure()
+        switch screen {
+        case .signUp:
+            guard isNewPasswordRepeated() else { return }
+            run(then: .recoveryKey) { [self] () async throws(AccountFailure) in
+                try await account.startSignUp(name: name, address: address, password: newPassword)
+                clearPasswords()
+                wordPositions = Array((1...max(recoveryWords.count, 1)).shuffled().prefix(3)).sorted()
+                words = wordPositions.map { _ in "" }
+            }
+        case .recoveryKey:
+            self.screen = .confirmation
+        case .confirmation:
+            guard areWordsRight() else { return }
+            run(then: .done(.signedUp)) { [self] () async throws(AccountFailure) in try await account.finishSignUp() }
+        case .signIn:
+            guard isPasswordTyped() else { return }
+            outcomeOfJoining = .signedIn
+            run(then: .done(.signedIn)) { [self] () async throws(AccountFailure) in
+                try await account.signIn(name: name, address: address, password: password)
+            }
+        case .resetPassword:
+            guard isNewPasswordRepeated() else { return }
+            outcomeOfJoining = .passwordReset
+            // The numbers and dots may have come along from a numbered list.
+            let words = String(recoveryKey.map { $0.isLetter ? $0 : " " })
+            run(then: .done(.passwordReset)) { [self] () async throws(AccountFailure) in
+                try await account.resetPassword(name: name, address: address, recoveryKey: words, newPassword: newPassword)
+            }
+        case .otherNotes:
+            run(then: .done(outcomeOfJoining)) { [self] () async throws(AccountFailure) in try await account.joinNotes() }
+        case .changePassword:
+            guard isPasswordTyped(), isNewPasswordRepeated() else { return }
+            run(then: .done(.passwordChanged)) { [self] () async throws(AccountFailure) in
+                try await account.changePassword(current: password, new: newPassword)
+            }
+        case .signOut:
+            run(then: .done(.signedOut)) { [self] () async throws(AccountFailure) in try await account.signOut() }
+        case .done:
+            break
+        }
+    }
+
+    private func run(then next: Screen, _ work: @escaping () async throws(AccountFailure) -> Void) {
+        task = Task {
+            var failure: AccountFailure?
+            do throws(AccountFailure) {
+                try await work()
+            } catch {
+                failure = error
+            }
+            // The window has closed, and may be open again with something else.
+            guard !Task.isCancelled else { return }
+            task = nil
+            switch failure {
+            case nil:
+                finish(at: next)
+            case .sessionNotSaved:
+                // It worked, apart from this.
+                finish(at: next)
+                fail(failure?.message ?? "")
+            case let failure?:
+                show(failure)
+            }
+        }
+    }
+
+    private func finish(at next: Screen) {
+        if case .done = next { clear() }
+        screen = next
+    }
+
+    // MARK: Checking what was typed
+
+    private func isPasswordTyped() -> Bool {
+        if password.isEmpty { fail("Type your password.", in: .password) }
+        return !password.isEmpty
+    }
+
+    private func isNewPasswordRepeated() -> Bool {
+        if newPassword != repeatedPassword { fail("The two passwords are different. Type the same one twice.", in: .repeatedPassword) }
+        return newPassword == repeatedPassword
+    }
+
+    private func areWordsRight() -> Bool {
+        for (index, position) in wordPositions.enumerated() {
+            let typed = words[index].trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            if typed != recoveryWords[position - 1] {
+                fail("Word \(position) is different. Check it against what you saved.", in: .word(index))
+                return false
+            }
+        }
+        return true
+    }
+
+    // MARK: Failures
+
+    private func show(_ failure: AccountFailure) {
+        switch (screen, failure) {
+        case (_, .cancelled):
+            break
+        case (_, .otherAccount):
+            screen = .otherNotes
+        case (_, .account(.TakenMeanwhile)):
+            accountMayExist = false
+            screen = .signUp
+            fail(failure.message, in: .name)
+        case (.confirmation, .account(.Unconfirmed)):
+            accountMayExist = true
+            fail("The connection was lost, so your account may or may not have been created. Keep your recovery key, and try again when you’re online.")
+        case (.confirmation, _):
+            accountMayExist = false
+            fail("Your account wasn’t created. \(failure.message) You can try again with the same recovery key. If you stop now, those words are of no use.")
+        case (.changePassword, .account(.WrongPassword)):
+            fail("The current password is wrong.", in: .password)
+        case (.changePassword, .account(.SessionEnded)):
+            clearPasswords()
+            screen = .signIn
+            fail(failure.message)
+        case (.resetPassword, .vault), (.resetPassword, .unsavedNote):
+            clearPasswords()
+            screen = .signIn
+            fail("Your new password is set, but you aren’t signed in. \(failure.message)")
+        case (.otherNotes, _):
+            clearPasswords()
+            screen = .signIn
+            fail(failure.message)
+        default:
+            fail(failure.message, in: field(of: failure))
+        }
+    }
+
+    private func field(of failure: AccountFailure) -> Field? {
+        guard case .account(let error) = failure else { return nil }
+        switch error {
+        case .TooShort(let field, _, _), .TooLong(let field, _, _), .UnsupportedCharacter(let field, _):
+            return field == .name ? .name : .address
+        case .PasswordTooShort: return .newPassword
+        case .RecoveryKeyWordCount, .RecoveryKeyUnknownWord, .RecoveryKeyMistyped, .WrongRecoveryKey: return .recoveryKey
+        case .IdentityTaken: return .name
+        case .WrongPassword: return .password
+        default: return nil
+        }
+    }
+
+    private func fail(_ message: String, in field: Field? = nil) {
+        failure = message
+        failedField = field
+        failureCount += 1
+    }
+
+    // MARK: Forgetting
+
+    private func clear() {
+        clearFailure()
+        clearPasswords()
+        name = ""
+        address = ""
+        words = []
+        wordPositions = []
+        accountMayExist = false
+    }
+
+    private func clearPasswords() {
+        password = ""
+        newPassword = ""
+        repeatedPassword = ""
+        recoveryKey = ""
+    }
+
+    private func clearFailure() {
+        failure = nil
+        failedField = nil
+    }
+}

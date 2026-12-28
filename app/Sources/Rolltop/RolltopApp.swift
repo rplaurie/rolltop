@@ -15,20 +15,42 @@ struct RolltopApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands {
             AboutCommands()
+            AccountCommands(flow: appDelegate.account)
             NotesCommands(app: appDelegate.app)
             ZoomCommands(settings: appDelegate.settings)
             SortCommands(app: appDelegate.app)
             FocusModeCommands(app: appDelegate.app, focusMode: appDelegate.focusMode)
         }
-        Settings {
-            SettingsView(settings: appDelegate.settings)
+        Window("Account", id: AccountWindow.id) {
+            AccountScene(flow: appDelegate.account, settings: appDelegate.settings)
         }
+        .windowResizability(.contentSize)
+        .defaultPosition(.center)
+        // It opens only from Settings and the menu, never by itself.
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
+        Settings {
+            SettingsView(settings: appDelegate.settings, account: appDelegate.account)
+        }
+    }
+}
+
+/// The account window's contents, which close the window themselves.
+private struct AccountScene: View {
+    let flow: AccountFlow
+    let settings: AppearanceSettings
+    @Environment(\.dismissWindow) private var dismissWindow
+
+    var body: some View {
+        AccountWindow(flow: flow, settings: settings) { dismissWindow(id: AccountWindow.id) }
     }
 }
 
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let app = AppModel()
+    private(set) lazy var account = AccountFlow(account: AccountModel(app: app))
     let settings = AppearanceSettings()
     let focusMode = FocusMode()
 
@@ -44,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         ZoomCommands.handleKeys(for: settings)
         app.open()
+        account.restore()
     }
 
     func applicationWillResignActive(_ notification: Notification) {
@@ -55,7 +78,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        saveBeforeClosing(app.notes) ? .terminateNow : .terminateCancel
+        if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
+        return saveBeforeClosing(app.notes) ? .terminateNow : .terminateCancel
     }
 }
 

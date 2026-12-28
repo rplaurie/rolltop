@@ -152,6 +152,9 @@ public final class NotesModel {
 
     public var isSearching: Bool { !searchText.allSatisfy(\.isWhitespace) }
 
+    /// Whether there is any note at all.
+    var hasNotes: Bool { !vault.recentNotes(limit: 1).isEmpty }
+
     public var selectedFolder: UUID? {
         if case .folder(let id) = sidebarSelection { return id }
         return nil

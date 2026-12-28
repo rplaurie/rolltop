@@ -65,6 +65,7 @@ if [[ "$dev_dir" == */CommandLineTools ]]; then
     -Xlinker -rpath -Xlinker "$libs"
   )
 fi
-swift test --package-path app ${swift_test_flags[@]+"${swift_test_flags[@]}"}
+# With a local server, for the tests of the account window.
+scripts/test-server.sh swift test --package-path app ${swift_test_flags[@]+"${swift_test_flags[@]}"}
 
 step "All tests passed"

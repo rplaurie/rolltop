@@ -66,6 +66,7 @@ import Testing
         let folder = try vault.createFolder(parentId: nil, title: "Empty").id
         model.selectSidebar(.folder(folder))
         let window = try await listWindow()
+        defer { window.close() }
         // Beside the button first.
         try await window.click(at: NSPoint(x: 60, y: window.middle.y))
         #expect(model.openNoteID == nil)
@@ -75,6 +76,7 @@ import Testing
 
     @Test func aClickInAllNotesCreatesANoteAtTheTopLevel() async throws {
         let window = try await listWindow()
+        defer { window.close() }
         try await window.click(at: window.middle)
         try await expectNewNote(in: nil)
     }
@@ -84,6 +86,7 @@ import Testing
         let folder = try vault.createFolder(parentId: nil, title: "Empty").id
         model.selectSidebar(.folder(folder))
         let window = try await listWindow()
+        defer { window.close() }
         try await window.press(.tab)
         try await window.press(key)
         try await expectNewNote(in: folder)
@@ -100,7 +103,7 @@ import Testing
         let window = KeyWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.contentView = NSHostingView(rootView: List(model: model))
-        window.showOffScreen()
+        try await window.showOffScreen()
         try await window.settle()
         return window
     }
@@ -119,13 +122,14 @@ import Testing
 final class KeyWindow: NSWindow {
     /// A key by its character.
     enum Key: String {
-        case tab = "\t", space = " ", `return` = "\r"
+        case tab = "\t", space = " ", `return` = "\r", escape = "\u{1B}"
 
         var code: UInt16 {
             switch self {
             case .tab: 48
             case .space: 49
             case .return: 36
+            case .escape: 53
             }
         }
     }
@@ -136,12 +140,23 @@ final class KeyWindow: NSWindow {
 
     var middle: NSPoint { NSPoint(x: contentLayoutRect.midX, y: contentLayoutRect.midY) }
 
-    /// Clicks do nothing in a window that isn't open at all.
-    func showOffScreen() {
+    /// The one that is open. Several would take the keyboard focus from each other.
+    private static var shown: KeyWindow?
+
+    /// Clicks do nothing in a window that isn't open at all. Waits until the other tests
+    /// have closed theirs, so close it at the end.
+    func showOffScreen() async throws {
+        while Self.shown != nil { try await Task.sleep(for: .milliseconds(10)) }
+        Self.shown = self
         alphaValue = 0
         ignoresMouseEvents = true
         setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
         orderBack(nil)
+    }
+
+    override func close() {
+        if Self.shown === self { Self.shown = nil }
+        super.close()
     }
 
     override func constrainFrameRect(_ frame: NSRect, to screen: NSScreen?) -> NSRect { frame }

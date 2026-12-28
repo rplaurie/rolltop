@@ -2,9 +2,10 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The Settings window: font, text size and theme. Changes apply at once.
+/// The Settings window: font, text size, theme and account. Changes apply at once.
 struct SettingsView: View {
     @Bindable var settings: AppearanceSettings
+    let account: AccountFlow
 
     var body: some View {
         Form {
@@ -38,11 +39,52 @@ struct SettingsView: View {
                 Text("Dark").tag(Theme.dark)
             }
             .pickerStyle(.segmented)
+
+            Divider().padding(.vertical, 12)
+
+            LabeledContent("Account") { AccountSettings(flow: account) }
         }
         .padding(24)
         .frame(width: 420)
         .fixedSize()
         .containerBackground(Color(nsColor: Palette.paper), for: .window)
         .toolbarBackground(.hidden, for: .windowToolbar)
+    }
+}
+
+/// Who is signed in, and the ways into the account window.
+private struct AccountSettings: View {
+    let flow: AccountFlow
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if let name = flow.account.signedInName {
+                Text("Signed in as “\(name)”")
+                    .lineLimit(2)
+                HStack {
+                    Button("Change Password…") { open(.changePassword) }
+                    Button("Sign Out…") { open(.signOut) }
+                }
+            } else if let failure = flow.restoreFailure {
+                Text(failure)
+                    .textSelection(.enabled)
+                Button("Try Again") { flow.restore() }
+            } else {
+                Text("You don’t need an account to write notes. But without one, the only key to your notes is in this Mac’s Keychain. If you lose that, you lose your notes.")
+                    .foregroundStyle(Color(nsColor: Palette.secondaryText))
+                HStack {
+                    Button("Sign Up…") { open(.signUp) }
+                    Button("Sign In…") { open(.signIn) }
+                }
+            }
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func open(_ screen: AccountFlow.Screen) {
+        flow.open(screen)
+        openWindow(id: AccountWindow.id)
     }
 }

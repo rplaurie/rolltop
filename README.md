@@ -35,7 +35,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
 | `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
-| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, and letters, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the app's own account client, also when requests or answers get lost. Uses the Worker that was last built. |
+| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, and letters, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the app's own account client, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
@@ -173,11 +173,23 @@ Drag a note or folder onto a folder to move it there, or onto All Notes to move 
 | ⌘F | Search all notes; Return or ↓ goes to the results |
 | ⇧⌘F | Focus mode: only the text, centred in the window. Esc leaves it. |
 
+## Accounts
+
+Writing notes needs no account. Settings, and the Account menu in the Rolltop menu, open a window for signing up, signing in, changing the password and signing out. Its text grows with the notes' text size.
+
+Signing up shows the recovery key before the account exists, and asks for three of its words before creating the account. Closing the window or quitting before that creates nothing. The words are only ever in memory, unless the user copies or prints them.
+
+A new password needs at least 10 characters. The Rust core checks that (`NEW_PASSWORD_MIN_CHARS` in `core/rolltop-client/src/password.rs`), and only when a password is set.
+
+The name and password fields are marked for password managers. Without an Apple Developer account the app can't be linked to the website, so macOS doesn't suggest the right login by itself. The address isn't marked, and is always typed by hand.
+
 ## Where notes are stored
 
 The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither.
 
 Signing up for an account keeps that key, and stores it on the server encrypted. Signing in on another Mac encrypts the notes there again with the account's key. Meanwhile the new key is also in the keychain as "Rolltop next vault key"; if the app is interrupted, the next launch finishes or undoes the change. The signed-in account is the item "Rolltop account". Signing out removes that item and keeps the notes and their key.
+
+The random id of the account that the notes were last used with stays in `UserDefaults` after signing out. If the user then signs in to another account, the app asks before the notes join it.
 
 Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.
 

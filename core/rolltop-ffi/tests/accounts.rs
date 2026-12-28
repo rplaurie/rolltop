@@ -310,7 +310,7 @@ fn a_taken_name_and_address() {
         assert_eq!(late.recovery_key(), Err(AccountError::SignUpOver));
     }
     assert_eq!(
-        app.prepare(&name.to_lowercase(), "another").err(),
+        app.prepare(&name.to_lowercase(), "another password").err(),
         Some(AccountError::IdentityTaken)
     );
 
