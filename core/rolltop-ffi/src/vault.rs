@@ -4,6 +4,7 @@
 //! Rust never touches the Keychain. Ids are `UUID` in Swift (see `uniffi.toml`).
 
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::SystemTime;
 
 use rolltop_vault as core;
 use rolltop_vault::uuid::Uuid;
@@ -83,6 +84,13 @@ pub struct Entry {
     pub title: String,
     /// Starts at 1 and goes up by one on every change.
     pub version: u64,
+    /// When the note was created. Nil for folders and for notes made before the
+    /// vault stored dates.
+    pub created_at: Option<SystemTime>,
+    /// When the note's title or body last changed; the created date if they never
+    /// have. Nil for folders and for notes last edited before the vault stored
+    /// dates.
+    pub edited_at: Option<SystemTime>,
 }
 
 /// A note with its Markdown body.
@@ -93,6 +101,11 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub version: u64,
+    /// When the note was created. Nil if it was made before the vault stored dates.
+    pub created_at: Option<SystemTime>,
+    /// When the title or body last changed; the created date if they never have.
+    /// Nil if that was before the vault stored dates.
+    pub edited_at: Option<SystemTime>,
 }
 
 impl From<core::Entry> for Entry {
@@ -106,6 +119,8 @@ impl From<core::Entry> for Entry {
             parent_id: e.parent_id,
             title: e.title,
             version: e.version,
+            created_at: e.created_at,
+            edited_at: e.edited_at,
         }
     }
 }
@@ -118,6 +133,8 @@ impl From<core::Note> for Note {
             title: n.title,
             body: n.body,
             version: n.version,
+            created_at: n.created_at,
+            edited_at: n.edited_at,
         }
     }
 }
@@ -191,7 +208,8 @@ impl Vault {
         Ok(self.lock().get_note(id)?.into())
     }
 
-    /// Replaces a note's title and body.
+    /// Replaces a note's title and body. The edited date changes only if one of
+    /// them does.
     pub fn update_note(&self, id: Uuid, title: String, body: String) -> Result<Note, VaultError> {
         Ok(self.lock().update_note(id, &title, &body)?.into())
     }
@@ -215,6 +233,12 @@ impl Vault {
     /// nil: folders first, then by title.
     pub fn children(&self, parent_id: Option<Uuid>) -> Result<Vec<Entry>, VaultError> {
         Ok(entries(self.lock().list_children(parent_id)?))
+    }
+
+    /// The `limit` most recently edited notes across all folders, newest first.
+    /// Notes without an edited date come last, by title.
+    pub fn recent_notes(&self, limit: u32) -> Vec<Entry> {
+        entries(self.lock().recent_notes(limit as usize))
     }
 
     /// Full-text search over titles and bodies. Every query word must match the
@@ -263,5 +287,10 @@ mod tests {
         let vault = Vault::open(path, vec![7; 32]).unwrap();
         assert_eq!(vault.note(note.id).unwrap(), note);
         assert_eq!(vault.search("body".into())[0].id, note.id);
+        assert!(note.created_at.is_some());
+        assert_eq!(note.edited_at, note.created_at);
+        let recent = vault.recent_notes(20);
+        assert_eq!(recent, [vault.entry(note.id).unwrap()]);
+        assert_eq!(recent[0].edited_at, note.edited_at);
     }
 }

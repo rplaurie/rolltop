@@ -1,4 +1,6 @@
 use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use tempfile::TempDir;
 
 const KEY: [u8; 32] = [42; 32];
@@ -403,6 +405,8 @@ fn orphans_and_stored_cycles_show_at_top_level() {
             parent_id: Some(b.id),
             title: "a".into(),
             body: String::new(),
+            created_at: None,
+            edited_at: None,
         })
         .unwrap();
         let sealed = seal_record(&key(), a.id.as_bytes(), 1, &payload);
@@ -429,4 +433,197 @@ fn orphans_and_stored_cycles_show_at_top_level() {
     // When a folder turns out to be unreadable, its children move to the top level.
     vault.mark_unreadable(b.id);
     assert_eq!(vault.get_entry(n.id).unwrap().parent_id, None);
+}
+
+/// A clock that stands still until a test sets it.
+#[derive(Clone)]
+struct FixedClock(Arc<AtomicU64>);
+
+impl FixedClock {
+    /// Gives `vault` a clock that shows `at(0)`.
+    fn install(vault: &mut Vault) -> Self {
+        let clock = Self(Arc::new(AtomicU64::new(0)));
+        let handle = clock.clone();
+        vault.clock = Box::new(move || at(handle.0.load(Ordering::Relaxed)));
+        clock
+    }
+
+    fn set(&self, seconds: u64) {
+        self.0.store(seconds, Ordering::Relaxed);
+    }
+}
+
+/// `seconds` after a moment in 2026, with milliseconds.
+fn at(seconds: u64) -> SystemTime {
+    UNIX_EPOCH + Duration::from_millis(1_790_000_000_123) + Duration::from_secs(seconds)
+}
+
+#[test]
+fn dates_are_set_on_create_and_edit_and_kept_after_reopening() {
+    let (_dir, path, mut vault) = new_vault();
+    let clock = FixedClock::install(&mut vault);
+    let folder = vault.create_folder(None, "f").unwrap();
+    assert_eq!((folder.created_at, folder.edited_at), (None, None));
+
+    let note = vault.create_note(None, "title", "body").unwrap();
+    assert_eq!(
+        (note.created_at, note.edited_at),
+        (Some(at(0)), Some(at(0)))
+    );
+    clock.set(10);
+    let note = vault.update_note(note.id, "title", "new body").unwrap();
+    assert_eq!(
+        (note.created_at, note.edited_at),
+        (Some(at(0)), Some(at(10)))
+    );
+    clock.set(20);
+    let note = vault.update_note(note.id, "new title", "new body").unwrap();
+    assert_eq!(
+        (note.created_at, note.edited_at),
+        (Some(at(0)), Some(at(20)))
+    );
+    let entry = vault.get_entry(note.id).unwrap();
+    assert_eq!(
+        (entry.created_at, entry.edited_at),
+        (Some(at(0)), Some(at(20)))
+    );
+    assert_eq!(vault.get_note(note.id).unwrap(), note);
+    drop(vault);
+
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.get_note(note.id).unwrap(), note);
+    assert_eq!(vault.get_entry(note.id).unwrap(), entry);
+}
+
+#[test]
+fn moving_or_saving_unchanged_keeps_the_dates() {
+    let (_dir, path, mut vault) = new_vault();
+    let clock = FixedClock::install(&mut vault);
+    let folder = vault.create_folder(None, "f").unwrap();
+    let note = vault.create_note(None, "title", "body").unwrap();
+    clock.set(10);
+    vault.update_note(note.id, "title", "edited").unwrap();
+
+    clock.set(20);
+    let expected = (Some(at(0)), Some(at(10)));
+    let moved = vault.move_entry(note.id, Some(folder.id)).unwrap();
+    assert_eq!((moved.created_at, moved.edited_at), expected);
+    let saved = vault.update_note(note.id, "title", "edited").unwrap();
+    assert_eq!((saved.created_at, saved.edited_at), expected);
+    vault.rename_folder(folder.id, "g").unwrap();
+    drop(vault);
+
+    let vault = Vault::open(&path, key()).unwrap();
+    let entry = vault.get_entry(note.id).unwrap();
+    assert_eq!((entry.created_at, entry.edited_at), expected);
+    assert_eq!(entry.parent_id, Some(folder.id));
+}
+
+#[test]
+fn saving_replaces_a_damaged_copy() {
+    let (_dir, path, mut vault) = new_vault();
+    let clock = FixedClock::install(&mut vault);
+    let note = vault.create_note(None, "title", "body").unwrap();
+    tamper(&path, note.id, |ct| ct[30] ^= 1);
+    clock.set(10);
+    let saved = vault.update_note(note.id, "title", "body").unwrap();
+    assert_eq!(
+        (saved.created_at, saved.edited_at),
+        (Some(at(0)), Some(at(10)))
+    );
+    assert_eq!(vault.get_note(note.id).unwrap(), saved);
+}
+
+/// Every row of the records table, as stored.
+fn stored_rows(path: &Path) -> Vec<(Vec<u8>, String, i64, Vec<u8>)> {
+    let conn = Connection::open(path).unwrap();
+    let mut stmt = conn
+        .prepare("SELECT id, kind, version, ciphertext FROM records ORDER BY id")
+        .unwrap();
+    stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+        .unwrap()
+        .collect::<rusqlite::Result<_>>()
+        .unwrap()
+}
+
+/// `testdata/vault-before-dates.sqlite` was written with `KEY` by the code of commit
+/// ecc587e, the last one that stored no dates. It holds the folder "Work" with the
+/// notes "Plan" (edited once) and "Ideas" (moved there), and an empty note at the
+/// top level.
+#[test]
+fn vault_from_before_dates_opens_with_every_note() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("vault.sqlite");
+    std::fs::write(
+        &path,
+        include_bytes!("../testdata/vault-before-dates.sqlite"),
+    )
+    .unwrap();
+    let before = stored_rows(&path);
+    assert_eq!(before.len(), 4);
+
+    let mut vault = Vault::open(&path, key()).unwrap();
+    let clock = FixedClock::install(&mut vault);
+    assert!(vault.unreadable_records().is_empty());
+    let top = vault.list_children(None).unwrap();
+    assert_eq!(titles(&top), ["Work", ""]);
+    let inside = vault.list_children(Some(top[0].id)).unwrap();
+    assert_eq!(titles(&inside), ["Ideas", "Plan"]);
+    let (ideas, plan) = (inside[0].id, inside[1].id);
+    for (id, body, version) in [
+        (ideas, "# Ideas\n\nwrite more", 2),
+        (plan, "# Plan\n\n- **ship** it 🚀", 2),
+        (top[1].id, "", 1),
+    ] {
+        let note = vault.get_note(id).unwrap();
+        assert_eq!((note.body.as_str(), note.version), (body, version));
+        assert_eq!((note.created_at, note.edited_at), (None, None));
+    }
+    assert_eq!(titles(&vault.search("ship")), ["Plan"]);
+    // Undated notes are listed by title.
+    assert_eq!(titles(&vault.recent_notes(20)), ["", "Ideas", "Plan"]);
+    // Reading rewrites nothing.
+    assert_eq!(stored_rows(&path), before);
+
+    // Neither a move nor an identical save makes up a date.
+    let moved = vault.move_entry(plan, None).unwrap();
+    assert_eq!((moved.created_at, moved.edited_at), (None, None));
+    let same = vault
+        .update_note(ideas, "Ideas", "# Ideas\n\nwrite more")
+        .unwrap();
+    assert_eq!((same.created_at, same.edited_at), (None, None));
+
+    // A real edit sets the edited date only.
+    clock.set(5);
+    let edited = vault.update_note(plan, "Plan", "done").unwrap();
+    assert_eq!((edited.created_at, edited.edited_at), (None, Some(at(5))));
+    assert_eq!(titles(&vault.recent_notes(20)), ["Plan", "", "Ideas"]);
+    drop(vault);
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.get_note(plan).unwrap(), edited);
+    assert_eq!(vault.get_entry(ideas).unwrap().edited_at, None);
+}
+
+#[test]
+fn recent_notes_are_newest_first_up_to_the_limit() {
+    let (_dir, _path, mut vault) = new_vault();
+    let clock = FixedClock::install(&mut vault);
+    let folder = vault.create_folder(None, "folder").unwrap();
+    let a = vault.create_note(None, "a", "").unwrap();
+    clock.set(1);
+    vault.create_note(Some(folder.id), "b", "").unwrap();
+    clock.set(2);
+    // Same moment: by title.
+    vault.create_note(None, "D", "").unwrap();
+    vault.create_note(Some(folder.id), "c", "").unwrap();
+    assert_eq!(titles(&vault.recent_notes(20)), ["c", "D", "b", "a"]);
+
+    clock.set(3);
+    vault.update_note(a.id, "a", "edited").unwrap();
+    assert_eq!(titles(&vault.recent_notes(20)), ["a", "c", "D", "b"]);
+    assert_eq!(titles(&vault.recent_notes(2)), ["a", "c"]);
+    assert!(vault.recent_notes(0).is_empty());
+
+    vault.delete(a.id).unwrap();
+    assert_eq!(titles(&vault.recent_notes(2)), ["c", "D"]);
 }

@@ -2,8 +2,8 @@
 //!
 //! Each note and folder is one row `{id, kind, version, ciphertext}`. The
 //! ciphertext is a [`rolltop_crypto::seal_record`] of a JSON payload holding the
-//! title, the parent folder and, for notes, the Markdown body. Nothing else about a
-//! record is stored in the clear.
+//! title, the parent folder and, for notes, the Markdown body and the created and
+//! edited dates. Nothing else about a record is stored in the clear.
 //!
 //! Opening a vault decrypts every record once to build the folder tree and the
 //! search index in memory. Note bodies are read from SQLite and decrypted on
@@ -13,6 +13,7 @@ mod search;
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rolltop_crypto::{CryptoError, RecordKey, open_record, seal_record};
 use rusqlite::{Connection, OptionalExtension, Transaction, params};
@@ -101,6 +102,13 @@ pub struct Entry {
     pub parent_id: Option<Uuid>,
     pub title: String,
     pub version: u64,
+    /// When the note was created. `None` for folders and for notes made before the
+    /// vault stored dates.
+    pub created_at: Option<SystemTime>,
+    /// When the note's title or body last changed; the created date if they never
+    /// have. `None` for folders and for notes last edited before the vault stored
+    /// dates.
+    pub edited_at: Option<SystemTime>,
 }
 
 /// A note with its Markdown body.
@@ -111,6 +119,10 @@ pub struct Note {
     pub title: String,
     pub body: String,
     pub version: u64,
+    /// See [`Entry::created_at`].
+    pub created_at: Option<SystemTime>,
+    /// See [`Entry::edited_at`].
+    pub edited_at: Option<SystemTime>,
 }
 
 /// The plaintext inside a record's ciphertext.
@@ -121,6 +133,29 @@ struct Payload {
     title: String,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     body: String,
+    /// Missing for folders and in records written before the vault stored dates.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    created_at: Option<Millis>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    edited_at: Option<Millis>,
+}
+
+/// A date as stored: whole milliseconds since the Unix epoch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(transparent)]
+struct Millis(u64);
+
+impl From<SystemTime> for Millis {
+    fn from(time: SystemTime) -> Self {
+        let since_epoch = time.duration_since(UNIX_EPOCH).unwrap_or_default();
+        Self(u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX))
+    }
+}
+
+impl From<Millis> for SystemTime {
+    fn from(millis: Millis) -> Self {
+        UNIX_EPOCH + Duration::from_millis(millis.0)
+    }
 }
 
 /// In-memory metadata for one readable record.
@@ -134,6 +169,8 @@ struct Node {
     parent: Option<Uuid>,
     title: String,
     version: u64,
+    created_at: Option<Millis>,
+    edited_at: Option<Millis>,
 }
 
 /// An open, unlocked vault.
@@ -145,6 +182,8 @@ pub struct Vault {
     /// when read later.
     unreadable: HashSet<Uuid>,
     index: SearchIndex,
+    /// The current time. Tests replace it.
+    clock: Box<dyn Fn() -> SystemTime + Send>,
 }
 
 impl std::fmt::Debug for Vault {
@@ -192,6 +231,7 @@ impl Vault {
             nodes: HashMap::new(),
             unreadable: HashSet::new(),
             index: SearchIndex::default(),
+            clock: Box::new(SystemTime::now),
         };
         vault.load()?;
         Ok(vault)
@@ -271,6 +311,8 @@ impl Vault {
                             parent: payload.parent_id,
                             title: payload.title,
                             version,
+                            created_at: payload.created_at,
+                            edited_at: payload.edited_at,
                         },
                     );
                 }
@@ -311,6 +353,10 @@ impl Vault {
         }
     }
 
+    fn now(&self) -> Millis {
+        (self.clock)().into()
+    }
+
     fn entry(&self, id: Uuid, node: &Node) -> Entry {
         Entry {
             id,
@@ -318,6 +364,8 @@ impl Vault {
             parent_id: node.parent,
             title: node.title.clone(),
             version: node.version,
+            created_at: node.created_at.map(Into::into),
+            edited_at: node.edited_at.map(Into::into),
         }
     }
 
@@ -338,8 +386,17 @@ impl Vault {
         Ok(())
     }
 
-    /// Reads and decrypts a record's payload from SQLite.
+    /// Reads and decrypts a record's payload from SQLite. A record that turns out
+    /// to be damaged is marked unreadable.
     fn read_payload(&mut self, id: Uuid) -> Result<Payload> {
+        let result = self.stored_payload(id);
+        if let Err(VaultError::Tampered(_)) = result {
+            self.mark_unreadable(id);
+        }
+        result
+    }
+
+    fn stored_payload(&self, id: Uuid) -> Result<Payload> {
         let expected = self.node(id)?.version;
         let row: Option<(String, i64, Vec<u8>)> = self
             .conn
@@ -354,10 +411,7 @@ impl Vault {
         };
         match decrypt_payload(&self.key, id, &kind, version, &sealed) {
             Ok((payload, version)) if version == expected => Ok(payload),
-            _ => {
-                self.mark_unreadable(id);
-                Err(VaultError::Tampered(id))
-            }
+            _ => Err(VaultError::Tampered(id)),
         }
     }
 
@@ -410,6 +464,8 @@ impl Vault {
                 parent: payload.parent_id,
                 title: payload.title,
                 version,
+                created_at: payload.created_at,
+                edited_at: payload.edited_at,
             },
         );
         Ok(version)
@@ -425,6 +481,8 @@ impl Vault {
             parent_id,
             title: title.to_owned(),
             body: String::new(),
+            created_at: None,
+            edited_at: None,
         };
         self.write(id, payload)?;
         self.get_entry(id)
@@ -440,11 +498,14 @@ impl Vault {
         check_size(title, body)?;
         self.require_folder(parent_id)?;
         let id = Uuid::new_v4();
+        let now = Some(self.now());
         let payload = Payload {
             kind: Kind::Note,
             parent_id,
             title: title.to_owned(),
             body: body.to_owned(),
+            created_at: now,
+            edited_at: now,
         };
         let version = self.write(id, payload)?;
         Ok(Note {
@@ -453,6 +514,8 @@ impl Vault {
             title: title.to_owned(),
             body: body.to_owned(),
             version,
+            created_at: now.map(Into::into),
+            edited_at: now.map(Into::into),
         })
     }
 
@@ -475,10 +538,13 @@ impl Vault {
             title: payload.title,
             body: payload.body,
             version: node.version,
+            created_at: node.created_at.map(Into::into),
+            edited_at: node.edited_at.map(Into::into),
         })
     }
 
-    /// Replaces a note's title and body.
+    /// Replaces a note's title and body. The edited date changes only if one of
+    /// them does.
     pub fn update_note(&mut self, id: Uuid, title: &str, body: &str) -> Result<Note> {
         check_size(title, body)?;
         let node = self.node(id)?;
@@ -486,11 +552,20 @@ impl Vault {
             return Err(VaultError::NotANote(id));
         }
         let (stored_parent, parent) = (node.stored_parent, node.parent);
+        let (created_at, last_edited_at) = (node.created_at, node.edited_at);
+        let edited_at = match self.stored_payload(id) {
+            Ok(old) if old.title == title && old.body == body => last_edited_at,
+            Err(VaultError::Storage(e)) => return Err(e.into()),
+            // A damaged copy counts as a change: saving replaces it.
+            _ => Some(self.now()),
+        };
         let payload = Payload {
             kind: Kind::Note,
             parent_id: stored_parent,
             title: title.to_owned(),
             body: body.to_owned(),
+            created_at,
+            edited_at,
         };
         let version = self.write(id, payload)?;
         self.nodes.get_mut(&id).unwrap().parent = parent;
@@ -500,6 +575,8 @@ impl Vault {
             title: title.to_owned(),
             body: body.to_owned(),
             version,
+            created_at: created_at.map(Into::into),
+            edited_at: edited_at.map(Into::into),
         })
     }
 
@@ -516,6 +593,8 @@ impl Vault {
             parent_id: stored_parent,
             title: title.to_owned(),
             body: String::new(),
+            created_at: None,
+            edited_at: None,
         };
         self.write(id, payload)?;
         self.nodes.get_mut(&id).unwrap().parent = parent;
@@ -594,6 +673,26 @@ impl Vault {
             .collect();
         sort_entries(&mut children);
         Ok(children)
+    }
+
+    /// The `limit` most recently edited notes across all folders, newest first.
+    /// Notes without an edited date come last. Ties are ordered by title, ignoring
+    /// case.
+    pub fn recent_notes(&self, limit: usize) -> Vec<Entry> {
+        let mut notes: Vec<Entry> = self
+            .nodes
+            .iter()
+            .filter(|(_, n)| n.kind == Kind::Note)
+            .map(|(id, n)| self.entry(*id, n))
+            .collect();
+        // `None` sorts below every date, so it ends up last.
+        notes.sort_by(|a, b| {
+            b.edited_at
+                .cmp(&a.edited_at)
+                .then_with(|| title_order(a, b))
+        });
+        notes.truncate(limit);
+        notes
     }
 
     /// Full-text search over note titles and bodies and folder titles. Every word

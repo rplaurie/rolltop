@@ -61,6 +61,7 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     func maxNoteBytes() -> UInt64 { vault.maxNoteBytes() }
     func moveEntry(id: UUID, parentId: UUID?) throws -> Entry { try vault.moveEntry(id: id, parentId: parentId) }
     func note(id: UUID) throws -> Note { try vault.note(id: id) }
+    func recentNotes(limit: UInt32) -> [Entry] { vault.recentNotes(limit: limit) }
     func renameFolder(id: UUID, title: String) throws -> Entry { try vault.renameFolder(id: id, title: title) }
     func search(query: String) -> [Entry] { vault.search(query: query) }
     func unreadableRecords() -> [UUID] { vault.unreadableRecords() }
