@@ -15,6 +15,7 @@ struct RolltopApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands {
             NotesCommands(app: appDelegate.app)
+            ZoomCommands(settings: appDelegate.settings)
             FocusModeCommands(app: appDelegate.app, focusMode: appDelegate.focusMode)
         }
         Settings {
@@ -39,6 +40,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // Needed when run as a bare executable (`swift run`) rather than from Rolltop.app.
         NSApp.setActivationPolicy(.regular)
         NSApp.activate()
+        ZoomCommands.handleKeys(for: settings)
         app.open()
     }
 

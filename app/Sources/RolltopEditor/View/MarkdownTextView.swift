@@ -33,6 +33,9 @@ open class MarkdownTextView: NSTextView {
     /// caret stays after it, and edits leave it alone.
     var hasTitle = false
 
+    /// The place in the text that `keepingPlace` kept last.
+    var readingPlace: ReadingPlace?
+
     /// Whether to take the keyboard focus on entering a window.
     var takesFocusInWindow = false
 
@@ -98,8 +101,10 @@ open class MarkdownTextView: NSTextView {
 
     func setStyle(_ style: EditorStyle) {
         guard let styler, styler.style != style else { return }
-        styler.style = style
-        applyStyle()
+        keepingPlace {
+            styler.style = style
+            applyStyle()
+        }
     }
 
     private func applyStyle() {
