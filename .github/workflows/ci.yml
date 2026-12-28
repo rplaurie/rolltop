@@ -8,6 +8,8 @@ on:
 jobs:
   test:
     runs-on: macos-15
+    env:
+      CF_SEND_TELEMETRY: "false"
     steps:
       - uses: actions/checkout@v4
 
@@ -20,6 +22,12 @@ jobs:
           workspaces: |
             core
             server
+
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: server/package-lock.json
 
       - name: Install worker-build
         run: cargo install worker-build --version 0.10.0 --locked

@@ -14,13 +14,18 @@ cargo test --manifest-path core/Cargo.toml --workspace --locked
 step "server: cargo test"
 cargo test --manifest-path server/Cargo.toml --locked
 
-step "server: worker-build"
+step "server: config type check, worker-build and deploy dry run"
 if ! command -v worker-build >/dev/null; then
   echo "worker-build not found. Install it with:" >&2
   echo "  rustup target add wasm32-unknown-unknown && cargo install worker-build --locked" >&2
   exit 1
 fi
-(cd server && worker-build --release)
+if ! command -v npm >/dev/null; then
+  echo "npm not found. Install Node.js 24: https://nodejs.org" >&2
+  exit 1
+fi
+# The dry run builds the Worker with worker-build and uploads nothing.
+(cd server && npm ci --prefer-offline --no-fund && npm run typecheck && npx cf deploy --dry-run)
 
 step "core: build static library and Swift bindings"
 scripts/build-core.sh

@@ -15,8 +15,10 @@ build/
 dist/
 
 # Cloudflare
+.cloudflare/
 .wrangler/
 .dev.vars
+.env
 node_modules/
 
 .DS_Store

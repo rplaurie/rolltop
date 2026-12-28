@@ -15,7 +15,7 @@ scripts/   build, bundle and test scripts
 
 ## Build, run and test
 
-Requirements: macOS 15+, the Xcode Command Line Tools (full Xcode isn't needed), and Rust with the Wasm target and `worker-build`:
+Requirements: macOS 15+, the Xcode Command Line Tools (full Xcode isn't needed), Node.js 24 with npm, and Rust with the Wasm target and `worker-build`:
 
 ```sh
 rustup target add wasm32-unknown-unknown
@@ -24,12 +24,51 @@ cargo install worker-build --locked
 
 | Command | What it does |
 |---|---|
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, `worker-build` for the Worker, then `swift build` and `swift test` for the app. CI runs the same script. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a type check and deploy dry run for the Worker (which builds it but uploads nothing), then `swift build` and `swift test` for the app. CI runs the same script. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
 | `scripts/bundle-app.sh` | Builds a release `build/Rolltop.app`. Launch it with `open build/Rolltop.app`. |
-| `cd server && worker-build --release` | Builds the Worker into `server/build/`. Deploying needs a real D1 `database_id` in `server/wrangler.toml`. |
+| `cd server && npm ci` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before the commands below. |
+| `cd server && npx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Try `curl localhost:8787/health`. |
+| `cd server && npx cf deploy --dry-run` | Builds the Worker and checks its configuration without uploading. No Cloudflare login needed. |
 
 After changing the Rust FFI surface, rerun `scripts/build-core.sh` so the Swift bindings match the library.
+
+## Deploy the Worker
+
+The Worker is served only at `rolltop.infopanel.org`. `server/cloudflare.config.ts` describes it: name, domain, database and Durable Objects. `server/wrangler.config.ts` holds only the `worker-build` command, which `cf` runs before each build.
+
+For the first deploy, use the Cloudflare account that has the `infopanel.org` zone. `rolltop.infopanel.org` must not already have a CNAME record.
+
+1. In `server/`, install the tools and sign in. If your login can reach more than one account, also set `CLOUDFLARE_ACCOUNT_ID` in your shell; don't commit it.
+
+   ```sh
+   cd server
+   npm ci
+   npx cf auth login
+   ```
+
+2. Create the database. The command prints its `uuid`:
+
+   ```sh
+   npx cf d1 create --name rolltop
+   ```
+
+3. In `server/cloudflare.config.ts`, change the `DB` binding to `bindings.d1({ name, id: "<uuid>" })` and commit it.
+
+4. Check, then deploy. The deploy also creates the `Mailbox` Durable Object class, and the DNS record and certificate for the domain. `--no-provision` makes it fail, instead of creating another database, if the `id` is missing:
+
+   ```sh
+   npx cf deploy --dry-run
+   npx cf deploy --no-provision
+   ```
+
+5. Check that it answers. A new certificate can take a few minutes:
+
+   ```sh
+   curl https://rolltop.infopanel.org/health
+   ```
+
+Later deploys need only step 4. Whenever `server/migrations/` has new `.sql` files, apply them before deploying with `npx cf d1 migrations apply <uuid>`, which changes the live database.
 
 ## Where notes are stored
 
