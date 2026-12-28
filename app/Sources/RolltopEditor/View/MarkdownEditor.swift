@@ -38,18 +38,26 @@ public struct MarkdownEditor: NSViewRepresentable {
     public var controller: MarkdownEditorController?
     /// Whether a new editor takes the keyboard focus when it appears.
     public var takesFocus: Bool
+    /// Whether the first line is a title, which is always a level 1 heading. Text
+    /// without one is shown with it straight away, but `text` only changes with
+    /// the first edit.
+    public var hasTitle: Bool
 
     public init(
         text: Binding<String>,
         style: EditorStyle = .standard,
         controller: MarkdownEditorController? = nil,
-        takesFocus: Bool = false
+        takesFocus: Bool = false,
+        hasTitle: Bool = false
     ) {
         _text = text
         self.style = style
         self.controller = controller
         self.takesFocus = takesFocus
+        self.hasTitle = hasTitle
     }
+
+    private var shownText: String { hasTitle ? TitleLine.added(to: text) : text }
 
     public func makeCoordinator() -> Coordinator {
         Coordinator(text: $text)
@@ -59,7 +67,10 @@ public struct MarkdownEditor: NSViewRepresentable {
         let textView = MarkdownTextView(usingTextLayoutManager: true)
         textView.configure(style: style)
         textView.delegate = context.coordinator
-        textView.string = text
+        textView.hasTitle = hasTitle
+        textView.string = shownText
+        // Moves the caret out of the title's mark.
+        textView.setSelectedRange(textView.selectedRange())
         textView.textStorage.map { textView.styler?.restyleAll($0) }
 
         let scrollView = NSScrollView()
@@ -79,6 +90,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         guard let textView = scrollView.documentView as? MarkdownTextView else { return }
         controller?.textView = textView
         textView.setStyle(style)
+        let text = shownText
         if textView.string != text, !textView.hasMarkedText() {
             let selection = textView.selectedRange()
             textView.emojiPicker?.end()

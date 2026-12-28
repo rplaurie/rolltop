@@ -16,7 +16,10 @@ import Testing
         ("See [the site](https://example.com) now", "See the site now"),
         (#"2 \* 3"#, "2 * 3"),
         ("snake_case_name", "snake_case_name"),
-        ("# \n- \nText", "Text"),
+        // The title line is empty, whatever comes below it.
+        ("# ", ""),
+        ("# \n- \nText", ""),
+        ("# - item", "- item"),
         ("a \t b", "a b"),
         ("日本語 👩‍👩‍👧", "日本語 👩‍👩‍👧"),
     ])
@@ -32,11 +35,13 @@ import Testing
     }
 
     @Test(arguments: [
-        ("", "New", "New"),
-        ("Old", "New", "New"),
-        ("Old\nBody", "New", "New\nBody"),
-        ("\n## **Old** one\nBody", "New", "\n## New\nBody"),
-        ("- Old\n- Other", "New", "- New\n- Other"),
+        ("", "New", "# New"),
+        ("# \nBody", "New", "# New\nBody"),
+        ("# Old\nBody", "New", "# New\nBody"),
+        ("Old\nBody", "New", "# New\nBody"),
+        ("\n## **Old** one\nBody", "New", "# New\nBody"),
+        ("- Old\n- Other", "New", "# New\n- Other"),
+        ("# Old", "- New", "# - New"),
     ])
     func replacesTheTitle(body: String, title: String, expected: String) {
         #expect(NoteTitle.replacingTitle(of: body, with: title) == expected)

@@ -1,41 +1,30 @@
 import Foundation
 import RolltopEditor
 
-/// A note's title is its first non-empty line, without Markdown marks. The body
-/// keeps the whole Markdown source, title line included.
+/// A note's title is its title line, without Markdown marks. The body keeps the
+/// whole Markdown source, title line included. The line is found as the editor
+/// shows it (see `TitleLine`), also in a body that was stored without a heading.
 public enum NoteTitle {
     /// The longest title, in characters. The vault's size limit counts the title
     /// and the body, so a very long first line mustn't count twice.
     public static let maxLength = 200
 
-    /// The title for `body`, or an empty string if no line has any text.
+    /// The title for `body`, or an empty string if its title line has no text.
     public static func title(of body: String) -> String {
-        let text = body as NSString
-        return titleLine(in: text).map { visibleText(of: $0, in: text) } ?? ""
+        let text = TitleLine.added(to: body) as NSString
+        return visibleText(of: MarkdownParser.line(in: text, at: 0), in: text)
     }
 
-    /// `body` with its title replaced by `title`. A heading or list marker on the
-    /// title line stays.
+    /// `body` with its title replaced by `title`, as a level 1 heading.
     public static func replacingTitle(of body: String, with title: String) -> String {
-        let text = body as NSString
-        guard let line = titleLine(in: text) else { return title + body }
+        let text = TitleLine.added(to: body) as NSString
+        let line = MarkdownParser.line(in: text, at: 0)
         return text.replacingCharacters(in: line.contentRange, with: title)
     }
 
     /// `name` on one line, without surrounding spaces.
     static func singleLine(_ name: String) -> String {
         name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
-    }
-
-    private static func titleLine(in text: NSString) -> MarkdownLine? {
-        var location = 0
-        while location < text.length {
-            let paragraph = text.paragraphRange(for: NSRange(location: location, length: 0))
-            let line = MarkdownParser.line(in: text, at: location)
-            if !visibleText(of: line, in: text).isEmpty { return line }
-            location = NSMaxRange(paragraph)
-        }
-        return nil
     }
 
     private static func visibleText(of line: MarkdownLine, in text: NSString) -> String {

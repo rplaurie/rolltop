@@ -20,7 +20,8 @@ struct EditorPane: View {
                     text: text(of: noteID),
                     style: style,
                     controller: controller,
-                    takesFocus: takesFocus || model.editorTakesFocus
+                    takesFocus: takesFocus || model.editorTakesFocus,
+                    hasTitle: true
                 )
                     // A new editor for each note, so undo can't bring back
                     // another note's text.

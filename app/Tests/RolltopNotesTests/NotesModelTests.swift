@@ -1,6 +1,8 @@
-import Foundation
+import AppKit
 import RolltopCore
+import RolltopEditor
 @testable import RolltopNotes
+import SwiftUI
 import Testing
 
 @MainActor
@@ -335,9 +337,80 @@ import Testing
         model.beginRenaming(b)
         model.renameText = "c"
         model.commitRenaming()
-        #expect(try vault.body(b) == "c\nBody")
+        #expect(try vault.body(b) == "# c\nBody")
         #expect(model.notes.map(\.title) == ["a", "c"])
         #expect(model.text == "a")
+    }
+
+    @Test func renamingMakesTheTitleAHeading() throws {
+        let open = try vault.add("Old\nBody")
+        let model = makeModel()
+        model.beginRenaming(open)
+        #expect(model.renameText == "Old")
+        model.renameText = "New"
+        model.commitRenaming()
+        #expect(model.text == "# New\nBody")
+        #expect(try vault.body(open) == "# New\nBody")
+
+        // Also when the title was empty.
+        try type("# \nBody", into: model)
+        #expect(model.save())
+        #expect(model.notes.map(\.title) == [""])
+        model.beginRenaming(open)
+        model.renameText = "Named"
+        model.commitRenaming()
+        #expect(try vault.body(open) == "# Named\nBody")
+        #expect(model.notes.map(\.title) == ["Named"])
+    }
+
+    // MARK: The editor
+
+    /// Shows the model's open note in the real editor, as the window does.
+    private func showEditor(for model: NotesModel) throws -> (window: NSWindow, textView: MarkdownTextView) {
+        let id = try #require(model.openNoteID)
+        let controller = MarkdownEditorController()
+        let editor = MarkdownEditor(
+            text: Binding { model.text } set: { model.edit(id, text: $0) }, controller: controller, hasTitle: true
+        )
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 400), styleMask: [.titled], backing: .buffered, defer: true)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: editor)
+        window.contentView?.layoutSubtreeIfNeeded()
+        return (window, try #require(controller.textView))
+    }
+
+    @Test func openingAnOldNoteDoesNotSaveIt() throws {
+        let id = try vault.add("Old\nBody")
+        let model = makeModel()
+        let (window, textView) = try showEditor(for: model)
+        #expect(textView.string == "# Old\nBody")
+        scheduler.advance(by: .seconds(10))
+        #expect(model.save())
+        #expect(vault.updates == 0)
+        #expect(try vault.body(id) == "Old\nBody")
+
+        textView.insertText("!", replacementRange: NSRange(location: 10, length: 0))
+        scheduler.advance(by: NotesModel.autosaveDelay)
+        #expect(vault.updates == 1)
+        #expect(try vault.body(id) == "# Old\nBody!")
+        #expect(model.notes.map(\.title) == ["Old"])
+        withExtendedLifetime(window) {}
+    }
+
+    @Test func aNewNoteIsStoredWithItsTitle() throws {
+        let model = makeModel()
+        model.createNote(in: nil)
+        let id = try #require(model.openNoteID)
+        let (window, textView) = try showEditor(for: model)
+        #expect(textView.string == "# ")
+        #expect(model.notes.map(\.title) == [""])
+        for text in ["Title", "\n", "Body"] {
+            textView.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        }
+        #expect(model.save())
+        #expect(try vault.body(id) == "# Title\nBody")
+        #expect(model.notes.map(\.title) == ["Title"])
+        withExtendedLifetime(window) {}
     }
 
     // MARK: Moving

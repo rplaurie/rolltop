@@ -15,12 +15,18 @@ public enum EditorCommand: Hashable, Sendable {
 /// function reads the Markdown source and a UTF-16 selection and returns the
 /// edit to apply, or nil when there's nothing to do.
 public enum MarkdownCommands {
+    /// With `hasTitle`, the first line is a `TitleLine`: it takes bold, italic and
+    /// links, but heading levels and lists apply only to the lines below it.
     public static func edit(
         for command: EditorCommand,
         in text: String,
         selection: NSRange,
-        suggestedURL: String? = nil
+        suggestedURL: String? = nil,
+        hasTitle: Bool = false
     ) -> TextEdit? {
+        if hasTitle {
+            return editKeepingTitle(for: command, in: text, selection: selection, suggestedURL: suggestedURL)
+        }
         switch command {
         case .bold: return toggleEmphasis(strong: true, in: text, selection: selection)
         case .italic: return toggleEmphasis(strong: false, in: text, selection: selection)
@@ -28,6 +34,32 @@ public enum MarkdownCommands {
         case .heading(let level): return toggleHeading(level: level, in: text, selection: selection)
         case .bulletList: return toggleList(ordered: false, in: text, selection: selection)
         case .numberedList: return toggleList(ordered: true, in: text, selection: selection)
+        }
+    }
+
+    private static func editKeepingTitle(
+        for command: EditorCommand,
+        in text: String,
+        selection: NSRange,
+        suggestedURL: String?
+    ) -> TextEdit? {
+        let string = text as NSString
+        switch command {
+        case .bold, .italic, .link:
+            let selection = TitleLine.afterMark(selection, in: string)
+            return edit(for: command, in: text, selection: selection, suggestedURL: suggestedURL)
+        case .heading, .bulletList, .numberedList:
+            func isInTitle(_ location: Int) -> Bool {
+                MarkdownParser.lineRange(in: string, at: location).contents.location == 0
+            }
+            guard isInTitle(selection.location) else { return edit(for: command, in: text, selection: selection) }
+            guard !isInTitle(NSMaxRange(linesRange(for: selection, in: string))) else { return nil }
+            let bodyStart = MarkdownParser.lineRange(in: string, at: 0).end
+            let body = NSRange(location: bodyStart, length: NSMaxRange(selection) - bodyStart)
+            guard var edit = edit(for: command, in: text, selection: body) else { return nil }
+            // The title stays selected.
+            edit.selection = NSRange(location: selection.location, length: NSMaxRange(edit.selection) - selection.location)
+            return edit
         }
     }
 

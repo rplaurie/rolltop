@@ -29,6 +29,10 @@ open class MarkdownTextView: NSTextView {
     /// it did something.
     var onEscape: (() -> Bool)?
 
+    /// Whether the first line is a `TitleLine`. Its mark is then out of reach: the
+    /// caret stays after it, and edits leave it alone.
+    var hasTitle = false
+
     /// Whether to take the keyboard focus on entering a window.
     var takesFocusInWindow = false
 
@@ -134,7 +138,7 @@ open class MarkdownTextView: NSTextView {
         if command == .link {
             suggestedURL = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        guard let edit = MarkdownCommands.edit(for: command, in: string, selection: selectedRange(), suggestedURL: suggestedURL) else {
+        guard let edit = MarkdownCommands.edit(for: command, in: string, selection: selectedRange(), suggestedURL: suggestedURL, hasTitle: hasTitle) else {
             NSSound.beep()
             return
         }
@@ -186,22 +190,61 @@ open class MarkdownTextView: NSTextView {
         super.insertNewline(sender)
     }
 
+    // MARK: - Title
+
+    /// Where text for `replacementRange` goes. Without one, text replaces the
+    /// selection or the marked text, so this moves the selection off the title's
+    /// mark. The mark never becomes part of the marked text.
+    private func keepingTitleMark(_ replacementRange: NSRange) -> NSRange {
+        guard hasTitle, let text = textStorage?.mutableString else { return replacementRange }
+        // `NSTextView` counts this range from the start of the text, also while
+        // there's marked text.
+        if replacementRange.location != NSNotFound { return TitleLine.afterMark(replacementRange, in: text) }
+        guard !hasMarkedText() else { return replacementRange }
+        let selection = selectedRanges.map(\.rangeValue)
+        let kept = selection.map { TitleLine.afterMark($0, in: text) }
+        if kept != selection { setSelectedRanges(kept.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false) }
+        return replacementRange
+    }
+
+    /// Checks a change that didn't come from typing or pasting, such as a deletion
+    /// or Replace All. Returns false if it touches the title's mark; the rest of
+    /// the change has then been made already.
+    private func leavesTitleMark(_ ranges: [NSRange], _ replacements: [String]) -> Bool {
+        // Undo and redo only go back to texts whose title was right.
+        guard hasTitle, let text = textStorage?.mutableString,
+              undoManager?.isUndoing != true, undoManager?.isRedoing != true
+        else { return true }
+        switch TitleLine.check(replacing: ranges, with: replacements, in: text) {
+        case .allowed:
+            return true
+        case .changed(let edit):
+            breakUndoCoalescing()
+            apply(edit)
+            breakUndoCoalescing()
+            return false
+        case .refused:
+            return false
+        }
+    }
+
     // MARK: - Emoji picker
 
     open override func insertText(_ string: Any, replacementRange: NSRange) {
         isInsertingText = true
-        super.insertText(string, replacementRange: replacementRange)
+        super.insertText(string, replacementRange: keepingTitleMark(replacementRange))
         isInsertingText = false
         let inserted = (string as? NSAttributedString)?.string ?? string as? String ?? ""
         emojiPicker?.didType(inserted)
     }
 
     open override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: keepingTitleMark(replacementRange))
         emojiPicker?.end()
     }
 
     open override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
+        if let replacementStrings, !leavesTitleMark(affectedRanges.map(\.rangeValue), replacementStrings) { return false }
         let shouldChange = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
         // Attribute-only changes (nil strings) leave the text alone.
         if shouldChange, replacementStrings != nil { isChangingText = true }
@@ -216,6 +259,11 @@ open class MarkdownTextView: NSTextView {
     }
 
     open override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
+        var ranges = ranges
+        if hasTitle, !hasMarkedText(), let text = textStorage?.mutableString {
+            // A selection may include the title's mark, to copy it.
+            ranges = ranges.map { $0.rangeValue.length > 0 ? $0 : NSValue(range: TitleLine.afterMark($0.rangeValue, in: text)) }
+        }
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
         if !isEditingText { emojiPicker?.refresh() }
     }
@@ -274,8 +322,7 @@ open class MarkdownTextView: NSTextView {
         else { return false }
         let range = rangeForUserTextChange
         guard range.location != NSNotFound else { return false }
-        let caret = range.location + (markdown as NSString).length
-        apply(TextEdit(range: range, replacement: markdown, selection: NSRange(location: caret, length: 0)))
+        paste(markdown, over: range)
         return true
     }
 
@@ -283,6 +330,15 @@ open class MarkdownTextView: NSTextView {
         guard let plain = NSPasteboard.general.string(forType: .string) else { return }
         let range = rangeForUserTextChange
         guard range.location != NSNotFound else { return }
-        apply(TextEdit(range: range, replacement: plain, selection: NSRange(location: range.location + (plain as NSString).length, length: 0)))
+        paste(plain, over: range)
+    }
+
+    private func paste(_ markdown: String, over range: NSRange) {
+        if hasTitle, let text = textStorage?.mutableString {
+            apply(TitleLine.paste(markdown, over: range, in: text))
+        } else {
+            let caret = range.location + (markdown as NSString).length
+            apply(TextEdit(range: range, replacement: markdown, selection: NSRange(location: caret, length: 0)))
+        }
     }
 }
