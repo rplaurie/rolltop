@@ -6,8 +6,8 @@
 
 use rolltop_wire::ApiError;
 use rolltop_wire::vault::{
-    Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PULL_RECORDS, PullRequest, PullResponse, PushRecord,
-    PushRequest, PushResponse, PushResult, Record, RecordId, Storage,
+    Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PULL_RECORDS, PullRequest, PullResponse,
+    PushRecord, PushRequest, PushResponse, PushResult, Record, RecordId, Storage,
 };
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
@@ -196,8 +196,8 @@ impl Db {
                 )?,
             ])
             .await?;
-        let (last_seq, tag) = row::<Vault>(&results, 0)?
-            .map_or((0, None), |vault| (vault.last_seq, vault.at_cursor));
+        let (last_seq, tag) =
+            row::<Vault>(&results, 0)?.map_or((0, None), |vault| (vault.last_seq, vault.at_cursor));
         Ok((last_seq, tag, rows(&results, 1)?))
     }
 

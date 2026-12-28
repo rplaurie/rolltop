@@ -836,3 +836,39 @@ fn a_vault_whose_key_was_changed_elsewhere_refuses() {
     assert!(matches!(err, VaultError::WrongKey), "{err:?}");
     assert_eq!(stored_rows(&path), rows);
 }
+
+#[test]
+fn first_sync_of_a_v1_vault_sends_the_original_ciphertext() {
+    let (_dir, path, mut vault) = new_vault();
+    let note = vault.create_note(None, "old", "from before sync").unwrap();
+    let sealed: Vec<u8> = vault
+        .conn
+        .query_row(
+            "SELECT ciphertext FROM records WHERE id = ?1",
+            params![note.id.as_bytes()],
+            |row| row.get(0),
+        )
+        .unwrap();
+    // Version 1 had the same records and meta tables but no sync state.
+    vault
+        .conn
+        .execute_batch("DROP TABLE sync_records; PRAGMA user_version = 1;")
+        .unwrap();
+    drop(vault);
+
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.get_note(note.id).unwrap(), note);
+    let account = rolltop_wire::account::AccountId::from_bytes([1; 16]);
+    vault.start_sync(&account).unwrap();
+    let push = vault
+        .next_push(&account, &HashSet::new(), None)
+        .unwrap()
+        .unwrap();
+    assert_eq!(push.records.len(), 1);
+    assert_eq!(push.records[0].ciphertext.as_bytes(), sealed);
+    assert_eq!(push.records[0].base_version, 0);
+    drop(vault);
+
+    let mut reopened = Vault::open(&path, key()).unwrap();
+    assert_eq!(reopened.unanswered_push(&account).unwrap(), Some(push));
+}

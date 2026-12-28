@@ -46,8 +46,8 @@
 //! date is believed only if it isn't before the one of the version that both edits were
 //! made from, and not more than five minutes ahead of the clock of the Mac that merges.
 //! If either isn't believed, or both are the same, the version on the server keeps the
-//! note. A clock that is wrong by less than that shows can make the older edit win. It
-//! then decides which text is called the copy, and nothing else.
+//! note. A clock can be wrong without tripping these checks. That can swap which text
+//! becomes the copy. Both texts survive.
 //!
 //! # What the server can and can't do
 //!
@@ -55,6 +55,11 @@
 //! flag is never looked at. A record that this Mac can't read changes nothing here. It is
 //! kept, counted in [`Report::unreadable`] and tried again after an app update, and until
 //! then this Mac's version of it isn't pushed.
+//!
+//! A cursor beyond the end of the server's changes, or a different ciphertext at the
+//! saved cursor, triggers a full pull. If that record has changed again, the server
+//! no longer has the old sequence to compare. A restore can then go unnoticed until
+//! another discrepancy appears.
 //!
 //! If the server has an older version of a record than this Mac has seen, the older one is
 //! ignored and [`Report::server_went_back`] is set. This happens if its database was
@@ -88,7 +93,9 @@ use rolltop_client::Client;
 use rolltop_vault::{Vault, VaultError};
 use rolltop_wire::ApiError;
 use rolltop_wire::account::{AccountId, Session};
-use rolltop_wire::vault::{PullResponse, PushRequest, PushResponse, PushResult, Storage};
+use rolltop_wire::vault::{
+    MAX_VERSION, PullResponse, PushRequest, PushResponse, PushResult, Storage,
+};
 
 pub use rolltop_vault::sync::{Changes, Conflict, LostName};
 
@@ -285,11 +292,24 @@ impl<V: SharedVault, S: Server, F: Fn(Changes)> Run<'_, V, S, F> {
             };
             let (next, more) = (page.cursor, page.more);
             let has_records = !page.records.is_empty();
-            if next < cursor || (next == cursor && (more || has_records)) {
+            if next > MAX_VERSION
+                || next < cursor
+                || (next > cursor) != has_records
+                || (more && !has_records)
+                || page
+                    .records
+                    .iter()
+                    .any(|record| !(1..=MAX_VERSION).contains(&record.version))
+            {
                 return Err(Error::UnexpectedAnswer);
             }
             let applied = self.with(|vault| vault.apply_page(self.account, cursor, page))?;
             self.tell(applied.changes);
+            if applied.cursor_reused {
+                self.report.server_went_back = true;
+                self.restart()?;
+                continue;
+            }
             if applied.server_went_back {
                 self.report.server_went_back = true;
                 // It may have lost more than what this page shows.
@@ -332,7 +352,10 @@ impl<V: SharedVault, S: Server, F: Fn(Changes)> Run<'_, V, S, F> {
     /// Sends one push. Returns whether the server had nothing newer.
     fn push(&mut self, push: &PushRequest) -> Result<bool, Error> {
         let answer = self.server.push(push)?;
-        if answer.results.len() != push.records.len() {
+        let invalid_sequence = answer.results.iter().any(|result| {
+            matches!(result, PushResult::Accepted { seq } if !(1..=MAX_VERSION).contains(seq))
+        });
+        if invalid_sequence || answer.results.len() != push.records.len() {
             return Err(Error::UnexpectedAnswer);
         }
         let finished = self.with(|vault| vault.finish_push(self.account, push, &answer.results))?;

@@ -655,6 +655,29 @@ fn a_server_restored_from_a_backup_gets_everything_again() {
 }
 
 #[test]
+fn repeated_cursor_mismatches_stop_the_sync() {
+    let s = setup();
+    s.a.note("one");
+    s.a.note("two");
+    s.a.sync(&s.server).unwrap();
+    s.server.borrow_mut().page_len = 1;
+    let link = Link {
+        server: &s.server,
+        pull: |server: &Online, cursor| {
+            let mut page = server.pull(cursor)?;
+            if cursor != 0 {
+                page.at_cursor = Some(rolltop_wire::vault::CursorTag::from_bytes([0; 24]));
+            }
+            Ok(page)
+        },
+        push: |_: &Online, _: &PushRequest| unreachable!(),
+    };
+    assert!(matches!(s.b.sync(&link), Err(Error::UnexpectedAnswer)));
+    s.settle();
+    assert_eq!(s.b.notes(), ["one", "two"]);
+}
+
+#[test]
 fn answers_that_make_no_sense_change_nothing() {
     let s = setup();
     let note = s.shared_note("note");

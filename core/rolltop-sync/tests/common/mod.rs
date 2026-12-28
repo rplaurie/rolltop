@@ -92,7 +92,10 @@ impl FakeServer {
 
     pub fn pull(&mut self, cursor: u64) -> Result<PullResponse, ClientError> {
         self.pulls += 1;
-        let at_cursor = self.records.values().find(|r| r.0 == cursor)
+        let at_cursor = self
+            .records
+            .values()
+            .find(|r| r.0 == cursor)
             .map(|r| r.1.ciphertext.cursor_tag());
         if cursor > self.last_seq {
             return Err(ClientError::Api(ApiError::CursorAhead));

@@ -24,8 +24,8 @@ use std::collections::{HashMap, HashSet};
 use rolltop_crypto::{CryptoError, RecordKey, derive_record_id, open_record};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::vault::{
-    Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PUSH_RECORDS, PullResponse, PushRecord, PushRequest,
-    PushResult, RecordId, Storage,
+    Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PUSH_RECORDS, PullResponse, PushRecord,
+    PushRequest, PushResult, RecordId, Storage,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -97,6 +97,8 @@ pub struct LostName {
 #[derive(Debug, Default)]
 pub struct AppliedPage {
     pub changes: Changes,
+    /// The cursor now describes a different write. Nothing was applied.
+    pub cursor_reused: bool,
     /// The server sent an older version of something than this Mac got from it before.
     pub server_went_back: bool,
 }
@@ -425,7 +427,10 @@ pub(crate) fn forget_all(tx: &Transaction<'_>) -> Result<()> {
 /// Makes the next pull get everything. What it doesn't bring is missing on the server, and
 /// gets pushed again.
 fn start_over(tx: &Transaction<'_>) -> Result<()> {
-    tx.execute("DELETE FROM meta WHERE name IN ('sync_cursor', 'sync_tag')", [])?;
+    tx.execute(
+        "DELETE FROM meta WHERE name IN ('sync_cursor', 'sync_tag')",
+        [],
+    )?;
     tx.execute_batch(
         "UPDATE sync_records SET sent = NULL, sent_version = NULL, sent_refused = 0
            WHERE sent_refused;
@@ -435,7 +440,10 @@ fn start_over(tx: &Transaction<'_>) -> Result<()> {
 }
 
 fn set_cursor(tx: &Transaction<'_>, cursor: u64, tag: &CursorTag) -> Result<()> {
-    tx.execute("REPLACE INTO meta (name, value) VALUES ('sync_tag', ?1)", params![tag.as_bytes()])?;
+    tx.execute(
+        "REPLACE INTO meta (name, value) VALUES ('sync_tag', ?1)",
+        params![tag.as_bytes()],
+    )?;
     tx.execute(
         "REPLACE INTO meta (name, value) VALUES ('sync_cursor', ?1)",
         params![version_to_sql(cursor)],
@@ -532,11 +540,20 @@ impl Vault {
         if let Some(tag) = page.at_cursor {
             let mismatch = self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM meta WHERE name = 'sync_tag' AND value != ?1)",
-                params![tag.as_bytes()], |row| row.get::<_, bool>(0))?;
+                params![tag.as_bytes()],
+                |row| row.get::<_, bool>(0),
+            )?;
             if mismatch && self.sync_cursor()? == cursor {
-                return Ok(AppliedPage { server_went_back: true, ..Default::default() });
+                return Ok(AppliedPage {
+                    cursor_reused: true,
+                    ..Default::default()
+                });
             }
         }
+        let tag = page
+            .records
+            .last()
+            .map(|record| record.ciphertext.cursor_tag());
         let records = (page.records.into_iter())
             .map(|record| {
                 let sealed = Sealed {
@@ -546,7 +563,7 @@ impl Vault {
                 (Uuid::from_bytes(*record.id.as_bytes()), sealed)
             })
             .collect();
-        self.take_in(account, Some((cursor, page.cursor)), records)
+        self.take_in(account, Some((cursor, page.cursor, tag)), records)
     }
 
     /// Takes in records. With `cursors`, only if the stored cursor is the first one, and
@@ -554,11 +571,11 @@ impl Vault {
     fn take_in(
         &mut self,
         account: &AccountId,
-        cursors: Option<(u64, u64)>,
+        cursors: Option<(u64, u64, Option<CursorTag>)>,
         records: Vec<(Uuid, Sealed)>,
     ) -> Result<AppliedPage> {
         let stored = self.sync_cursor()?;
-        if cursors.is_some_and(|(from, _)| from != stored) {
+        if cursors.as_ref().is_some_and(|(from, ..)| *from != stored) {
             return Ok(AppliedPage::default());
         }
         let key = self.key.clone();
@@ -571,15 +588,13 @@ impl Vault {
             touched: HashMap::new(),
             page: AppliedPage::default(),
         };
-        let last = records.last().map(|(_, sealed)| CursorTag::from_bytes(
-            sealed.bytes[..CursorTag::LEN].try_into().expect("ciphertext prefix")));
         for (id, sealed) in records {
             incoming.take_in(id, sealed)?;
         }
         let Incoming {
             touched, mut page, ..
         } = incoming;
-        if let (Some((_, next)), Some(tag)) = (cursors, last) {
+        if let Some((_, next, Some(tag))) = cursors {
             set_cursor(&tx, next, &tag)?;
         }
         tx.commit()?;
@@ -668,9 +683,11 @@ impl Vault {
             return Err(VaultError::WrongKey);
         }
 
-        let room = storage
-            .filter(|_| !skip.is_empty())
-            .map(|storage| storage.limit.saturating_sub(storage.used.saturating_add(STORAGE_MARGIN)));
+        let room = storage.filter(|_| !skip.is_empty()).map(|storage| {
+            storage
+                .limit
+                .saturating_sub(storage.used.saturating_add(STORAGE_MARGIN))
+        });
         let mut records = Vec::new();
         let mut total = 0;
         for waiting in waiting(&tx, false)? {

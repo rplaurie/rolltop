@@ -46,6 +46,9 @@ pub enum VaultError {
     /// `close` was called before.
     #[error("the vault is closed")]
     Closed,
+    /// Sync stopped because the vault changed accounts or keys.
+    #[error("the vault isn't syncing with this account")]
+    NotSyncing,
     /// SQLite failed, e.g. the disk is full or the file isn't a vault.
     #[error("storage error: {message}")]
     Storage { message: String },
@@ -56,6 +59,7 @@ impl From<core::VaultError> for VaultError {
         use core::VaultError as E;
         match e {
             E::WrongKey => Self::WrongKey,
+            E::NotSyncing => Self::NotSyncing,
             E::NotFound(id) => Self::NotFound { id },
             E::NotAFolder(id) => Self::NotAFolder { id },
             E::NotANote(id) => Self::NotANote { id },

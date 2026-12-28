@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Runs the integration tests against the Worker in `cf dev`: the server's own, in
-# server/tests/, and the app's account client's, in core/rolltop-ffi/tests/. With
+# server/tests/, and the account and sync clients' in core/. With
 # arguments, it runs those as a command instead, for example `swift test`, whose tests of
 # the account window use the same server.
 #
@@ -123,7 +123,8 @@ run_tests() {
     "$@"
   else
     cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault --test letters -- --ignored &&
-      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts -- --ignored
+      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts -- --ignored &&
+      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-sync --test server -- --ignored
   fi
 }
 if ! run_tests "$@"; then
