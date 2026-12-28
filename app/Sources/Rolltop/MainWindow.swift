@@ -2,50 +2,62 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The three columns: sidebar, note list and editor.
+/// The two panes: navigation, and the main pane with the note list or the open
+/// note.
 struct MainWindow: View {
     @Bindable var model: NotesModel
     let settings: AppearanceSettings
     let focusMode: FocusMode
-    /// Where the open note is in the window.
-    @State private var textFrame = CGRect.zero
+    /// Where the main pane is in the window.
+    @State private var pane = CGRect.zero
+    @State private var windowWidth: CGFloat = 0
     @State private var controller = MarkdownEditorController()
     @State private var columns = NavigationSplitViewVisibility.all
     @FocusState private var focusedPane: Pane?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    /// How long focus mode takes to start and end.
+    private var focusDuration: TimeInterval { reduceMotion ? 0 : 0.3 }
 
     var body: some View {
         NavigationSplitView(columnVisibility: $columns) {
             SidebarView(model: model, focusedPane: $focusedPane)
                 .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 340)
-        } content: {
-            NoteListView(model: model, focusedPane: $focusedPane)
-                .navigationSplitViewColumnWidth(min: 180, ideal: 240, max: 380)
         } detail: {
-            EditorPane(
-                model: model,
-                controller: controller,
-                style: settings.editorStyle,
-                // Otherwise a note that replaces a deleted one would leave the
-                // keyboard focus nowhere, and Esc with it.
-                takesFocus: focusMode.hidesChrome
-            )
-            .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { textFrame = $0 }
-            .frame(minWidth: 380, minHeight: 360)
-            .toolbar { editorToolbar }
+            // Stays in place under the open note, so it keeps its scroll position.
+            NoteListView(model: model, style: settings.editorStyle, focusedPane: $focusedPane)
+                .opacity(model.openNoteID == nil ? 1 : 0)
+                .disabled(model.openNoteID != nil)
+                .accessibilityHidden(model.openNoteID != nil)
+                .frame(minWidth: 380, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
+                .background(Color(nsColor: Palette.paper))
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pane = $0 }
+                .toolbar { toolbar }
         }
         .navigationTitle("Rolltop")
         .toolbar(removing: .title)
         .background(WindowCloseGuard { saveBeforeClosing(model) })
         .toolbarBackground(.hidden, for: .windowToolbar)
-        .focusModeChrome(focusMode, text: textFrame)
+        .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
+        .overlay { openNote }
         .onExitCommand { focusMode.leave() }
-        .onAppear { controller.onEscape = { [focusMode] in focusMode.leave() } }
+        .onAppear {
+            controller.onEscape = { [focusMode] in focusMode.leave() }
+            focusedPane = .noteList
+        }
         .onChange(of: focusMode.isOn) {
             // Writing is what's left to do, so put the cursor there.
             if focusMode.isOn { controller.focus() }
         }
         .onChange(of: model.openNoteID) {
-            if model.openNoteID == nil { focusMode.leave() }
+            guard model.openNoteID == nil else { return }
+            focusMode.leave()
+            // Unless the user closed the note from the sidebar or by searching. The
+            // focus is still moving there now.
+            DispatchQueue.main.async { if focusedPane == nil { focusedPane = .noteList } }
+        }
+        .onChange(of: model.renamingID) { old, new in
+            if new == nil, model.notes.contains(where: { $0.id == old }) { focusedPane = .noteList }
         }
         .onChange(of: focusedPane) { model.focusedPane = focusedPane }
         .onChange(of: focusedPane != nil || model.renamingID != nil) { _, isInChrome in
@@ -59,12 +71,66 @@ struct MainWindow: View {
         .modifier(NotesAlerts(model: model))
     }
 
+    /// The open note, above both panes so that focus mode can centre it in the
+    /// window. Otherwise it covers exactly the main pane.
+    private var openNote: some View {
+        Color.clear
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+            .overlay(alignment: .topLeading) {
+                if let noteID = model.openNoteID, pane.width > 0 {
+                    let placement = EditorPlacement(
+                        paneX: pane.minX,
+                        paneWidth: pane.width,
+                        windowWidth: windowWidth,
+                        isCentered: focusMode.isOn,
+                        // While the sidebar shows in focus mode, it goes over the text.
+                        coversWindow: focusMode.hidesChrome,
+                        duration: focusDuration
+                    )
+                    EditorPane(
+                        model: model,
+                        noteID: noteID,
+                        controller: controller,
+                        style: settings.editorStyle,
+                        placement: placement
+                    )
+                    .frame(width: placement.width, height: pane.height)
+                    .offset(x: placement.x, y: pane.minY)
+                }
+            }
+            .ignoresSafeArea()
+    }
+
     @ToolbarContentBuilder
-    private var editorToolbar: some ToolbarContent {
+    private var toolbar: some ToolbarContent {
         if model.openNoteID != nil {
+            ToolbarItem(placement: .navigation) {
+                Button { model.closeNote() } label: {
+                    Label("Close Note", systemImage: "chevron.left")
+                }
+                .help("Back to the list (⌘[)")
+            }
             ToolbarItemGroup {
                 MarkdownToolbar(controller: controller)
             }
+        }
+        ToolbarItem { Spacer() }
+        if model.openNoteID != nil {
+            ToolbarItem {
+                Button { focusMode.toggle() } label: {
+                    Label(
+                        focusMode.isOn ? "Leave Focus Mode" : "Enter Focus Mode",
+                        systemImage: focusMode.isOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                    )
+                }
+                .help("Focus mode (⌘⇧F)")
+            }
+        }
+        ToolbarItem {
+            Button { model.createNote(in: model.selectedFolder) } label: {
+                Label("New Note", systemImage: "square.and.pencil")
+            }
+            .help("New note (⌘N)")
         }
     }
 }

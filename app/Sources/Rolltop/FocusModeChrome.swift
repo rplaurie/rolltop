@@ -4,53 +4,37 @@ import RolltopNotes
 import SwiftUI
 
 extension View {
-    /// Fades the chrome around the text in and out for focus mode. `text` is
-    /// where the text is, in the window's coordinates as SwiftUI has them.
-    ///
-    /// Nothing is resized or taken away, so the text stays exactly where it is:
-    /// a sheet of paper fades in over the sidebar and the note list, and the
-    /// title bar with the toolbar becomes transparent.
-    func focusModeChrome(_ focusMode: FocusMode, text: CGRect) -> some View {
-        modifier(FocusModeChrome(focusMode: focusMode, text: text))
+    /// Fades the chrome in and out for focus mode: a sheet of paper fades in over
+    /// the window, and the title bar with the toolbar becomes transparent. The
+    /// open note has to be above this view. `pane` is where the main pane is, in
+    /// the window's coordinates as SwiftUI has them.
+    func focusModeChrome(_ focusMode: FocusMode, pane: CGRect, duration: TimeInterval) -> some View {
+        modifier(FocusModeChrome(focusMode: focusMode, pane: pane, duration: duration))
     }
 }
 
 private struct FocusModeChrome: ViewModifier {
-    static let duration = 0.3
-
     let focusMode: FocusMode
-    let text: CGRect
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let pane: CGRect
+    /// How long the fade takes, or 0 for none.
+    let duration: TimeInterval
 
     func body(content: Content) -> some View {
-        let duration = reduceMotion ? 0 : Self.duration
         content
             .overlay {
-                PaperAroundText(text: text)
-                    .fill(Color(nsColor: Palette.paper), style: FillStyle(eoFill: true))
-                    // Takes the clicks meant for what it hides, but not the text's.
-                    .contentShape(PaperAroundText(text: text), eoFill: true)
+                Color(nsColor: Palette.paper)
+                    // Takes the clicks meant for what it hides.
+                    .contentShape(Rectangle())
                     .onTapGesture {}
                     .opacity(focusMode.hidesChrome ? 1 : 0)
-                    .animation(reduceMotion ? nil : .easeInOut(duration: duration), value: focusMode.hidesChrome)
+                    .animation(duration > 0 ? .easeInOut(duration: duration) : nil, value: focusMode.hidesChrome)
                     .allowsHitTesting(focusMode.hidesChrome)
                     .accessibilityHidden(true)
                     .ignoresSafeArea()
             }
             .background(
-                WindowChrome(focusMode: focusMode, hidesTitleBar: focusMode.hidesChrome, duration: duration, text: text)
+                WindowChrome(focusMode: focusMode, hidesTitleBar: focusMode.hidesChrome, duration: duration, pane: pane)
             )
-    }
-}
-
-/// The whole window except for the text.
-private struct PaperAroundText: Shape {
-    let text: CGRect
-
-    func path(in rect: CGRect) -> Path {
-        var path = Path(rect)
-        path.addRect(text.intersection(rect))
-        return path
     }
 }
 
@@ -60,12 +44,12 @@ private struct WindowChrome: NSViewRepresentable {
     let focusMode: FocusMode
     let hidesTitleBar: Bool
     let duration: TimeInterval
-    let text: CGRect
+    let pane: CGRect
 
     func makeNSView(context: Context) -> ChromeView { ChromeView(focusMode: focusMode) }
 
     func updateNSView(_ view: ChromeView, context: Context) {
-        view.text = text
+        view.pane = pane
         view.setTitleBarHidden(hidesTitleBar, duration: duration)
     }
 
@@ -73,7 +57,7 @@ private struct WindowChrome: NSViewRepresentable {
         private let focusMode: FocusMode
         private var isTitleBarHidden = false
         private var pointerArea: NSTrackingArea?
-        var text = CGRect.zero
+        var pane = CGRect.zero
 
         init(focusMode: FocusMode) {
             self.focusMode = focusMode
@@ -134,8 +118,8 @@ private struct WindowChrome: NSViewRepresentable {
         func pointerMoved(to point: NSPoint) {
             guard let content = window?.contentView else { return }
             let bounds = content.convert(content.bounds, to: nil)
-            let textFromBottom = CGRect(x: text.minX, y: bounds.maxY - text.maxY, width: text.width, height: text.height)
-            focusMode.pointerMoved(to: point, window: bounds, text: textFromBottom)
+            let paneFromBottom = CGRect(x: pane.minX, y: bounds.maxY - pane.maxY, width: pane.width, height: pane.height)
+            focusMode.pointerMoved(to: point, window: bounds, text: paneFromBottom)
         }
     }
 }

@@ -67,7 +67,8 @@ open class MarkdownTextView: NSTextView {
         autoresizingMask = [.width]
         minSize = .zero
         maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
-        textContainer?.widthTracksTextView = true
+        // `updateColumn` sets the width.
+        textContainer?.widthTracksTextView = false
         textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         styler = MarkdownStyler(style: style)
         emojiPicker = EmojiPickerController(textView: self)
@@ -114,24 +115,41 @@ open class MarkdownTextView: NSTextView {
         typingAttributes = styler.baseAttributes
         defaultParagraphStyle = styler.paragraphStyle
         if let textStorage { styler.restyleAll(textStorage) }
-        updateTextContainerInset()
+        updateColumn()
     }
 
     // MARK: - Layout
+
+    /// The width the column has to fit in, if it isn't the view's own.
+    var wrappingWidth: CGFloat? {
+        didSet { if wrappingWidth != oldValue { updateColumn() } }
+    }
 
     open override func setFrameSize(_ newSize: NSSize) {
         // The text moves under the popover. The height changes while typing.
         if newSize.width != frame.width { emojiPicker?.end() }
         super.setFrameSize(newSize)
-        updateTextContainerInset()
+        updateColumn()
     }
 
-    /// Centres a column about `columnWidth` characters wide.
-    private func updateTextContainerInset() {
+    /// The width of the text column: about `columnWidth` characters, if they fit.
+    private func columnWidth(in width: CGFloat) -> CGFloat {
         let style = editorStyle
-        let column = style.averageCharacterWidth * style.columnWidth + 2 * (textContainer?.lineFragmentPadding ?? 0)
-        let horizontal = max(style.minimumHorizontalInset, ((bounds.width - column) / 2).rounded(.down))
-        let inset = NSSize(width: horizontal, height: style.verticalInset)
+        let column = style.textWidth + 2 * (textContainer?.lineFragmentPadding ?? 0)
+        return max(0, min(column, (wrappingWidth ?? width) - 2 * style.minimumHorizontalInset)).rounded(.down)
+    }
+
+    /// The space left of the text column when it's centred in `width`.
+    func columnInset(in width: CGFloat) -> CGFloat {
+        max(0, ((width - columnWidth(in: width)) / 2).rounded(.down))
+    }
+
+    /// Centres the text column. A scroll bar that takes up space doesn't move it.
+    private func updateColumn() {
+        let width = enclosingScrollView?.frame.width ?? bounds.width
+        let column = columnWidth(in: width)
+        if let textContainer, textContainer.size.width != column { textContainer.size.width = column }
+        let inset = NSSize(width: columnInset(in: width), height: editorStyle.verticalInset)
         if textContainerInset != inset { textContainerInset = inset }
     }
 

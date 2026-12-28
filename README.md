@@ -83,6 +83,21 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
 Later deploys need only steps 4 and 5. Whenever `server/migrations/` has new `.sql` files, apply them before deploying with `npx cf d1 migrations apply <uuid>`, which changes the live database.
 
+## The window
+
+The window has two panes. The navigation pane has the search field, All Notes, Recent Notes (the 20 most recently edited), the folders, and the Inbox and Sent placeholders for the mailbox. The main pane lists the notes of what is selected there, with the dates they were created and edited. A folder lists only the notes directly in it.
+
+Clicking a note opens it in place of the list. The back button or ⌘[ saves it and returns to the list, at the same place.
+
+| Shortcut | What it does |
+|---|---|
+| ↑, ↓ and Return | Choose and open a note in the list |
+| ⌘[ | Close the note |
+| ⌘N, ⇧⌘N | New note, new folder |
+| ⌘⌫ | Delete the note, or the folder if the navigation pane has the focus |
+| ⌘F | Search all notes; Return or ↓ goes to the results |
+| ⇧⌘F | Focus mode: only the text, centred in the window. Esc leaves it. |
+
 ## Where notes are stored
 
 The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither. Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.

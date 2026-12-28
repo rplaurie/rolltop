@@ -42,19 +42,23 @@ public struct MarkdownEditor: NSViewRepresentable {
     /// without one is shown with it straight away, but `text` only changes with
     /// the first edit.
     public var hasTitle: Bool
+    /// Where the text column goes in the window. Nil centres it in the editor.
+    public var placement: EditorPlacement?
 
     public init(
         text: Binding<String>,
         style: EditorStyle = .standard,
         controller: MarkdownEditorController? = nil,
         takesFocus: Bool = false,
-        hasTitle: Bool = false
+        hasTitle: Bool = false,
+        placement: EditorPlacement? = nil
     ) {
         _text = text
         self.style = style
         self.controller = controller
         self.takesFocus = takesFocus
         self.hasTitle = hasTitle
+        self.placement = placement
     }
 
     private var shownText: String { hasTitle ? TitleLine.added(to: text) : text }
@@ -63,7 +67,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         Coordinator(text: $text)
     }
 
-    public func makeNSView(context: Context) -> NSScrollView {
+    public func makeNSView(context: Context) -> EditorCanvas {
         let textView = MarkdownTextView(usingTextLayoutManager: true)
         textView.configure(style: style)
         textView.delegate = context.coordinator
@@ -82,12 +86,12 @@ public struct MarkdownEditor: NSViewRepresentable {
         controller?.textView = textView
         textView.onEscape = { [weak controller] in controller?.onEscape() ?? false }
         textView.takesFocusInWindow = takesFocus
-        return scrollView
+        return EditorCanvas(scrollView: scrollView, textView: textView)
     }
 
-    public func updateNSView(_ scrollView: NSScrollView, context: Context) {
+    public func updateNSView(_ canvas: EditorCanvas, context: Context) {
         context.coordinator.text = $text
-        guard let textView = scrollView.documentView as? MarkdownTextView else { return }
+        let textView = canvas.textView
         controller?.textView = textView
         textView.setStyle(style)
         let text = shownText
@@ -99,6 +103,7 @@ public struct MarkdownEditor: NSViewRepresentable {
             let location = min(selection.location, length)
             textView.setSelectedRange(NSRange(location: location, length: min(selection.length, length - location)))
         }
+        canvas.place(placement)
     }
 
     @MainActor

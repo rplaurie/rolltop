@@ -23,7 +23,7 @@ public enum EditorFont: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// The styles each family ships as real faces.
-    enum Face: CaseIterable, Sendable {
+    public enum Face: CaseIterable, Sendable {
         case regular, italic, bold, boldItalic
 
         init(bold: Bool, italic: Bool) {
@@ -58,15 +58,12 @@ public enum EditorFont: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// `face` at `size`, or the system font if the bundled file can't be read.
-    func font(_ face: Face = .regular, size: CGFloat) -> NSFont {
+    public func font(_ face: Face = .regular, size: CGFloat) -> NSFont {
         guard let descriptor = Self.descriptors[url(face)] else {
             return .systemFont(ofSize: size, weight: face.isBold ? .bold : .regular)
         }
         return CTFontCreateWithFontDescriptor(descriptor, size, nil) as NSFont
     }
-
-    /// The regular face, for showing the font's name in a list of fonts.
-    public func sample(size: CGFloat) -> NSFont { font(size: size) }
 
     // Fonts are made from the bundled files, not looked up by name, so another
     // version of the same font installed on the Mac is never used instead.

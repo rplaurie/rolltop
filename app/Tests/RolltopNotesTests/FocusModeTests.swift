@@ -4,7 +4,7 @@ import Testing
 
 @MainActor
 @Suite struct FocusModeTests {
-    // A window with a sidebar and note list 450 points wide and a title bar 50
+    // A window with a sidebar 450 points wide and a title bar 50
     // points high. y goes up.
     private let window = CGRect(x: 0, y: 0, width: 1100, height: 700)
     private let text = CGRect(x: 450, y: 0, width: 650, height: 650)
@@ -37,7 +37,7 @@ import Testing
         }
     }
 
-    @Test func theHiddenColumnsAreNotAnEdge() {
+    @Test func theHiddenSidebarIsNotAnEdge() {
         focus.enter()
         move(300, 300)
         #expect(focus.hidesChrome)
@@ -80,6 +80,21 @@ import Testing
         #expect(!focus.hidesChrome)
         focus.hasKeyboardInChrome = false
         #expect(focus.hidesChrome)
+    }
+
+    @Test func theToolbarButtonHidesTheChromeAtOnce() {
+        // On the button, before and after clicking it.
+        move(900, 670)
+        focus.toggle()
+        move(901, 670)
+        #expect(focus.hidesChrome)
+        // Once the pointer has been away, the edge works as usual.
+        move(700, 300)
+        #expect(focus.hidesChrome)
+        move(900, 670)
+        #expect(!focus.hidesChrome)
+        focus.toggle()
+        #expect(!focus.isOn)
     }
 
     @Test func enteringHidesTheChromeUnderThePointer() {

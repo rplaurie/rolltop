@@ -11,7 +11,7 @@ struct SettingsView: View {
             Picker("Font", selection: $settings.font) {
                 ForEach(EditorFont.allCases) { font in
                     Text(font.name)
-                        .font(Font(font.sample(size: 15)))
+                        .font(Font(font.font(size: 15)))
                         .tag(font)
                 }
             }

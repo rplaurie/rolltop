@@ -10,7 +10,7 @@ struct FocusModeCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .sidebar) {
             Button(focusMode.isOn ? "Leave Focus Mode" : "Enter Focus Mode") {
-                if !focusMode.leave() { focusMode.enter() }
+                focusMode.toggle()
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
             // There has to be a text to focus on.
@@ -32,6 +32,9 @@ struct NotesCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(app.notes == nil)
             Divider()
+            Button("Close Note") { app.notes?.closeNote() }
+                .keyboardShortcut("[")
+                .disabled(app.notes?.openNoteID == nil)
             Button(app.notes?.isDeletionTargetFolder == true ? "Delete Folder…" : "Delete Note…", action: delete)
                 .keyboardShortcut(.delete)
                 .disabled(app.notes?.deletionTarget == nil)

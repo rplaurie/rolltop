@@ -3,10 +3,10 @@ import AppKit
 /// The app's colours. Each one follows the light or dark appearance of the view
 /// it's drawn in. PaletteTests checks their contrast.
 public enum Palette {
-    /// Behind the text: warm paper, or a soft dark.
+    /// Behind the text and the note list: warm paper, or a soft dark.
     public static let paper = color("paper", light: 0xFBF8F1, dark: 0x211F1C)
-    /// Behind the note list.
-    public static let noteList = color("noteList", light: 0xF6F2E8, dark: 0x1D1B18)
+    /// Behind the note list's highlighted row.
+    public static let selection = color("selection", light: 0xF0E9DA, dark: 0x302C27)
     /// Behind the sidebar.
     public static let sidebar = color("sidebar", light: 0xF0EBDF, dark: 0x191715)
     /// Behind the emoji list and other small panels.

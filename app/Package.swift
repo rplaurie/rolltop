@@ -40,7 +40,7 @@ let package = Package(
         .target(name: "RolltopNotes", dependencies: ["RolltopCore", "RolltopEditor"]),
         .executableTarget(
             name: "Rolltop",
-            dependencies: ["RolltopEditor", "RolltopNotes"]
+            dependencies: ["RolltopCore", "RolltopEditor", "RolltopNotes"]
         ),
         .testTarget(
             name: "RolltopCoreTests",

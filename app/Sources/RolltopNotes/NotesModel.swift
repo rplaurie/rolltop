@@ -5,6 +5,7 @@ import RolltopCore
 /// A row of the sidebar.
 public enum SidebarItem: Hashable, Sendable {
     case allNotes
+    case recentNotes
     case folder(UUID)
     case inbox
     case sent
@@ -40,6 +41,7 @@ public struct PendingDeletion: Equatable {
 }
 
 /// The main window's state: the folder tree, the note list and the open note.
+/// The main pane shows the open note, or the note list if there is none.
 ///
 /// The open note autosaves shortly after typing stops. Everything that leaves it
 /// saves it first, and stays put if that fails, so its text is never dropped
@@ -51,25 +53,47 @@ public final class NotesModel {
     public static let autosaveDelay: Duration = .milliseconds(500)
     /// The longest that text stays unsaved while typing doesn't pause.
     public static let autosaveDeadline: Duration = .seconds(5)
+    /// How many notes Recent Notes holds.
+    public static let recentNotesLimit = 20
 
     // MARK: State
 
     public private(set) var folders: [FolderNode] = []
     public var expandedFolders: Set<UUID> = []
-    public private(set) var sidebarSelection: SidebarItem = .allNotes
+    /// What the note list is about, unless the user is searching.
+    public private(set) var sidebarSelection: SidebarItem = .allNotes {
+        didSet { sidebarHighlight = sidebarSelection }
+    }
+    /// The sidebar's highlighted row. Differs from `sidebarSelection` only for a
+    /// moment, after a click that was refused.
+    public private(set) var sidebarHighlight: SidebarItem = .allNotes
 
     /// The notes in the note list: the selected folder's, or the search results.
     public private(set) var notes: [Entry] = []
-    /// The note list's highlighted row. Follows the open note.
+    /// The note list's highlighted row. While a note is open, that note's.
     public private(set) var listSelection: UUID?
-    /// Searches every note while it isn't blank.
+    /// Searches every note while it isn't blank. The results take the open note's
+    /// place, so searching is refused if that note can't be saved.
     public var searchText = "" {
         didSet {
             guard searchText != oldValue else { return }
-            // So the search finds what was just typed.
-            if isSearching { save() }
+            if isRevertingSearch { return }
+            if isSearching, openNoteID != nil {
+                guard canLeaveNote() else {
+                    // As a separate change, or the search field doesn't notice it.
+                    _ = scheduler.schedule(after: .zero) { [weak self] in self?.revertSearch(to: oldValue) }
+                    return
+                }
+                show(nil)
+            }
             reloadList()
         }
+    }
+
+    private func revertSearch(to text: String) {
+        isRevertingSearch = true
+        searchText = text
+        isRevertingSearch = false
     }
 
     /// Changes when the search field should take the keyboard focus.
@@ -82,8 +106,6 @@ public final class NotesModel {
     /// undo stack: another note is open, or the open one was changed from outside
     /// the editor.
     public private(set) var editorGeneration = 0
-    /// Whether the editor starts with the keyboard focus: true for a new note.
-    public private(set) var editorTakesFocus = false
 
     /// Why the open note's latest text isn't saved. Nil when it is, or when
     /// saving hasn't been tried yet.
@@ -103,6 +125,7 @@ public final class NotesModel {
 
     @ObservationIgnored private let vault: any VaultProtocol
     @ObservationIgnored private let scheduler: any Scheduler
+    @ObservationIgnored private var isRevertingSearch = false
     @ObservationIgnored private var savedText = ""
     @ObservationIgnored private var pauseTimer: (any ScheduledAction)?
     @ObservationIgnored private var deadlineTimer: (any ScheduledAction)?
@@ -112,20 +135,17 @@ public final class NotesModel {
         self.vault = vault
         self.scheduler = scheduler
         refresh()
-        show(notes.first?.id)
     }
 
     public var isSearching: Bool { !searchText.allSatisfy(\.isWhitespace) }
-
-    /// Whether the note list is about the mailbox, which has no letters yet.
-    public var showsMailbox: Bool {
-        !isSearching && (sidebarSelection == .inbox || sidebarSelection == .sent)
-    }
 
     public var selectedFolder: UUID? {
         if case .folder(let id) = sidebarSelection { return id }
         return nil
     }
+
+    /// The selected folder's name, or an empty string without one.
+    public var selectedFolderTitle: String { selectedFolder.flatMap { tree[$0]?.title } ?? "" }
 
     public func focusSearch() {
         searchFocusRequest += 1
@@ -133,31 +153,56 @@ public final class NotesModel {
 
     // MARK: Selection
 
+    /// Shows the notes of a sidebar row, closing the open note. Refused if that
+    /// note can't be saved.
     public func selectSidebar(_ item: SidebarItem) {
+        guard canLeaveNote() else {
+            // The sidebar has already highlighted the row. Undo that as a separate
+            // change, or the sidebar doesn't notice it.
+            sidebarHighlight = item
+            _ = scheduler.schedule(after: .zero) { [weak self] in
+                guard let self else { return }
+                sidebarHighlight = sidebarSelection
+            }
+            return
+        }
+        if openNoteID != nil { show(nil) }
         sidebarSelection = item
         searchText = ""
         reloadList()
-        if let openNoteID, notes.contains(where: { $0.id == openNoteID }) { return }
-        // If the open note can't be saved, it stays in the editor.
-        if canLeaveNote() { show(notes.first?.id) }
     }
 
-    /// Opens a note from the list. Refused if the open note can't be saved.
+    /// Highlights a note in the list without opening it.
     public func selectNote(_ id: UUID) {
-        guard id != openNoteID else { return }
+        guard openNoteID == nil, notes.contains(where: { $0.id == id }) else { return }
         listSelection = id
-        if canLeaveNote() {
-            show(id)
-        } else {
-            // The list has already highlighted the row. Undo that as a separate
-            // change, or the list doesn't notice it.
-            _ = scheduler.schedule(after: .zero) { [weak self] in
-                self?.listSelection = self?.openNoteID
-            }
-        }
     }
 
-    /// Puts a note, or nothing, in the editor. The caller has saved the open note.
+    /// Moves the highlight by `offset` rows, stopping at the ends of the list.
+    /// Without a highlight it starts at the first row, or the last if going up.
+    public func moveSelection(by offset: Int) {
+        guard openNoteID == nil, !notes.isEmpty else { return }
+        let last = notes.count - 1
+        let current = notes.firstIndex { $0.id == listSelection } ?? (offset > 0 ? -1 : last + 1)
+        listSelection = notes[min(max(current + offset, 0), last)].id
+    }
+
+    /// Opens a note in place of the list. Refused if the open note can't be saved.
+    public func openNote(_ id: UUID) {
+        guard id != openNoteID, canLeaveNote() else { return }
+        show(id)
+    }
+
+    /// Saves the open note and returns to the list. Refused if it can't be saved.
+    public func closeNote() {
+        guard openNoteID != nil, canLeaveNote() else { return }
+        show(nil)
+        // The note's title and edited date may have changed its place.
+        reloadList()
+    }
+
+    /// Puts a note in the main pane, or the list if nil. The highlight stays on
+    /// the note that was open. The caller has saved it.
     private func show(_ id: UUID?) {
         do {
             let body = try id.map { try vault.note(id: $0).body } ?? ""
@@ -166,18 +211,17 @@ public final class NotesModel {
             saveFailure = nil
             cancelTimers()
             replaceText(body)
+            if let id { listSelection = id }
         } catch {
             errorMessage = Self.describe(error)
             refresh()
         }
-        listSelection = openNoteID
     }
 
     /// Changes the text from outside the editor.
     private func replaceText(_ newText: String) {
         text = newText
         editorGeneration += 1
-        editorTakesFocus = false
     }
 
     private func refresh() {
@@ -192,14 +236,18 @@ public final class NotesModel {
     }
 
     private func reloadList() {
-        if isSearching {
-            notes = vault.search(query: searchText).filter { $0.kind == .note }
-            return
-        }
+        notes = listedNotes()
+        // The open note keeps the highlight for when the user returns to the list.
+        if openNoteID == nil, !notes.contains(where: { $0.id == listSelection }) { listSelection = nil }
+    }
+
+    private func listedNotes() -> [Entry] {
+        if isSearching { return vault.search(query: searchText).filter { $0.kind == .note } }
         switch sidebarSelection {
-        case .allNotes: notes = tree.allNotes
-        case .folder(let id): notes = tree.notes(in: id)
-        case .inbox, .sent: notes = []
+        case .allNotes: return tree.allNotes
+        case .recentNotes: return vault.recentNotes(limit: UInt32(Self.recentNotesLimit))
+        case .folder(let id): return tree.notes(in: id)
+        case .inbox, .sent: return []
         }
     }
 
@@ -228,15 +276,14 @@ public final class NotesModel {
             return true
         }
         do {
-            let title = NoteTitle.title(of: text)
-            _ = try vault.updateNote(id: openNoteID, title: title, body: text)
+            let saved = try vault.updateNote(id: openNoteID, title: NoteTitle.title(of: text), body: text)
             savedText = text
             saveFailure = nil
-            // Retitle the row in place. Sorting now would make it jump around
-            // while the user types the title.
-            if tree[openNoteID]?.title != title {
-                tree.setTitle(title, of: openNoteID)
-                if let index = notes.firstIndex(where: { $0.id == openNoteID }) { notes[index].title = title }
+            // The list is sorted again when the user returns to it.
+            tree.update(openNoteID, title: saved.title, editedAt: saved.editedAt)
+            if let index = notes.firstIndex(where: { $0.id == openNoteID }) {
+                notes[index].title = saved.title
+                notes[index].editedAt = saved.editedAt
             }
             return true
         } catch {
@@ -282,16 +329,22 @@ public final class NotesModel {
         guard canLeaveNote() else { return }
         attempt {
             let note = try vault.createNote(parentId: folder, title: "", body: "")
-            sidebarSelection = folder.map(SidebarItem.folder) ?? .allNotes
+            show(nil)
+            if let folder {
+                sidebarSelection = .folder(folder)
+            } else if sidebarSelection != .recentNotes {
+                // Recent Notes lists the new note too, so it can stay.
+                sidebarSelection = .allNotes
+            }
             searchText = ""
             refresh()
             show(note.id)
-            editorTakesFocus = true
         }
     }
 
     /// Creates a folder in `parent`, selects it and starts editing its name.
     public func createFolder(in parent: UUID?) {
+        guard canLeaveNote() else { return }
         attempt {
             let folder = try vault.createFolder(parentId: parent, title: "New Folder")
             refresh()
@@ -366,9 +419,9 @@ public final class NotesModel {
     // MARK: Deleting
 
     /// What the Delete command applies to: the selected folder when the sidebar
-    /// has the focus, otherwise the open note.
+    /// has the focus, otherwise the open note or the one highlighted in the list.
     public var deletionTarget: UUID? {
-        focusedPane == .sidebar ? selectedFolder : openNoteID
+        focusedPane == .sidebar ? selectedFolder : openNoteID ?? listSelection
     }
 
     public var isDeletionTargetFolder: Bool { focusedPane == .sidebar }
@@ -396,7 +449,7 @@ public final class NotesModel {
         guard let deletion = pendingDeletion else { return }
         pendingDeletion = nil
         let doomed = Set(tree.contents(of: deletion.id).map(\.id) + [deletion.id])
-        let position = notes.firstIndex { $0.id == openNoteID } ?? 0
+        let position = notes.firstIndex { $0.id == listSelection }
         let parent = selectedFolder.flatMap { folder in
             // The nearest surviving folder, if the selected one goes.
             ([folder] + tree.ancestors(of: folder)).first { !doomed.contains($0) }
@@ -405,11 +458,12 @@ public final class NotesModel {
             try vault.delete(id: deletion.id)
             if selectedFolder != nil { sidebarSelection = parent.map(SidebarItem.folder) ?? .allNotes }
             expandedFolders.subtract(doomed)
+            let losesSelection = listSelection.map(doomed.contains) ?? false
+            if let openNoteID, doomed.contains(openNoteID) { show(nil) }
             refresh()
-            if let openNoteID, doomed.contains(openNoteID) {
-                show(nil)
-                // Open the note that took its place in the list.
-                show(notes.isEmpty ? nil : notes[min(position, notes.count - 1)].id)
+            if losesSelection, let position, !notes.isEmpty {
+                // Highlight the note that took its place in the list.
+                listSelection = notes[min(position, notes.count - 1)].id
             }
         }
     }

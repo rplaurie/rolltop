@@ -5,7 +5,7 @@ import Testing
 /// WCAG contrast of the text colours in both themes.
 @Suite struct PaletteTests {
     private static let backgrounds: [(String, NSColor)] = [
-        ("paper", Palette.paper), ("noteList", Palette.noteList), ("sidebar", Palette.sidebar), ("panel", Palette.panel),
+        ("paper", Palette.paper), ("selection", Palette.selection), ("sidebar", Palette.sidebar), ("panel", Palette.panel),
     ]
 
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])

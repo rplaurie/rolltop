@@ -3,7 +3,7 @@ import Observation
 
 /// Focus mode: hides everything around the text until the user needs it.
 ///
-/// "Chrome" is the sidebar, the note list, the toolbar and the title bar. While
+/// "Chrome" is the sidebar, the toolbar and the title bar. While
 /// focus mode is on it's hidden, except while the pointer or the keyboard focus
 /// is in it.
 @MainActor
@@ -15,10 +15,15 @@ public final class FocusMode {
     static let edge: CGFloat = 16
 
     public private(set) var isOn = false
-    /// Whether the keyboard focus is in the sidebar or the note list. The view
+    /// Whether the keyboard focus is in the sidebar. The view
     /// keeps it up to date.
     public var hasKeyboardInChrome = false
     private var hasPointerInChrome = false
+    /// Whether the pointer is over the chrome, also while focus mode is off.
+    @ObservationIgnored private var isPointerOverChrome = false
+    /// True from turning focus mode on with the pointer over the chrome, such as
+    /// on the toolbar's button, until the pointer has left it.
+    @ObservationIgnored private var ignoresPointer = false
 
     @ObservationIgnored private let scheduler: any Scheduler
     @ObservationIgnored private var hiding: (any ScheduledAction)?
@@ -34,6 +39,7 @@ public final class FocusMode {
     public func enter() {
         cancelHiding()
         hasPointerInChrome = false
+        ignoresPointer = isPointerOverChrome
         isOn = true
     }
 
@@ -46,11 +52,18 @@ public final class FocusMode {
         return true
     }
 
+    public func toggle() {
+        if !leave() { enter() }
+    }
+
     /// Follows the pointer. Rectangles and the point share one coordinate space
-    /// with y going up. `text` is the part of the window that never hides.
+    /// with y going up. `text` is the main pane, which has no chrome in it.
     public func pointerMoved(to point: CGPoint, window: CGRect, text: CGRect) {
+        isPointerOverChrome = isInChrome(point, window: window, text: text)
         guard isOn else { return }
-        if isInChrome(point, window: window, text: text) {
+        if !isPointerOverChrome { ignoresPointer = false }
+        if isPointerOverChrome {
+            if ignoresPointer { return }
             cancelHiding()
             if !hasPointerInChrome { hasPointerInChrome = true }
         } else if hasPointerInChrome, hiding == nil {

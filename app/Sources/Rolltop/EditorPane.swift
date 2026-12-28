@@ -5,36 +5,28 @@ import SwiftUI
 /// The open note.
 struct EditorPane: View {
     let model: NotesModel
+    let noteID: UUID
     let controller: MarkdownEditorController
     let style: EditorStyle
-    /// Whether every new editor takes the keyboard focus, not only a new note's.
-    let takesFocus: Bool
+    let placement: EditorPlacement
 
     var body: some View {
         VStack(spacing: 0) {
             if let failure = model.saveFailure {
                 SaveFailureBanner(reason: failure) { model.save() }
             }
-            if let noteID = model.openNoteID {
-                MarkdownEditor(
-                    text: text(of: noteID),
-                    style: style,
-                    controller: controller,
-                    takesFocus: takesFocus || model.editorTakesFocus,
-                    hasTitle: true
-                )
-                    // A new editor for each note, so undo can't bring back
-                    // another note's text.
-                    .id(model.editorGeneration)
-            } else {
-                Color(nsColor: Palette.paper)
-            }
+            MarkdownEditor(
+                text: Binding(get: { model.text }, set: { model.edit(noteID, text: $0) }),
+                style: style,
+                controller: controller,
+                takesFocus: true,
+                hasTitle: true,
+                placement: placement
+            )
+                // A new editor for each note, so undo can't bring back another
+                // note's text.
+                .id(model.editorGeneration)
         }
-        .background(Color(nsColor: Palette.paper))
-    }
-
-    private func text(of noteID: UUID) -> Binding<String> {
-        Binding(get: { model.text }, set: { model.edit(noteID, text: $0) })
     }
 }
 
@@ -54,6 +46,6 @@ private struct SaveFailureBanner: View {
         .foregroundStyle(Color(nsColor: Palette.text))
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(Color(nsColor: Palette.warning))
+        .background(Color(nsColor: Palette.warning), ignoresSafeAreaEdges: [])
     }
 }

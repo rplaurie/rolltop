@@ -83,6 +83,9 @@ public struct EditorStyle: Equatable {
         return natural > 0 ? lineHeight * textSize / natural : 1
     }
 
+    /// The width of a full text column, in points.
+    public var textWidth: CGFloat { averageCharacterWidth * columnWidth }
+
     /// The width of an average character of the body font.
     var averageCharacterWidth: CGFloat {
         let sample = "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz " as NSString

@@ -2,7 +2,8 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The Desktop section with the folder tree, and the Mailbox section.
+/// The navigation pane: the Desktop section with the folder tree, and the
+/// Mailbox section. It never lists single notes.
 struct SidebarView: View {
     @Bindable var model: NotesModel
     var focusedPane: FocusState<Pane?>.Binding
@@ -10,13 +11,15 @@ struct SidebarView: View {
     var body: some View {
         List(selection: selection) {
             Section {
-                Label { Text("All notes").rowTitleColor() } icon: { Image(systemName: "note.text") }
+                Label { Text("All Notes").rowTitleColor() } icon: { Image(systemName: "note.text") }
                     .modifier(EntryDropTarget(model: model, folder: nil))
                     .tag(SidebarItem.allNotes)
                     .contextMenu {
                         Button("New Note") { model.createNote(in: nil) }
                         Button("New Folder") { model.createFolder(in: nil) }
                     }
+                Label { Text("Recent Notes").rowTitleColor() } icon: { Image(systemName: "clock") }
+                    .tag(SidebarItem.recentNotes)
                 ForEach(model.folders) { FolderRow(model: model, folder: $0) }
             } header: {
                 sectionTitle("Desktop")
@@ -33,9 +36,20 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .scrollContentBackground(.hidden)
         .background(Color(nsColor: Palette.sidebar))
+        // The list reports only clicks that change the selection. This one returns
+        // from the open note, or from a search.
+        .onClickOfSelectedRow { if model.renamingID == nil { model.selectSidebar(model.sidebarSelection) } }
         .focused(focusedPane, equals: .sidebar)
         .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search")
         .searchFocused(focusedPane, equals: .search)
+        .onLeavingSearchField(isFocused: focusedPane.wrappedValue == .search) {
+            // On to the results. Otherwise the down arrow goes to the folders,
+            // which ends the search.
+            guard !model.notes.isEmpty, model.openNoteID == nil else { return model.isSearching }
+            if model.listSelection == nil { model.moveSelection(by: 1) }
+            focusedPane.wrappedValue = .noteList
+            return true
+        }
     }
 
     private func sectionTitle(_ title: String) -> some View {
@@ -45,7 +59,7 @@ struct SidebarView: View {
     private var selection: Binding<SidebarItem?> {
         // The list reports nil when a row goes away or the user clicks below the
         // last one. Neither changes what's shown.
-        Binding(get: { model.sidebarSelection }, set: { if let item = $0 { model.selectSidebar(item) } })
+        Binding(get: { model.sidebarHighlight }, set: { if let item = $0 { model.selectSidebar(item) } })
     }
 }
 

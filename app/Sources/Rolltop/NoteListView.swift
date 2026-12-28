@@ -1,53 +1,180 @@
+import RolltopCore
 import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
 /// The selected folder's notes, or the search results.
+///
+/// This isn't a `List`, because a click opens a note while the arrow keys only
+/// move the highlight, and a `List` reports both as the same change.
 struct NoteListView: View {
-    @Bindable var model: NotesModel
+    let model: NotesModel
+    /// The editor's look. The list shares its font and the place of its text.
+    let style: EditorStyle
     var focusedPane: FocusState<Pane?>.Binding
+    /// Decides which dates are "today". Changes at midnight.
+    @State private var now = Date.now
+
+    private static let top = "top"
+    private var font: EditorFont { style.typeface }
+
+    /// A new list starts at the top. The same one keeps its place.
+    private struct Identity: Hashable {
+        let item: SidebarItem
+        let search: String
+    }
 
     var body: some View {
-        List(selection: selection) {
-            ForEach(model.notes, id: \.id) { note in
-                EditableTitle(model: model, id: note.id, title: note.title)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
-                    .itemProvider { DraggedEntry.provider(for: note.id) }
-                    .tag(note.id)
-                    .contextMenu {
-                        Button("Rename") { model.beginRenaming(note.id) }
-                        Button("Delete…", role: .destructive) { model.requestDeletion(of: note.id) }
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 4) {
+                    Text(title)
+                        .font(Font(font.font(.bold, size: 28)))
+                        .foregroundStyle(Color(nsColor: Palette.text))
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                        .padding(.horizontal, NoteRow.inset)
+                        .padding(.top, 56)
+                        .padding(.bottom, 20)
+                        .id(Self.top)
+                    ForEach(model.notes, id: \.id) { note in
+                        NoteRow(
+                            model: model,
+                            note: note,
+                            dates: NoteDates(now: now).descriptions(of: note),
+                            font: font,
+                            isSelected: note.id == model.listSelection
+                        )
                     }
-            }
-        }
-        .scrollContentBackground(.hidden)
-        .background(Color(nsColor: Palette.noteList))
-        .focused(focusedPane, equals: .noteList)
-        .overlay {
-            if model.notes.isEmpty {
-                Text(emptyMessage).foregroundStyle(Color(nsColor: Palette.secondaryText))
-            }
-        }
-        .toolbar {
-            ToolbarItem {
-                Button { model.createNote(in: model.selectedFolder) } label: {
-                    Label("New Note", systemImage: "square.and.pencil")
                 }
-                .help("New note (⌘N)")
+                .frame(maxWidth: style.textWidth + 2 * NoteRow.inset)
+                .padding(.horizontal, 24)
+                .padding(.bottom, 40)
+                .frame(maxWidth: .infinity)
             }
+            .id(Identity(item: model.sidebarSelection, search: model.searchText))
+            .focusable()
+            .focusEffectDisabled()
+            .focused(focusedPane, equals: .noteList)
+            .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat], action: handleKey)
+            .onChange(of: model.listSelection) { reveal(in: proxy) }
+            .onChange(of: model.openNoteID) { reveal(in: proxy) }
+        }
+        .overlay {
+            if model.notes.isEmpty { emptyMessage }
+        }
+        .background(Color(nsColor: Palette.paper))
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
+            now = .now
         }
     }
 
-    private var emptyMessage: String {
-        if model.isSearching { return "No matches" }
-        return model.showsMailbox ? "No letters" : "No notes"
+    private func handleKey(_ press: KeyPress) -> KeyPress.Result {
+        // A name being edited needs these keys itself.
+        guard model.renamingID == nil, press.modifiers.isDisjoint(with: [.command, .option, .control, .shift]) else {
+            return .ignored
+        }
+        switch press.key {
+        case .upArrow: model.moveSelection(by: -1)
+        case .downArrow: model.moveSelection(by: 1)
+        default:
+            guard press.phase == .down, let id = model.listSelection else { return .ignored }
+            model.openNote(id)
+        }
+        return .handled
     }
 
-    private var selection: Binding<UUID?> {
-        // The list reports nil when the open note's row goes away, for example
-        // during a search. The note stays open.
-        Binding(get: { model.listSelection }, set: { if let id = $0 { model.selectNote(id) } })
+    /// Scrolls to the highlighted note, only as far as needed to see it.
+    private func reveal(in proxy: ScrollViewProxy) {
+        guard let id = model.listSelection else { return }
+        if id == model.notes.first?.id {
+            proxy.scrollTo(Self.top, anchor: .top)
+        } else {
+            proxy.scrollTo(id)
+        }
+    }
+
+    private var title: String {
+        if model.isSearching { return "Search" }
+        switch model.sidebarSelection {
+        case .allNotes: return "All Notes"
+        case .recentNotes: return "Recent Notes"
+        case .folder: return model.selectedFolderTitle
+        case .inbox: return "Inbox"
+        case .sent: return "Sent"
+        }
+    }
+
+    private var emptyMessage: some View {
+        let (headline, hint) = emptyTexts
+        return VStack(spacing: 8) {
+            Text(headline)
+                .font(Font(font.font(size: 19)))
+                .foregroundStyle(Color(nsColor: Palette.text))
+            Text(hint)
+                .font(Font(font.font(size: 14)))
+                .foregroundStyle(Color(nsColor: Palette.secondaryText))
+                .lineLimit(2)
+        }
+        .multilineTextAlignment(.center)
+        .padding(.horizontal, 48)
+        .allowsHitTesting(false)
+    }
+
+    private var emptyTexts: (headline: String, hint: String) {
+        if model.isSearching { return ("No matches", "No note contains “\(model.searchText)”.") }
+        switch model.sidebarSelection {
+        case .allNotes, .recentNotes: return ("No notes yet", "Press ⌘N to write your first one.")
+        case .folder: return ("No notes in this folder", "Press ⌘N to write one.")
+        case .inbox: return ("No letters yet", "Letters you receive will be here.")
+        case .sent: return ("No letters yet", "Letters you send will be here.")
+        }
+    }
+}
+
+/// A note's title with its dates below it.
+private struct NoteRow: View {
+    static let inset: CGFloat = 16
+
+    let model: NotesModel
+    let note: Entry
+    let dates: [String]
+    let font: EditorFont
+    let isSelected: Bool
+    @State private var isHovered = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 5) {
+            EditableTitle(model: model, id: note.id, title: note.title)
+                .textFieldStyle(.plain)
+                .font(Font(font.font(size: 17)))
+            if !dates.isEmpty {
+                HStack(spacing: 16) {
+                    ForEach(dates, id: \.self) { Text($0) }
+                }
+                .font(Font(font.font(size: 12.5)))
+                .foregroundStyle(Color(nsColor: Palette.secondaryText))
+                .lineLimit(1)
+            }
+        }
+        .padding(.horizontal, Self.inset)
+        .frame(maxWidth: .infinity, minHeight: 68, alignment: .leading)
+        .background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: Palette.selection))
+                .opacity(isSelected ? 1 : isHovered ? 0.5 : 0)
+        }
+        .contentShape(Rectangle())
+        .onHover { isHovered = $0 }
+        .onTapGesture { if model.renamingID != note.id { model.openNote(note.id) } }
+        .onDrag { DraggedEntry.provider(for: note.id) } preview: { Text(displayTitle(note.title)).lineLimit(1).padding(8) }
+        .contextMenu {
+            Button("Open") { model.openNote(note.id) }
+            Button("Rename") { model.beginRenaming(note.id) }
+            Button("Delete…", role: .destructive) { model.requestDeletion(of: note.id) }
+        }
+        .accessibilityElement(children: model.renamingID == note.id ? .contain : .combine)
+        .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+        .accessibilityAction { model.openNote(note.id) }
     }
 }

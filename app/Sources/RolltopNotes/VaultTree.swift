@@ -45,9 +45,10 @@ struct VaultTree {
         (children[folder] ?? []).filter { $0.kind == .note }.sorted(by: Self.titleOrder)
     }
 
-    mutating func setTitle(_ title: String, of id: UUID) {
+    mutating func update(_ id: UUID, title: String, editedAt: Date?) {
         guard var entry = entries[id] else { return }
         entry.title = title
+        entry.editedAt = editedAt
         entries[id] = entry
         if let index = children[entry.parentId]?.firstIndex(where: { $0.id == id }) {
             children[entry.parentId]?[index] = entry

@@ -19,6 +19,13 @@ import Testing
 
     private func makeModel() -> NotesModel { NotesModel(vault: vault, scheduler: scheduler) }
 
+    /// A model with `id` open, or else the first note of All Notes.
+    private func makeModel(opening id: UUID?) throws -> NotesModel {
+        let model = makeModel()
+        model.openNote(try #require(id ?? model.notes.first?.id))
+        return model
+    }
+
     private func type(_ text: String, into model: NotesModel) throws {
         model.edit(try #require(model.openNoteID), text: text)
     }
@@ -32,9 +39,8 @@ import Testing
         let model = makeModel()
         #expect(model.sidebarSelection == .allNotes)
         #expect(model.notes.map(\.id) == [a, b])
-        #expect(model.openNoteID == a)
-        #expect(model.listSelection == a)
-        #expect(model.text == "a")
+        #expect(model.openNoteID == nil)
+        #expect(model.listSelection == nil)
     }
 
     @Test func buildsTheFolderTree() throws {
@@ -56,24 +62,125 @@ import Testing
 
         model.selectSidebar(.folder(folder))
         #expect(model.notes.map(\.id) == [inside])
-        #expect(model.openNoteID == inside)
+        #expect(model.selectedFolderTitle == "Folder")
 
-        // The open note stays open when the new list has it.
+        // Choosing another list, or the same one again, closes the open note.
+        model.openNote(inside)
+        #expect(model.text == "inside")
+        model.selectSidebar(.folder(folder))
+        #expect(model.openNoteID == nil)
+        #expect(model.listSelection == inside)
+        model.openNote(inside)
         model.selectSidebar(.allNotes)
         #expect(model.notes.map(\.id) == [a, inside])
-        #expect(model.openNoteID == inside)
+        #expect(model.openNoteID == nil)
 
         model.selectSidebar(.folder(empty))
         #expect(model.notes.isEmpty)
+        #expect(model.listSelection == nil)
+    }
+
+    @Test func theArrowKeysMoveTheHighlightWithoutOpening() throws {
+        let ids = try ["a", "b", "c"].map { try vault.add($0) }
+        let model = makeModel()
+        model.moveSelection(by: 1)
+        #expect(model.listSelection == ids[0])
+        model.moveSelection(by: 1)
+        #expect(model.listSelection == ids[1])
+        model.moveSelection(by: 5)
+        #expect(model.listSelection == ids[2])
+        model.moveSelection(by: -5)
+        #expect(model.listSelection == ids[0])
         #expect(model.openNoteID == nil)
+
+        // From no highlight, going up starts at the end.
+        model.selectSidebar(.inbox)
+        model.moveSelection(by: 1)
+        #expect(model.listSelection == nil)
+        model.selectSidebar(.allNotes)
+        model.moveSelection(by: -1)
+        #expect(model.listSelection == ids[2])
+
+        // The list is out of sight while a note is open.
+        model.openNote(ids[1])
+        model.moveSelection(by: 1)
+        model.selectNote(ids[0])
+        #expect(model.listSelection == ids[1])
+    }
+
+    @Test func closingANoteSavesItAndReturnsToTheList() throws {
+        let folder = try vault.addFolder("Folder")
+        let a = try vault.add("a", in: folder)
+        let b = try vault.add("b", in: folder)
+        let model = makeModel()
+        model.selectSidebar(.folder(folder))
+        model.openNote(a)
+        try type("z", into: model)
+        model.closeNote()
+        #expect(try vault.body(a) == "z")
+        #expect(model.openNoteID == nil)
+        #expect(model.sidebarSelection == .folder(folder))
+        #expect(model.listSelection == a)
+        // Sorted by its new title.
+        #expect(model.notes.map(\.id) == [b, a])
         #expect(model.text == "")
+        model.closeNote()
+        #expect(model.listSelection == a)
+    }
+
+    // MARK: Recent Notes
+
+    @Test func recentNotesHoldsTheLastTwenty() throws {
+        let folder = try vault.addFolder("Folder")
+        for number in 0..<25 { _ = try vault.add("\(number)", in: number % 2 == 0 ? folder : nil) }
+        let model = makeModel()
+        model.selectSidebar(.recentNotes)
+        #expect(model.notes.count == 20)
+        #expect(model.notes == vault.recentNotes(limit: 20))
+        #expect(model.selectedFolder == nil)
+    }
+
+    @Test func recentNotesIsUpToDateAfterAnEdit() throws {
+        let old = Date(timeIntervalSince1970: 1_000)
+        let a = try vault.add("a")
+        let b = try vault.add("b")
+        vault.editedAt = [a: old, b: old.addingTimeInterval(60)]
+        let model = makeModel()
+        model.selectSidebar(.recentNotes)
+        #expect(model.notes.map(\.id) == [b, a])
+
+        model.openNote(a)
+        try type("a2", into: model)
+        #expect(model.save())
+        // The row has the new date at once, and moves when the list is back.
+        #expect(model.notes.map(\.id) == [b, a])
+        #expect(try #require(model.notes.last?.editedAt) > old)
+        model.closeNote()
+        #expect(model.notes.map(\.id) == [a, b])
+        #expect(model.listSelection == a)
+
+        // The other lists show the date the vault reported as well.
+        let edited = model.notes[0].editedAt
+        model.selectSidebar(.allNotes)
+        #expect(model.notes.first { $0.id == a }?.editedAt == edited)
+    }
+
+    @Test func aNewNoteStaysInRecentNotes() throws {
+        _ = try vault.add("a")
+        let model = makeModel()
+        model.selectSidebar(.recentNotes)
+        model.createNote(in: model.selectedFolder)
+        let id = try #require(model.openNoteID)
+        model.closeNote()
+        #expect(model.sidebarSelection == .recentNotes)
+        #expect(model.notes.contains { $0.id == id })
+        #expect(model.listSelection == id)
     }
 
     @Test func theMailboxIsEmpty() throws {
         _ = try vault.add("a")
         let model = makeModel()
         model.selectSidebar(.inbox)
-        #expect(model.showsMailbox)
         #expect(model.notes.isEmpty)
         #expect(model.openNoteID == nil)
     }
@@ -81,11 +188,11 @@ import Testing
     @Test func eachNoteGetsANewEditor() throws {
         _ = try vault.add("a")
         let b = try vault.add("b")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         let generation = model.editorGeneration
         try type("a2", into: model)
         #expect(model.editorGeneration == generation)
-        model.selectNote(b)
+        model.openNote(b)
         #expect(model.editorGeneration != generation)
         #expect(model.text == "b")
     }
@@ -94,7 +201,7 @@ import Testing
 
     @Test func savesWhenTypingPauses() throws {
         let id = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         for text in ["ab", "abc", "abcd"] {
             try type(text, into: model)
             scheduler.advance(by: NotesModel.autosaveDelay / 2)
@@ -109,7 +216,7 @@ import Testing
 
     @Test func savesDuringLongTyping() throws {
         let id = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         for count in 1...60 {
             try type(String(repeating: "x", count: count), into: model)
             scheduler.advance(by: .milliseconds(100))
@@ -120,7 +227,7 @@ import Testing
 
     @Test func storesTheWholeTextAndDerivesTheTitle() throws {
         let id = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         let text = "\n# My *title*\r\n\r\nBody  \n"
         try type(text, into: model)
         #expect(model.save())
@@ -131,7 +238,7 @@ import Testing
 
     @Test func unchangedTextIsNotSaved() throws {
         _ = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         try type("ab", into: model)
         try type("a", into: model)
         scheduler.advance(by: .seconds(10))
@@ -141,7 +248,7 @@ import Testing
     @Test func retitlingKeepsTheRowUntilTheListReloads() throws {
         let a = try vault.add("a")
         let b = try vault.add("b")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         try type("z", into: model)
         #expect(model.save())
         #expect(model.notes.map(\.title) == ["z", "b"])
@@ -154,10 +261,10 @@ import Testing
         let folder = try vault.addFolder("Folder")
         let a = try vault.add("a")
         let b = try vault.add("b")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
 
         try type("a1", into: model)
-        model.selectNote(b)
+        model.openNote(b)
         #expect(try vault.body(a) == "a1")
 
         try type("b1", into: model)
@@ -165,11 +272,12 @@ import Testing
         #expect(try vault.body(b) == "b1")
 
         model.selectSidebar(.allNotes)
+        model.openNote(a)
         try type("a2", into: model)
         model.createNote(in: nil)
         #expect(try vault.body(a) == "a2")
 
-        model.selectNote(a)
+        model.openNote(a)
         try type("a3", into: model)
         #expect(model.prepareToClose { _ in false })
         #expect(try vault.body(a) == "a3")
@@ -178,8 +286,7 @@ import Testing
     @Test func aLateEditDoesNotReachAnotherNote() throws {
         let a = try vault.add("a")
         let b = try vault.add("b")
-        let model = makeModel()
-        model.selectNote(b)
+        let model = try makeModel(opening: b)
         model.edit(a, text: "late")
         scheduler.advance(by: .seconds(10))
         #expect(model.text == "b")
@@ -192,7 +299,7 @@ import Testing
     @Test func aNoteThatIsTooLargeStaysInTheEditor() throws {
         let a = try vault.add("a")
         let b = try vault.add("b")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         let large = String(repeating: "x", count: Int(vault.maxNoteBytes()) + 1)
         try type(large, into: model)
         scheduler.advance(by: NotesModel.autosaveDelay)
@@ -200,15 +307,25 @@ import Testing
         #expect(failure.contains("limit"))
 
         // Nothing leaves the note.
-        model.selectNote(b)
+        model.closeNote()
         #expect(model.isLeavingBlocked)
         #expect(model.openNoteID == a)
-        #expect(model.listSelection == b)
-        scheduler.advance(by: .zero)
-        #expect(model.listSelection == a)
+        #expect(model.saveFailure == failure)
+        model.openNote(b)
+        #expect(model.openNoteID == a)
         model.selectSidebar(.inbox)
         #expect(model.openNoteID == a)
+        #expect(model.sidebarSelection == .allNotes)
+        // The sidebar's highlight goes back in a change of its own.
+        #expect(model.sidebarHighlight == .inbox)
+        scheduler.advance(by: .zero)
+        #expect(model.sidebarHighlight == .allNotes)
+        model.searchText = "b"
+        #expect(model.openNoteID == a)
+        scheduler.advance(by: .zero)
+        #expect(model.searchText == "")
         model.createNote(in: nil)
+        model.createFolder(in: nil)
         #expect(model.openNoteID == a)
         #expect(try vault.children(parentId: nil).count == 2)
         #expect(model.text == large)
@@ -223,7 +340,7 @@ import Testing
 
     @Test func aStorageFailureCanBeRetried() throws {
         let a = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         vault.updateError = .Storage(message: "disk full")
         try type("ab", into: model)
         #expect(!model.save())
@@ -237,7 +354,7 @@ import Testing
 
     @Test func closingAsksBeforeDiscarding() throws {
         _ = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         vault.updateError = .Storage(message: "disk full")
         try type("ab", into: model)
         #expect(!model.prepareToClose { _ in false })
@@ -260,13 +377,11 @@ import Testing
         _ = try vault.add("inside", in: folder)
         let model = makeModel()
         model.selectSidebar(.folder(folder))
-        #expect(!model.editorTakesFocus)
         model.createNote(in: model.selectedFolder)
         let id = try #require(model.openNoteID)
         #expect(try vault.entry(id: id).parentId == folder)
         #expect(model.notes.count == 2)
         #expect(model.listSelection == id)
-        #expect(model.editorTakesFocus)
         #expect(model.text == "")
     }
 
@@ -315,7 +430,7 @@ import Testing
 
     @Test func renamingTheOpenNoteEditsItsFirstLine() throws {
         let id = try vault.add("# Old\nBody")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         try type("# Old\nBody, longer", into: model)
         let generation = model.editorGeneration
         model.beginRenaming(id)
@@ -339,12 +454,11 @@ import Testing
         model.commitRenaming()
         #expect(try vault.body(b) == "# c\nBody")
         #expect(model.notes.map(\.title) == ["a", "c"])
-        #expect(model.text == "a")
     }
 
     @Test func renamingMakesTheTitleAHeading() throws {
         let open = try vault.add("Old\nBody")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         model.beginRenaming(open)
         #expect(model.renameText == "Old")
         model.renameText = "New"
@@ -381,7 +495,7 @@ import Testing
 
     @Test func openingAnOldNoteDoesNotSaveIt() throws {
         let id = try vault.add("Old\nBody")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         let (window, textView) = try showEditor(for: model)
         #expect(textView.string == "# Old\nBody")
         scheduler.advance(by: .seconds(10))
@@ -448,7 +562,7 @@ import Testing
     @Test func movingTheOpenNoteKeepsUnsavedText() throws {
         let folder = try vault.addFolder("Folder")
         let id = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         try type("ab", into: model)
         #expect(model.move(id, to: folder))
         #expect(model.text == "ab")
@@ -459,27 +573,39 @@ import Testing
 
     // MARK: Deleting
 
-    @Test func deletesTheOpenNoteAfterConfirmation() throws {
+    @Test func deletingTheOpenNoteReturnsToTheList() throws {
         let ids = try ["a", "b", "c"].map { try vault.add($0) }
-        let model = makeModel()
-        model.selectNote(ids[1])
+        let model = try makeModel(opening: ids[1])
         model.requestDeletion(of: ids[1])
         model.cancelDeletion()
         model.confirmDeletion()
         #expect(model.notes.count == 3)
+        #expect(model.openNoteID == ids[1])
 
         model.requestDeletion(of: ids[1])
         #expect(model.pendingDeletion?.title == "b")
         model.confirmDeletion()
+        #expect(model.openNoteID == nil)
         #expect(model.notes.map(\.id) == [ids[0], ids[2]])
-        #expect(model.openNoteID == ids[2])
+        #expect(model.errorMessage == nil)
+
+        // The highlight goes to the note that took its place, so ⌘⌫ can go on.
+        #expect(model.listSelection == ids[2])
         model.requestDeletion(of: ids[2])
         model.confirmDeletion()
-        #expect(model.openNoteID == ids[0])
+        #expect(model.listSelection == ids[0])
         model.requestDeletion(of: ids[0])
         model.confirmDeletion()
-        #expect(model.openNoteID == nil)
-        #expect(model.errorMessage == nil)
+        #expect(model.listSelection == nil)
+    }
+
+    @Test func deletingAnotherNoteKeepsTheHighlight() throws {
+        let ids = try ["a", "b", "c"].map { try vault.add($0) }
+        let model = makeModel()
+        model.selectNote(ids[2])
+        model.requestDeletion(of: ids[0])
+        model.confirmDeletion()
+        #expect(model.listSelection == ids[2])
     }
 
     @Test func folderDeletionCountsEverythingInside() throws {
@@ -492,6 +618,7 @@ import Testing
         let kept = try vault.add("kept")
         let model = makeModel()
         model.selectSidebar(.folder(deepest))
+        model.openNote(try #require(model.notes.first?.id))
         try type("3, unsaved", into: model)
 
         model.requestDeletion(of: outer)
@@ -502,7 +629,8 @@ import Testing
         model.confirmDeletion()
         #expect(model.folders.isEmpty)
         #expect(model.sidebarSelection == .allNotes)
-        #expect(model.openNoteID == kept)
+        #expect(model.openNoteID == nil)
+        #expect(model.notes.map(\.id) == [kept])
         scheduler.advance(by: .seconds(10))
         #expect(model.saveFailure == nil)
         #expect(model.errorMessage == nil)
@@ -522,7 +650,7 @@ import Testing
     @Test func aFailedDeletionKeepsTheTextAndItsAutosave() throws {
         let folder = try vault.addFolder("Folder")
         let id = try vault.add("a", in: folder)
-        let model = makeModel()
+        let model = try makeModel(opening: nil)
         try type("ab", into: model)
         vault.deleteError = .Storage(message: "disk full")
         model.requestDeletion(of: folder)
@@ -537,11 +665,14 @@ import Testing
         let folder = try vault.addFolder("Folder")
         let note = try vault.add("a", in: folder)
         let model = makeModel()
+        #expect(model.deletionTarget == nil)
+        model.openNote(note)
         #expect(model.deletionTarget == note)
         model.focusedPane = .sidebar
         #expect(model.deletionTarget == nil)
         model.selectSidebar(.folder(folder))
         #expect(model.deletionTarget == folder)
+        // The note that was open is still highlighted in the list.
         model.focusedPane = .noteList
         #expect(model.deletionTarget == note)
     }
@@ -552,20 +683,28 @@ import Testing
         let folder = try vault.addFolder("Apples")
         let inside = try vault.add("Fruit\napples", in: folder)
         let a = try vault.add("a")
-        let model = makeModel()
+        let model = try makeModel(opening: a)
         try type("a pineapple", into: model)
 
+        // The results take the open note's place.
         model.searchText = "apple"
         #expect(model.notes.map(\.id) == [inside])
-        #expect(model.openNoteID == a)
+        #expect(model.openNoteID == nil)
+        #expect(try vault.body(a) == "a pineapple")
         model.searchText = "pine"
         #expect(model.notes.map(\.id) == [a])
+
+        // A result closes back to the results.
+        model.openNote(a)
+        model.closeNote()
+        #expect(model.searchText == "pine")
+        #expect(model.listSelection == a)
         model.searchText = " "
         #expect(model.notes.count == 2)
 
         model.searchText = "apple"
         model.selectSidebar(.folder(folder))
         #expect(model.searchText == "")
-        #expect(model.openNoteID == inside)
+        #expect(model.notes.map(\.id) == [inside])
     }
 }
