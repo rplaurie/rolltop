@@ -679,7 +679,8 @@ fn answers_that_make_no_sense_change_nothing() {
             server: &s.server,
             pull: |server: &Online, cursor| server.pull(cursor),
             push: |server: &Online, request: &PushRequest| {
-                let mut answer = server.push(request)?;
+                // Do not store it: the next check needs a change still waiting.
+                let mut answer = server.borrow().clone().push(request);
                 answer.results.clear();
                 Ok(answer)
             },
@@ -786,13 +787,15 @@ fn many_changes_go_in_several_pushes() {
     for n in 0..230 {
         s.a.note(&n.to_string());
     }
+    s.settle();
+    assert_eq!(s.server.borrow().pushes, 3); // 100, 100, 30
     for n in 0..4 {
         let long = "z".repeat(1_000_000);
         s.a.app(|v| v.create_note(None, &format!("long {n}"), &long));
     }
     s.settle();
     assert_eq!(s.b.everything().len(), 234);
-    assert_eq!(s.server.borrow().pushes, 4);
+    assert_eq!(s.server.borrow().pushes, 5); // two big notes per push
 }
 
 // ---- Accounts and keys ----

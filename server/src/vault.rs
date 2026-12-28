@@ -6,7 +6,7 @@
 
 use rolltop_wire::ApiError;
 use rolltop_wire::vault::{
-    Ciphertext, MAX_BATCH_BYTES, MAX_PULL_RECORDS, PullRequest, PullResponse, PushRecord,
+    Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PULL_RECORDS, PullRequest, PullResponse, PushRecord,
     PushRequest, PushResponse, PushResult, Record, RecordId, Storage,
 };
 use serde::Deserialize;
@@ -27,7 +27,7 @@ pub async fn pull(
     session: CurrentSession,
     request: PullRequest,
 ) -> ApiResult<PullResponse> {
-    let (last_seq, rows) = server
+    let (last_seq, at_cursor, rows) = server
         .db
         .changes(&session.account_id, request.cursor)
         .await?;
@@ -48,6 +48,7 @@ pub async fn pull(
         .collect::<Option<_>>()
         .ok_or_else(|| Failure::Internal("a stored ciphertext is malformed".into()))?;
     Ok(PullResponse {
+        at_cursor,
         records,
         cursor,
         // The latest write is always in the table, so a page that stops before it is
@@ -156,16 +157,20 @@ impl Db {
         &self,
         account_id: &[u8; 16],
         cursor: u64,
-    ) -> ApiResult<(u64, Vec<ChangedRecord>)> {
+    ) -> ApiResult<(u64, Option<CursorTag>, Vec<ChangedRecord>)> {
         #[derive(Deserialize)]
         struct Vault {
             last_seq: u64,
+            at_cursor: Option<CursorTag>,
         }
         let results = self
             .batch(vec![
                 self.statement(
-                    "SELECT last_seq FROM vaults WHERE account_id = ?1",
-                    &[blob(account_id)],
+                    "SELECT last_seq,
+                        (SELECT substr(ciphertext, 1, 32) FROM vault_records
+                         WHERE account_id = ?1 AND seq = ?2) AS at_cursor
+                     FROM vaults WHERE account_id = ?1",
+                    &[blob(account_id), number(cursor)],
                 )?,
                 // Works out where the page ends before it reads any ciphertext.
                 self.statement(
@@ -191,8 +196,9 @@ impl Db {
                 )?,
             ])
             .await?;
-        let last_seq = row::<Vault>(&results, 0)?.map_or(0, |vault| vault.last_seq);
-        Ok((last_seq, rows(&results, 1)?))
+        let (last_seq, tag) = row::<Vault>(&results, 0)?
+            .map_or((0, None), |vault| (vault.last_seq, vault.at_cursor));
+        Ok((last_seq, tag, rows(&results, 1)?))
     }
 
     /// Stores each record whose `base_version` is the current version and which the

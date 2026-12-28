@@ -24,7 +24,7 @@ use std::collections::{HashMap, HashSet};
 use rolltop_crypto::{CryptoError, RecordKey, derive_record_id, open_record};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::vault::{
-    Ciphertext, MAX_BATCH_BYTES, MAX_PUSH_RECORDS, PullResponse, PushRecord, PushRequest,
+    Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PUSH_RECORDS, PullResponse, PushRecord, PushRequest,
     PushResult, RecordId, Storage,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
@@ -417,7 +417,7 @@ pub(crate) fn forget_record(tx: &Transaction<'_>, id: Uuid) -> Result<()> {
 pub(crate) fn forget_all(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "DELETE FROM sync_records;
-         DELETE FROM meta WHERE name IN ('sync_account', 'sync_cursor');",
+         DELETE FROM meta WHERE name IN ('sync_account', 'sync_cursor', 'sync_tag');",
     )?;
     Ok(())
 }
@@ -425,7 +425,7 @@ pub(crate) fn forget_all(tx: &Transaction<'_>) -> Result<()> {
 /// Makes the next pull get everything. What it doesn't bring is missing on the server, and
 /// gets pushed again.
 fn start_over(tx: &Transaction<'_>) -> Result<()> {
-    set_cursor(tx, 0)?;
+    tx.execute("DELETE FROM meta WHERE name IN ('sync_cursor', 'sync_tag')", [])?;
     tx.execute_batch(
         "UPDATE sync_records SET sent = NULL, sent_version = NULL, sent_refused = 0
            WHERE sent_refused;
@@ -434,7 +434,8 @@ fn start_over(tx: &Transaction<'_>) -> Result<()> {
     Ok(())
 }
 
-fn set_cursor(tx: &Transaction<'_>, cursor: u64) -> Result<()> {
+fn set_cursor(tx: &Transaction<'_>, cursor: u64, tag: &CursorTag) -> Result<()> {
+    tx.execute("REPLACE INTO meta (name, value) VALUES ('sync_tag', ?1)", params![tag.as_bytes()])?;
     tx.execute(
         "REPLACE INTO meta (name, value) VALUES ('sync_cursor', ?1)",
         params![version_to_sql(cursor)],
@@ -528,6 +529,14 @@ impl Vault {
         cursor: u64,
         page: PullResponse,
     ) -> Result<AppliedPage> {
+        if let Some(tag) = page.at_cursor {
+            let mismatch = self.conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM meta WHERE name = 'sync_tag' AND value != ?1)",
+                params![tag.as_bytes()], |row| row.get::<_, bool>(0))?;
+            if mismatch && self.sync_cursor()? == cursor {
+                return Ok(AppliedPage { server_went_back: true, ..Default::default() });
+            }
+        }
         let records = (page.records.into_iter())
             .map(|record| {
                 let sealed = Sealed {
@@ -562,14 +571,16 @@ impl Vault {
             touched: HashMap::new(),
             page: AppliedPage::default(),
         };
+        let last = records.last().map(|(_, sealed)| CursorTag::from_bytes(
+            sealed.bytes[..CursorTag::LEN].try_into().expect("ciphertext prefix")));
         for (id, sealed) in records {
             incoming.take_in(id, sealed)?;
         }
         let Incoming {
             touched, mut page, ..
         } = incoming;
-        if let Some((_, next)) = cursors {
-            set_cursor(&tx, next)?;
+        if let (Some((_, next)), Some(tag)) = (cursors, last) {
+            set_cursor(&tx, next, &tag)?;
         }
         tx.commit()?;
 
@@ -659,10 +670,10 @@ impl Vault {
 
         let room = storage
             .filter(|_| !skip.is_empty())
-            .map(|storage| storage.limit.saturating_sub(storage.used + STORAGE_MARGIN));
+            .map(|storage| storage.limit.saturating_sub(storage.used.saturating_add(STORAGE_MARGIN)));
         let mut records = Vec::new();
         let mut total = 0;
-        for waiting in waiting(&tx)? {
+        for waiting in waiting(&tx, false)? {
             let grows = (waiting.len as u64).saturating_sub(waiting.server_len as u64);
             if waiting.len > Ciphertext::MAX_LEN
                 || skip.contains(&waiting.id)
@@ -730,7 +741,7 @@ impl Vault {
             };
             match *result {
                 PushResult::Accepted { seq } => {
-                    seqs.push(seq);
+                    seqs.push((seq, record.ciphertext.cursor_tag()));
                     row.server_version = record.version;
                     row.base_version = record.version;
                     // The user may have gone on editing.
@@ -754,20 +765,24 @@ impl Vault {
         }
         // If the next change on the server is one of these, a pull would only bring it
         // back.
-        seqs.sort_unstable();
-        for seq in seqs {
+        seqs.sort_unstable_by_key(|(seq, _)| *seq);
+        let mut last = None;
+        for (seq, tag) in seqs {
             if seq == cursor + 1 {
                 cursor = seq;
+                last = Some(tag);
             }
         }
-        set_cursor(&tx, cursor)?;
+        if let Some(tag) = last {
+            set_cursor(&tx, cursor, &tag)?;
+        }
         tx.commit()?;
         Ok(finished)
     }
 
     pub fn sync_status(&mut self, account: &AccountId) -> Result<SyncStatus> {
         let tx = self.sync_transaction(account)?;
-        let waiting = waiting(&tx)?;
+        let waiting = waiting(&tx, true)?;
         let (sent, held): (u32, u32) = tx.query_row(
             "SELECT count(sent), count(held) FROM sync_records",
             [],
@@ -837,22 +852,23 @@ struct Waiting {
     server_len: usize,
 }
 
-/// Deletions first, then folders, then notes.
-fn waiting(conn: &Connection) -> Result<Vec<Waiting>> {
+/// Deletions first, then folders, then notes. Changes blocked by an unreadable
+/// server record count as waiting but must never be sent.
+fn waiting(conn: &Connection, include_held: bool) -> Result<Vec<Waiting>> {
     let mut query = conn.prepare_cached(
         "SELECT id, 1, length(marker), 0, 0 AS place
            FROM sync_records
            WHERE marker_version > server_version AND server_version > 0
-             AND held IS NULL AND sent IS NULL
+             AND (?1 OR held IS NULL) AND sent IS NULL
          UNION ALL
          SELECT id, 0, length(ciphertext),
              CASE WHEN server_version = base_version THEN coalesce(length(base), 0) ELSE 0 END,
              CASE kind WHEN 'folder' THEN 1 ELSE 2 END
            FROM records LEFT JOIN sync_records USING (id)
-           WHERE version > coalesce(server_version, 0) AND held IS NULL AND sent IS NULL
+           WHERE version > coalesce(server_version, 0) AND (?1 OR held IS NULL) AND sent IS NULL
          ORDER BY place, id",
     )?;
-    let waiting = query.query_map([], |row| {
+    let waiting = query.query_map([include_held], |row| {
         Ok(Waiting {
             id: Uuid::from_bytes(row.get(0)?),
             is_deleted: row.get(1)?,

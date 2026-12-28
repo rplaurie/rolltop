@@ -92,6 +92,8 @@ impl FakeServer {
 
     pub fn pull(&mut self, cursor: u64) -> Result<PullResponse, ClientError> {
         self.pulls += 1;
+        let at_cursor = self.records.values().find(|r| r.0 == cursor)
+            .map(|r| r.1.ciphertext.cursor_tag());
         if cursor > self.last_seq {
             return Err(ClientError::Api(ApiError::CursorAhead));
         }
@@ -100,6 +102,7 @@ impl FakeServer {
         changed.truncate(self.page_len);
         let cursor = changed.last().map_or(cursor, |(seq, _)| *seq);
         Ok(PullResponse {
+            at_cursor,
             records: changed.into_iter().map(|(_, r)| r.clone()).collect(),
             cursor,
             more: cursor < self.last_seq,

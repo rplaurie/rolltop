@@ -45,7 +45,16 @@ bounded_bytes! {
     Ciphertext, 41, 1_450_000
 }
 
+fixed_bytes! {
+    /// The first 24 bytes of a ciphertext, to recognize a reused sequence number.
+    CursorTag, 24
+}
+
 impl Ciphertext {
+    pub fn cursor_tag(&self) -> CursorTag {
+        CursorTag::from_bytes(self.0[..CursorTag::LEN].try_into().expect("minimum length"))
+    }
+
     /// Longest ciphertext of a deletion. See [`PushRecord::deleted`].
     pub const MAX_DELETION_LEN: usize = 1024;
 }
@@ -59,6 +68,10 @@ pub struct PullRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullResponse {
+    /// Tag at the requested cursor, if that record hasn't changed since. Older
+    /// servers omit this. A mismatch is a reason to pull again from the start.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub at_cursor: Option<CursorTag>,
     /// The changed records, least recently changed first. Each has only its latest version.
     pub records: Vec<Record>,
     /// Where the next pull starts. Save it in the same transaction as the records.

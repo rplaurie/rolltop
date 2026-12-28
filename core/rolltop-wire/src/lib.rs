@@ -138,7 +138,11 @@
 //! does it have everything, as of that page.
 //!
 //! If the server answers `CursorAhead`, its database went back to a backup. The client
-//! pulls again from 0.
+//! pulls again from 0. A restored server can also have reused the cursor already.
+//! When the record at that sequence still exists, the server returns its ciphertext
+//! prefix as `at_cursor`. If it differs from the one saved with the cursor, start over.
+//! If the record was updated again, its old sequence is gone, so this check (like
+//! the cursor itself) cannot detect every restore. It never authorizes a deletion.
 //!
 //! ## Push
 //!
