@@ -1,16 +1,26 @@
 //! Key hierarchy, AEAD, OPAQUE client and recovery key.
 //!
-//! So far this crate holds record encryption: XChaCha20-Poly1305 with a random
-//! 24-byte nonce per write. The record id and version are associated data, so a
-//! ciphertext only opens as the record and version it was sealed for.
+//! Everything is encrypted with XChaCha20-Poly1305 and a random 24-byte nonce per
+//! write, in one layout:
+//! `format (1 byte) ‖ nonce (24 bytes) ‖ ciphertext ‖ tag (16 bytes)`.
 //!
-//! Sealed record layout: `format (1 byte) ‖ nonce (24 bytes) ‖ ciphertext ‖ tag (16 bytes)`.
+//! - **Records** (notes and folders) are sealed under the vault key by
+//!   [`seal_record`]. The record id and version are associated data, so a
+//!   ciphertext only opens as the record and version it was sealed for.
+//! - **An account's keys** are described in [`account`], which also documents the
+//!   wrapped blobs, and in [`recovery`].
+
+pub mod account;
+pub mod recovery;
 
 use chacha20poly1305::aead::{Aead, Generate, KeyInit, Payload};
 use chacha20poly1305::{XChaCha20Poly1305, XNonce};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
-/// Length of a vault key in bytes.
+pub use account::AccountMasterKey;
+pub use recovery::{RecoveryKey, RecoveryKeyError, RecoveryProof};
+
+/// Length of every key in bytes.
 pub const KEY_LEN: usize = 32;
 /// Length of the random nonce in bytes.
 pub const NONCE_LEN: usize = 24;
@@ -21,22 +31,47 @@ pub const RECORD_FORMAT_V1: u8 = 1;
 /// Bytes a sealed record adds to its plaintext.
 pub const RECORD_OVERHEAD: usize = 1 + NONCE_LEN + TAG_LEN;
 
-/// Errors from record encryption.
+/// Errors from encryption and key wrapping.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum CryptoError {
     /// A key had the wrong length.
     #[error("a key must be {KEY_LEN} bytes, got {0}")]
     InvalidKeyLength(usize),
+    /// The OPAQUE export key was too short to be one.
+    #[error("the export key is only {0} bytes long")]
+    InvalidExportKey(usize),
     /// The ciphertext is too short or has an unknown format byte.
-    #[error("the sealed record is malformed")]
+    #[error("the encrypted data is malformed")]
     Malformed,
-    /// Authentication failed: the key is wrong, the ciphertext was changed, or
-    /// the record id or version doesn't match the one it was sealed for.
-    #[error("the sealed record failed authentication")]
+    /// Authentication failed: the key is wrong, the ciphertext was changed, or it
+    /// was sealed for something else: another record id or version, or another
+    /// purpose.
+    #[error("the encrypted data failed authentication")]
     Authentication,
 }
 
-/// A 256-bit key for record encryption. Zeroized on drop; `Debug` hides it.
+/// Implements a `Debug` that shows only the type's name.
+macro_rules! hide_in_debug {
+    ($type:ident) => {
+        impl std::fmt::Debug for $type {
+            fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str(concat!(stringify!($type), "(..)"))
+            }
+        }
+    };
+}
+pub(crate) use hide_in_debug;
+
+/// 256 random bits from the operating system's RNG.
+fn random_key_bytes() -> Zeroizing<[u8; KEY_LEN]> {
+    let mut key = chacha20poly1305::Key::generate();
+    let out = Zeroizing::new(key.into());
+    key.zeroize();
+    out
+}
+
+/// A 256-bit key for record encryption: the vault key. Zeroized on drop; `Debug`
+/// hides it.
 #[derive(Clone, Zeroize, ZeroizeOnDrop)]
 pub struct RecordKey([u8; KEY_LEN]);
 
@@ -56,21 +91,57 @@ impl RecordKey {
 
     /// Generates a random key from the operating system's RNG.
     pub fn generate() -> Self {
-        let mut key = chacha20poly1305::Key::generate();
-        let out = Self(key.into());
-        key.zeroize();
-        out
-    }
-
-    fn cipher(&self) -> XChaCha20Poly1305 {
-        XChaCha20Poly1305::new_from_slice(&self.0).expect("key is 32 bytes")
+        Self(*random_key_bytes())
     }
 }
 
-impl std::fmt::Debug for RecordKey {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("RecordKey(..)")
+hide_in_debug!(RecordKey);
+
+/// Encrypts `plaintext` into the layout in the crate docs.
+fn seal(
+    key: &[u8; KEY_LEN],
+    format: u8,
+    nonce: &XNonce,
+    associated_data: &[u8],
+    plaintext: &[u8],
+) -> Vec<u8> {
+    let ciphertext = XChaCha20Poly1305::new(key.into())
+        .encrypt(
+            nonce,
+            Payload {
+                msg: plaintext,
+                aad: associated_data,
+            },
+        )
+        .expect("XChaCha20-Poly1305 encryption of an in-memory buffer cannot fail");
+    let mut out = Vec::with_capacity(RECORD_OVERHEAD + plaintext.len());
+    out.push(format);
+    out.extend_from_slice(nonce);
+    out.extend_from_slice(&ciphertext);
+    out
+}
+
+/// Decrypts what [`seal`] made with the same key, format and associated data.
+fn open(
+    key: &[u8; KEY_LEN],
+    format: u8,
+    associated_data: &[u8],
+    sealed: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    if sealed.len() < RECORD_OVERHEAD || sealed[0] != format {
+        return Err(CryptoError::Malformed);
     }
+    let (nonce, ciphertext) = sealed[1..].split_at(NONCE_LEN);
+    let nonce = XNonce::try_from(nonce).map_err(|_| CryptoError::Malformed)?;
+    XChaCha20Poly1305::new(key.into())
+        .decrypt(
+            &nonce,
+            Payload {
+                msg: ciphertext,
+                aad: associated_data,
+            },
+        )
+        .map_err(|_| CryptoError::Authentication)
 }
 
 /// Associated data: format byte, record id and big-endian version.
@@ -90,23 +161,14 @@ pub fn seal_record(
     version: u64,
     plaintext: &[u8],
 ) -> Vec<u8> {
-    let nonce = XNonce::generate();
     let aad = associated_data(record_id, version);
-    let ciphertext = key
-        .cipher()
-        .encrypt(
-            &nonce,
-            Payload {
-                msg: plaintext,
-                aad: &aad,
-            },
-        )
-        .expect("XChaCha20-Poly1305 encryption of an in-memory buffer cannot fail");
-    let mut out = Vec::with_capacity(RECORD_OVERHEAD + plaintext.len());
-    out.push(RECORD_FORMAT_V1);
-    out.extend_from_slice(&nonce);
-    out.extend_from_slice(&ciphertext);
-    out
+    seal(
+        &key.0,
+        RECORD_FORMAT_V1,
+        &XNonce::generate(),
+        &aad,
+        plaintext,
+    )
 }
 
 /// Decrypts a record sealed by [`seal_record`] for the same id and version.
@@ -116,21 +178,21 @@ pub fn open_record(
     version: u64,
     sealed: &[u8],
 ) -> Result<Vec<u8>, CryptoError> {
-    if sealed.len() < RECORD_OVERHEAD || sealed[0] != RECORD_FORMAT_V1 {
-        return Err(CryptoError::Malformed);
-    }
-    let (nonce, ciphertext) = sealed[1..].split_at(NONCE_LEN);
-    let nonce = XNonce::try_from(nonce).map_err(|_| CryptoError::Malformed)?;
     let aad = associated_data(record_id, version);
-    key.cipher()
-        .decrypt(
-            &nonce,
-            Payload {
-                msg: ciphertext,
-                aad: &aad,
-            },
-        )
-        .map_err(|_| CryptoError::Authentication)
+    open(&key.0, RECORD_FORMAT_V1, &aad, sealed)
+}
+
+/// Opens a record with `old_key` and seals the same plaintext, id and version again
+/// with `new_key`. The plaintext is wiped from memory.
+pub fn reseal_record(
+    old_key: &RecordKey,
+    new_key: &RecordKey,
+    record_id: &[u8; 16],
+    version: u64,
+    sealed: &[u8],
+) -> Result<Vec<u8>, CryptoError> {
+    let plaintext = Zeroizing::new(open_record(old_key, record_id, version, sealed)?);
+    Ok(seal_record(new_key, record_id, version, &plaintext))
 }
 
 #[cfg(test)]
@@ -191,6 +253,22 @@ mod tests {
         );
         assert_eq!(
             open_record(&key, &ID, 1, &sealed[..sealed.len() - 1]),
+            Err(CryptoError::Authentication)
+        );
+    }
+
+    #[test]
+    fn resealing_changes_only_the_key() {
+        let (old, new) = (RecordKey::generate(), RecordKey::generate());
+        let sealed = seal_record(&old, &ID, 4, b"secret");
+        let resealed = reseal_record(&old, &new, &ID, 4, &sealed).unwrap();
+        assert_eq!(open_record(&new, &ID, 4, &resealed).unwrap(), b"secret");
+        assert_eq!(
+            open_record(&old, &ID, 4, &resealed),
+            Err(CryptoError::Authentication)
+        );
+        assert_eq!(
+            reseal_record(&new, &old, &ID, 4, &sealed),
             Err(CryptoError::Authentication)
         );
     }

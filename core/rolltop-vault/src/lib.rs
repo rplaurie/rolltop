@@ -8,6 +8,9 @@
 //! Opening a vault decrypts every record once to build the folder tree and the
 //! search index in memory. Note bodies are read from SQLite and decrypted on
 //! demand.
+//!
+//! [`Vault::change_key`] moves a vault to another key. Its docs say how to switch
+//! the key in the Keychain along with it.
 
 mod search;
 
@@ -15,8 +18,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rolltop_crypto::{CryptoError, RecordKey, open_record, seal_record};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rolltop_crypto::{CryptoError, RecordKey, open_record, reseal_record, seal_record};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -284,6 +287,82 @@ impl Vault {
                 Ok(())
             }
         }
+    }
+
+    /// Moves the vault to `new_key`: for a Mac that has notes of its own and signs
+    /// in to an account that already has a vault key.
+    ///
+    /// Every record is opened and sealed again with the same id, version and
+    /// contents, dates included, in one SQLite transaction. If this fails or is
+    /// interrupted, the vault still opens with the old key and only that one. Once it
+    /// returns `Ok`, only the new key opens the vault, even after a power cut, and
+    /// this `Vault` goes on working with it.
+    ///
+    /// A damaged record can't be moved. It is kept as it is and stays in
+    /// [`Vault::unreadable_records`], so one damaged note doesn't block signing in.
+    ///
+    /// No other `Vault` may have the file open: it would go on writing records with
+    /// the old key. This isn't a way to lock out someone who has the old key, because
+    /// the file can hold remains of the old ciphertext until SQLite reuses the space.
+    ///
+    /// # Switching the key in the Keychain
+    ///
+    /// The Keychain and SQLite can't change together, so for a while the Keychain
+    /// must hold both keys: the *current* item, which the app always uses, and a
+    /// *next* item, which exists only during a change.
+    ///
+    /// 1. If there is a next item already, finish that change first, as below. Never
+    ///    overwrite it: it may hold the only key to the vault.
+    /// 2. Save the new key as the next item and read it back. Leave the current item
+    ///    alone.
+    /// 3. Call `change_key`.
+    /// 4. Update the current item to the new key, in place. Don't delete it and add
+    ///    it again.
+    /// 5. Delete the next item.
+    ///
+    /// At launch, and after `change_key` returns an error (drop this `Vault` first),
+    /// check for a next item. If there is one, open the vault with the current key:
+    ///
+    /// - **It opens.** Either the change never happened or all of it did except
+    ///   step 5. Delete the next item. Signing in can start the change again.
+    /// - **[`VaultError::WrongKey`].** Open the vault with the next key. If that
+    ///   works, do steps 4 and 5. If it doesn't, keep both items and report the
+    ///   error.
+    /// - **Any other error** says nothing about the keys. Keep both items.
+    ///
+    /// | Interrupted | Current item | Next item | Vault opens with |
+    /// |---|---|---|---|
+    /// | Before step 2 | old | none | current |
+    /// | After step 2, before the transaction commits | old | new | current |
+    /// | After the commit, before step 4 | old | new | next |
+    /// | Between steps 4 and 5 | new | new | either |
+    /// | After step 5 | new | none | current |
+    pub fn change_key(&mut self, new_key: RecordKey) -> Result<()> {
+        // The caller drops the old key once this returns, so the commit must have
+        // reached the disk by then. On macOS that takes F_FULLFSYNC: a plain fsync
+        // can leave it in the drive's cache.
+        self.conn.pragma_update(None, "synchronous", "FULL")?;
+        self.conn.pragma_update(None, "fullfsync", true)?;
+        let changed = self.reseal_in_transaction(&new_key);
+        // Failing to go back to plain fsync only makes later saves slower.
+        let _ = self.conn.pragma_update(None, "fullfsync", false);
+
+        let unreadable = changed?;
+        self.key = new_key;
+        for id in unreadable {
+            self.mark_unreadable(id);
+        }
+        Ok(())
+    }
+
+    /// Commits the whole vault under `new_key`. Returns the damaged records.
+    fn reseal_in_transaction(&mut self, new_key: &RecordKey) -> Result<Vec<Uuid>> {
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let unreadable = reseal_all(&tx, &self.key, new_key)?;
+        tx.commit()?;
+        Ok(unreadable)
     }
 
     /// Decrypts every record into the in-memory tree and search index.
@@ -730,6 +809,43 @@ fn sort_entries(entries: &mut [Entry]) {
         let folder_first = (a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder));
         folder_first.then_with(|| title_order(a, b))
     });
+}
+
+/// Seals the key check value and every record again with `new_key`, inside `tx`.
+/// Leaves records that `old_key` doesn't open as they are, and returns their ids.
+fn reseal_all(tx: &Transaction<'_>, old_key: &RecordKey, new_key: &RecordKey) -> Result<Vec<Uuid>> {
+    // If the file's key was changed behind our back, every record would look
+    // damaged. Stop instead.
+    Vault::check_key(tx, old_key)?;
+    let key_check = seal_record(new_key, KEY_CHECK_ID.as_bytes(), 0, KEY_CHECK_PLAINTEXT);
+    tx.execute(
+        "UPDATE meta SET value = ?1 WHERE name = 'key_check'",
+        params![key_check],
+    )?;
+
+    // Collected first, because SQLite may return a row again if it changes during
+    // the query.
+    let ids: Vec<[u8; 16]> = tx
+        .prepare("SELECT id FROM records")?
+        .query_map([], |row| row.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut select = tx.prepare("SELECT version, ciphertext FROM records WHERE id = ?1")?;
+    let mut update = tx.prepare("UPDATE records SET ciphertext = ?2 WHERE id = ?1")?;
+    let mut unreadable = Vec::new();
+    for id in ids {
+        let (version, sealed): (i64, Vec<u8>) =
+            select.query_row(params![id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        let resealed = u64::try_from(version)
+            .map_err(|_| CryptoError::Malformed)
+            .and_then(|version| reseal_record(old_key, new_key, &id, version, &sealed));
+        match resealed {
+            Ok(sealed) => {
+                update.execute(params![id, sealed])?;
+            }
+            Err(_) => unreadable.push(Uuid::from_bytes(id)),
+        }
+    }
+    Ok(unreadable)
 }
 
 /// Authenticates and parses one stored record. The kind column must match the

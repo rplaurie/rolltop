@@ -627,3 +627,220 @@ fn recent_notes_are_newest_first_up_to_the_limit() {
     vault.delete(a.id).unwrap();
     assert_eq!(titles(&vault.recent_notes(2)), ["c", "D"]);
 }
+
+const NEW_KEY: [u8; 32] = [43; 32];
+
+fn new_key() -> RecordKey {
+    RecordKey::from_bytes(NEW_KEY)
+}
+
+fn assert_wrong_key(path: &Path, key: RecordKey) {
+    let err = Vault::open(path, key).unwrap_err();
+    assert!(matches!(err, VaultError::WrongKey), "{err:?}");
+}
+
+/// Everything a vault shows: each entry, with the body of the notes.
+fn contents(vault: &mut Vault) -> Vec<(Entry, Option<Note>)> {
+    let mut ids: Vec<Uuid> = vault.nodes.keys().copied().collect();
+    ids.sort();
+    ids.into_iter()
+        .map(|id| {
+            let entry = vault.get_entry(id).unwrap();
+            let note = (entry.kind == Kind::Note).then(|| vault.get_note(id).unwrap());
+            (entry, note)
+        })
+        .collect()
+}
+
+/// Folders, moved and edited notes with dates, and enough text (over 4 MiB) that a
+/// transaction rewriting it outgrows SQLite's page cache.
+fn fill(vault: &mut Vault) {
+    let clock = FixedClock::install(vault);
+    let work = vault.create_folder(None, "Work").unwrap();
+    let inner = vault.create_folder(Some(work.id), "Inner").unwrap();
+    let plan = vault.create_note(None, "Plan", "# Plan").unwrap();
+    clock.set(10);
+    vault.update_note(plan.id, "Plan", "- **ship** it").unwrap();
+    vault.move_entry(plan.id, Some(inner.id)).unwrap();
+    for i in 0..5 {
+        clock.set(20 + i);
+        let body = "long ".repeat(180_000);
+        vault.create_note(None, &format!("n{i}"), &body).unwrap();
+    }
+}
+
+/// Copies the vault's files, as they are on disk now, to a new folder. That is what
+/// the next launch finds if the app is killed at this moment.
+fn crash_copy(path: &Path) -> (TempDir, std::path::PathBuf) {
+    let dir = TempDir::new().unwrap();
+    for file in std::fs::read_dir(path.parent().unwrap()).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(file.path(), dir.path().join(file.file_name())).unwrap();
+    }
+    let copy = dir.path().join(path.file_name().unwrap());
+    (dir, copy)
+}
+
+#[test]
+fn changing_the_key_keeps_everything_else() {
+    let (_dir, path, mut vault) = new_vault();
+    fill(&mut vault);
+    let before = contents(&mut vault);
+    let rows = stored_rows(&path);
+
+    vault.change_key(new_key()).unwrap();
+
+    // Same ids, kinds and versions; every ciphertext is new.
+    let new_rows = stored_rows(&path);
+    assert_eq!(new_rows.len(), rows.len());
+    for (new, old) in new_rows.iter().zip(&rows) {
+        assert_eq!((&new.0, &new.1, new.2), (&old.0, &old.1, old.2));
+        assert_ne!(new.3, old.3);
+    }
+    // The open vault goes on working, and what it writes opens with the new key.
+    assert_eq!(contents(&mut vault), before);
+    assert_eq!(titles(&vault.search("ship")), ["Plan"]);
+    let added = vault.create_note(None, "after", "the change").unwrap();
+    drop(vault);
+
+    assert_wrong_key(&path, key());
+    let mut vault = Vault::open(&path, new_key()).unwrap();
+    assert!(vault.unreadable_records().is_empty());
+    assert_eq!(vault.get_note(added.id).unwrap(), added);
+    vault.delete(added.id).unwrap();
+    assert_eq!(contents(&mut vault), before);
+}
+
+#[test]
+fn an_empty_vault_changes_its_key() {
+    let (_dir, path, mut vault) = new_vault();
+    vault.change_key(new_key()).unwrap();
+    drop(vault);
+    assert_wrong_key(&path, key());
+    Vault::open(&path, new_key()).unwrap();
+}
+
+#[test]
+fn a_vault_from_before_dates_changes_its_key() {
+    let dir = TempDir::new().unwrap();
+    let path = dir.path().join("vault.sqlite");
+    let old = include_bytes!("../testdata/vault-before-dates.sqlite");
+    std::fs::write(&path, old).unwrap();
+    let mut vault = Vault::open(&path, key()).unwrap();
+    let before = contents(&mut vault);
+    vault.change_key(new_key()).unwrap();
+    drop(vault);
+    let mut vault = Vault::open(&path, new_key()).unwrap();
+    assert_eq!(contents(&mut vault), before);
+}
+
+#[test]
+fn a_crash_during_a_key_change_leaves_the_old_key() {
+    let (_dir, path, mut vault) = new_vault();
+    fill(&mut vault);
+    let before = contents(&mut vault);
+    let wal = path.with_extension("sqlite-wal");
+    vault
+        .conn
+        .query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    assert_eq!(std::fs::metadata(&wal).unwrap().len(), 0);
+
+    let assert_old = |path: &Path| {
+        assert_wrong_key(path, new_key());
+        let mut vault = Vault::open(path, key()).unwrap();
+        assert!(vault.unreadable_records().is_empty());
+        assert_eq!(contents(&mut vault), before);
+    };
+
+    // Crash with every record rewritten but not committed.
+    let tx = vault.conn.transaction().unwrap();
+    assert!(reseal_all(&tx, &key(), &new_key()).unwrap().is_empty());
+    assert!(
+        std::fs::metadata(&wal).unwrap().len() > 0,
+        "part of the unfinished change must be on disk"
+    );
+    let (_crash_dir, crashed) = crash_copy(&path);
+    assert_old(&crashed);
+    tx.rollback().unwrap();
+
+    // The vault that went on running is unharmed too, and can still change its key.
+    assert_eq!(contents(&mut vault), before);
+    vault.change_key(new_key()).unwrap();
+
+    // Crash right after the change, before the vault is closed.
+    let (_crash_dir, crashed) = crash_copy(&path);
+    assert_wrong_key(&crashed, key());
+    let mut reopened = Vault::open(&crashed, new_key()).unwrap();
+    assert_eq!(contents(&mut reopened), before);
+}
+
+#[test]
+fn a_failed_key_change_leaves_the_old_key() {
+    let (_dir, path, mut vault) = new_vault();
+    fill(&mut vault);
+    let before = contents(&mut vault);
+    // Make SQLite fail on the last record.
+    let conn = Connection::open(&path).unwrap();
+    let last = stored_rows(&path).pop().unwrap().0;
+    let last: String = last.iter().map(|b| format!("{b:02x}")).collect();
+    conn.execute_batch(&format!(
+        "CREATE TRIGGER fail BEFORE UPDATE ON records WHEN old.id = x'{last}'
+         BEGIN SELECT RAISE(ABORT, 'disk trouble'); END"
+    ))
+    .unwrap();
+
+    let err = vault.change_key(new_key()).unwrap_err();
+    assert!(matches!(err, VaultError::Storage(_)), "{err:?}");
+    conn.execute_batch("DROP TRIGGER fail").unwrap();
+
+    // Still usable, and still writing with the old key.
+    let added = vault.create_note(None, "later", "").unwrap();
+    vault.delete(added.id).unwrap();
+    assert_eq!(contents(&mut vault), before);
+    drop(vault);
+    assert_wrong_key(&path, new_key());
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert!(vault.unreadable_records().is_empty());
+    assert_eq!(contents(&mut vault), before);
+}
+
+#[test]
+fn a_damaged_record_survives_a_key_change_untouched() {
+    let (_dir, path, mut vault) = new_vault();
+    let good = vault.create_note(None, "good", "body").unwrap();
+    let bad = vault.create_note(None, "bad", "body").unwrap();
+    // Damaged after the vault opened, so the key change is the first to notice.
+    tamper(&path, bad.id, |ct| ct[30] ^= 1);
+    let damaged = |path: &Path| {
+        let rows = stored_rows(path);
+        rows.into_iter()
+            .find(|row| row.0 == bad.id.as_bytes())
+            .unwrap()
+    };
+    let before = damaged(&path);
+
+    vault.change_key(new_key()).unwrap();
+    assert_eq!(vault.unreadable_records(), [bad.id]);
+    assert_eq!(damaged(&path), before);
+    assert_eq!(vault.get_note(good.id).unwrap(), good);
+    drop(vault);
+    let vault = Vault::open(&path, new_key()).unwrap();
+    assert_eq!(vault.unreadable_records(), [bad.id]);
+    assert_eq!(titles(&vault.list_children(None).unwrap()), ["good"]);
+}
+
+#[test]
+fn a_vault_whose_key_was_changed_elsewhere_refuses() {
+    let (_dir, path, mut vault) = new_vault();
+    vault.create_note(None, "note", "body").unwrap();
+    let mut other = Vault::open(&path, key()).unwrap();
+    other.change_key(new_key()).unwrap();
+    let rows = stored_rows(&path);
+
+    let err = vault
+        .change_key(RecordKey::from_bytes([44; 32]))
+        .unwrap_err();
+    assert!(matches!(err, VaultError::WrongKey), "{err:?}");
+    assert_eq!(stored_rows(&path), rows);
+}
