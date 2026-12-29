@@ -43,6 +43,8 @@ public enum LettersNotice: Hashable, Sendable {
     case unverified(Int)
     case unreadable(Int)
     case tooNew(Int)
+    /// Letters from a version of Rolltop that didn't put the sender into the letter.
+    case tooOld(Int)
     /// Letters that arrived damaged, and are gone.
     case malformed(Int)
 
@@ -71,6 +73,8 @@ public enum LettersNotice: Hashable, Sendable {
             return "\(Self.letters(count)) can’t be read on this Mac. \(count == 1 ? "It" : "They") may still arrive from another of your Macs."
         case .tooNew(let count):
             return "\(Self.letters(count)) \(count == 1 ? "needs" : "need") a newer version of Rolltop. Update Rolltop to read \(Self.them(count))."
+        case .tooOld(let count):
+            return "\(Self.letters(count)) can’t be shown, because \(count == 1 ? "it was" : "they were") sent with an older version of Rolltop and Rolltop can’t verify who sent \(Self.them(count)). Ask your contacts to update Rolltop and send \(Self.them(count)) again."
         case .malformed(let count):
             return "\(Self.letters(count)) arrived damaged and couldn’t be saved. Ask your contacts whether they sent you something that you didn’t get."
         }

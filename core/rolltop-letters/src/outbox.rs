@@ -115,6 +115,9 @@ impl Entry {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Envelopes {
     pub made_at: u64,
+    /// The format of the letter in them. 0 stands for the first one, which wasn't noted.
+    #[serde(default)]
+    pub format: u8,
     pub request: SendRequest,
 }
 

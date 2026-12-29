@@ -162,8 +162,7 @@ fn damaged(what: impl ToString) -> SignalProtocolError {
 }
 
 fn device_address(address: &ProtocolAddress) -> SignalResult<DeviceAddress> {
-    DeviceAddress::new(address.name(), address.device_id().into())
-        .map_err(|e| SignalProtocolError::InvalidArgument(e.to_string()))
+    super::device_address(address).map_err(|e| SignalProtocolError::InvalidArgument(e.to_string()))
 }
 
 /// A handle on a [`Batch`]. libsignal wants a separate `&mut` for each of its stores,

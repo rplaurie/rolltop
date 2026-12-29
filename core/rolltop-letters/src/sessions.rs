@@ -19,6 +19,7 @@ use crate::contents::{ContentsError, fits_in_a_record, name_to_show, unpack};
 /// One account's sessions, in a vault that is locked meanwhile.
 pub(crate) struct Sessions<'a> {
     pub vault: &'a mut Vault,
+    me: AccountId,
     /// In front of every name, so that another account on this Mac has its own.
     prefix: String,
     /// When the letter that is being decrypted was sent.
@@ -36,6 +37,7 @@ impl<'a> Sessions<'a> {
     pub fn new(vault: &'a mut Vault, account: &AccountId) -> Self {
         Self {
             vault,
+            me: account.clone(),
             prefix: prefix_of(account),
             sent_at: SystemTime::UNIX_EPOCH,
             saved: None,
@@ -60,21 +62,25 @@ impl<'a> Sessions<'a> {
     }
 
     /// The records that save a letter. `None` if it is malformed, which nothing can change.
+    ///
+    /// Fails if this account isn't the one that it was written to, or the sender's not the one
+    /// that wrote it. The error stops the commit, so nothing at all is saved.
     fn unpacked(
         &self,
         received: &ReceivedLetter,
     ) -> Result<Option<(NewLetter, NewContact)>, StorageError> {
-        let (contents, json) = match unpack(&received.letter) {
+        let account = AccountId::from_text(received.from.account())
+            .ok_or("the sender's account id is malformed")?;
+        let (contents, json) = match unpack(&received.letter, &account, &self.me) {
             Ok(unpacked) => unpacked,
             Err(ContentsError::Malformed) => return Ok(None),
-            // Nothing is saved, so an updated app can read it.
-            Err(ContentsError::TooNew) => return Err(ContentsError::TooNew.into()),
+            // The letter stays as it was: an updated app can read one that is too new, and the
+            // server may still say whom it is really from.
+            Err(error) => return Err(error.into()),
         };
         if !fits_in_a_record(&contents.title, &contents.body, json.len()) {
             return Ok(None);
         }
-        let account = AccountId::from_text(received.from.account())
-            .ok_or("the sender's account id is malformed")?;
         let name = name_to_show(&contents.name);
         let contact = NewContact {
             account: account.clone(),
@@ -137,9 +143,12 @@ pub(crate) fn public_key(key: &AccountKey) -> PublicKey {
     PublicKey::new(key.as_bytes().to_vec()).expect("an account key has 33 bytes")
 }
 
-/// Whether a letter couldn't be saved because this app is too old for it.
-pub(crate) fn is_too_new(error: &ProtocolError) -> bool {
-    matches!(error, ProtocolError::Storage(e) if e.downcast_ref() == Some(&ContentsError::TooNew))
+/// Why a letter that was decrypted wasn't saved, if that is because of what is in it.
+pub(crate) fn contents_error(error: &ProtocolError) -> Option<ContentsError> {
+    match error {
+        ProtocolError::Storage(e) => e.downcast_ref().copied(),
+        _ => None,
+    }
 }
 
 impl From<ProtocolError> for Error {

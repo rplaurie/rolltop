@@ -306,6 +306,13 @@ impl Mac {
         self.vault.take();
     }
 
+    /// Replaces the vault with the one in a file, as an older version of the app left it.
+    pub fn open_copy_of(&mut self, vault: &std::path::Path) {
+        self.close();
+        std::fs::copy(vault, &self.path).unwrap();
+        self.restart();
+    }
+
     /// Uses the vault as the app does.
     pub fn app<T>(&self, work: impl FnOnce(&mut Vault) -> rolltop_vault::Result<T>) -> T {
         self.with(work).unwrap().unwrap()

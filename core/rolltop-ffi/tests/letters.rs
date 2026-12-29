@@ -89,7 +89,11 @@ impl Mac {
     fn exchange(&self) -> LettersReport {
         let report = self.try_exchange();
         assert_eq!(report.error, None);
-        let left = report.unverified + report.key_changed + report.unreadable + report.too_new;
+        let left = report.unverified
+            + report.key_changed
+            + report.unreadable
+            + report.too_new
+            + report.too_old;
         assert_eq!(left, 0);
         report
     }

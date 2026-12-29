@@ -11,7 +11,7 @@ use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::*;
 
 use super::{MAX_ROUNDS, Run};
-use crate::contents::pack;
+use crate::contents::{FORMAT, pack};
 use crate::outbox::{self, Entry, Envelopes, Status, entry_change, envelopes_change, save};
 use crate::sessions::Sessions;
 use crate::trust::{self, Trust};
@@ -189,8 +189,8 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
         })
     }
 
-    /// The envelopes from an earlier attempt, unless they are too old or for a device list
-    /// that isn't the newest.
+    /// The envelopes from an earlier attempt, unless they are too old, from another version of
+    /// the app that wrote letters in another format, or for a device list that isn't the newest.
     fn ready_envelopes(
         &self,
         vault: &mut rolltop_vault::Vault,
@@ -204,6 +204,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
             .device_list(&sessions, &to.to_text())
             .ok()??;
         let is_good = age < ENVELOPE_LIFE.as_secs()
+            && envelopes.format == FORMAT
             && envelopes.request.to == *to
             && envelopes.request.list_version == list.version();
         is_good.then_some(envelopes)
@@ -265,7 +266,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
             }
         }
 
-        let plaintext = pack(entry.contents.as_bytes());
+        let plaintext = pack(entry.contents.as_bytes(), self.me(), to);
         let result = self.with(|vault| {
             let mut sessions = Sessions::new(vault, self.me());
             let made = (|| {
@@ -299,6 +300,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
             };
             let made = Envelopes {
                 made_at: seconds(now),
+                format: FORMAT,
                 request,
             };
             // Unless the user took the letter back meanwhile.

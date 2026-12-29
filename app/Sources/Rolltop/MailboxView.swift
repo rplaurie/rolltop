@@ -219,7 +219,7 @@ private struct NoticeView: View {
 
     private var hasButtons: Bool {
         switch notice {
-        case .tooManyMacs, .unverified, .unreadable, .tooNew: false
+        case .tooManyMacs, .unverified, .unreadable, .tooNew, .tooOld: false
         default: true
         }
     }
@@ -239,7 +239,7 @@ private struct NoticeView: View {
             Button("Macs with Letters…") { letters.sheet = .macs }
         case .malformed:
             Button("OK") { letters.dismissMalformed() }
-        case .tooManyMacs, .unverified, .unreadable, .tooNew:
+        case .tooManyMacs, .unverified, .unreadable, .tooNew, .tooOld:
             EmptyView()
         }
     }

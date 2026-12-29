@@ -37,9 +37,19 @@
 //!
 //! # What a letter says
 //!
-//! The title, the Markdown, the writer's name and a random id. Not the writer's address: a
-//! reply goes to the account that the encryption proves wrote the letter. It is padded, so its
-//! size says little about its length.
+//! The account that it is from and the one that it is to, the title, the Markdown, the writer's
+//! name and a random id. Not the writer's address: a reply goes to the account. It is padded, so
+//! its size says little about its length.
+//!
+//! The server says whom a letter is from, but it has to be the account that is in the letter.
+//! Otherwise the server could make someone answer the wrong person. Such a letter isn't shown and
+//! nothing of it is saved. It stays on the server and counts as [`Report::unverified`], and those
+//! after it arrive as usual.
+//!
+//! Versions of the app from before this wrote letters without the two accounts. They can't be
+//! told from forged ones, so they aren't shown either: see [`Report::too_old`]. The sender has to
+//! update the app and send them again. In turn, those versions leave the letters of this one on
+//! the server until they are updated.
 //!
 //! The name is what the writer calls themselves. Nobody checks it. A name that the user typed
 //! themselves, with the right address, isn't replaced by it.
@@ -197,6 +207,12 @@ impl Report {
     /// Letters on the server that need a newer version of the app.
     pub fn too_new(&self) -> u32 {
         self.left.too_new
+    }
+
+    /// Letters on the server that an older version of the app wrote. They don't say whom they are
+    /// from, so nobody can check what the server says about that. Don't name a sender.
+    pub fn too_old(&self) -> u32 {
+        self.left.too_old
     }
 }
 

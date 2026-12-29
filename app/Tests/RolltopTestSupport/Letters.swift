@@ -22,10 +22,10 @@ func letter(
     )
 }
 
-func lettersReport(_ error: LettersError? = nil, addedMacs: [UInt8] = [], unverified: UInt32 = 0, malformed: UInt32 = 0) -> LettersReport {
+func lettersReport(_ error: LettersError? = nil, addedMacs: [UInt8] = [], unverified: UInt32 = 0, tooOld: UInt32 = 0, malformed: UInt32 = 0) -> LettersReport {
     LettersReport(
         error: error, received: [], sent: [], addedMacs: Data(addedMacs), unverified: unverified, keyChanged: 0,
-        unreadable: 0, tooNew: 0, malformed: malformed
+        unreadable: 0, tooNew: 0, tooOld: tooOld, malformed: malformed
     )
 }
 

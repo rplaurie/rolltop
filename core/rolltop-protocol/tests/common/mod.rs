@@ -11,6 +11,14 @@ use std::time::{Duration, SystemTime};
 
 use rolltop_protocol::*;
 
+/// Account ids as Rolltop makes them: 16 bytes as base64url.
+pub const ADA: &str = "AQEBAQEBAQEBAQEBAQEBAQ";
+pub const BEN: &str = "AgICAgICAgICAgICAgICAg";
+pub const CAT: &str = "AwMDAwMDAwMDAwMDAwMDAw";
+pub const DAN: &str = "BAQEBAQEBAQEBAQEBAQEBA";
+pub const EVE: &str = "BQUFBQUFBQUFBQUFBQUFBQ";
+pub const MAL: &str = "BgYGBgYGBgYGBgYGBgYGBg";
+
 pub const NOW: SystemTime = SystemTime::UNIX_EPOCH;
 /// The longest time a letter waits on this server.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
@@ -200,8 +208,8 @@ impl Mac {
 
 /// Two devices that have written to each other, so neither sends handshakes any more.
 pub fn connected() -> (Mac, Mac) {
-    let mut ada = Mac::new("ada", 1, 5);
-    let mut ben = Mac::new("ben", 1, 5);
+    let mut ada = Mac::new(ADA, 1, 5);
+    let mut ben = Mac::new(BEN, 1, 5);
     ada.start_session(&mut ben).unwrap();
     let hello = ada.encrypt(&ben, "hello").unwrap();
     ben.decrypt(&hello).unwrap();

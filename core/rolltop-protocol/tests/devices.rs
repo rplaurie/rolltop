@@ -35,13 +35,13 @@ fn letter_from(from: &mut Mac, to: &mut Mac, text: &str) -> Envelope {
 
 #[test]
 fn a_new_device_the_account_signed_is_accepted() {
-    let mut ada = Mac::new("ada", 1, 1);
-    let mut laptop = Mac::new("ben", 1, 1);
+    let mut ada = Mac::new(ADA, 1, 1);
+    let mut laptop = Mac::new(BEN, 1, 1);
     let update = ada.learn(&laptop.account.list()).unwrap();
     assert!(update.first_seen);
     assert_eq!(numbers(&update.added), [1]);
 
-    let mut desktop = Mac::new("ben", 2, 1);
+    let mut desktop = Mac::new(BEN, 2, 1);
     let list = desktop.account.list();
     assert_eq!(list.version(), 2);
     let update = ada.learn(&list).unwrap();
@@ -92,8 +92,8 @@ fn nothing_is_encrypted_to_a_device_that_is_not_signed() {
 
 #[test]
 fn nothing_is_encrypted_before_there_is_a_list() {
-    let mut ada = Mac::new("ada", 1, 0);
-    let mut ben = Mac::new("ben", 1, 1);
+    let mut ada = Mac::new(ADA, 1, 0);
+    let mut ben = Mac::new(BEN, 1, 1);
     let error = refused(&mut ada, |ada| ada.start_session_only(&mut ben));
     assert_unverified(error, &ben);
 }
@@ -101,8 +101,8 @@ fn nothing_is_encrypted_before_there_is_a_list() {
 /// The server puts its own key in the bundle of a device that is on the list.
 #[test]
 fn a_bundle_with_another_identity_key_is_refused() {
-    let mut ada = Mac::new("ada", 1, 0);
-    let mut ben = Mac::new("ben", 1, 1);
+    let mut ada = Mac::new(ADA, 1, 0);
+    let mut ben = Mac::new(BEN, 1, 1);
     let mut fake = Mac::unlisted(&ben.account, 1, 1);
     ada.learn(&ben.account.list()).unwrap();
     let error = refused(&mut ada, |ada| ada.start_session_only(&mut fake));
@@ -126,13 +126,13 @@ fn a_bundle_with_another_identity_key_is_refused() {
 #[test]
 fn a_list_signed_by_another_account_key_is_refused_until_accepted() {
     let (mut ada, mut ben) = connected();
-    let impostor = Account::new("ben");
+    let impostor = Account::new(BEN);
     let mut fake = Mac::listed(&impostor, 1, 1);
 
     let error = refused(&mut ada, |ada| ada.learn(&impostor.list()));
     match error {
         ProtocolError::AccountKeyChanged(change) => {
-            assert_eq!(change.account, "ben");
+            assert_eq!(change.account, BEN);
             assert_eq!(change.known, ben.account.identity.public_key());
             assert_eq!(change.presented, impostor.identity.public_key());
         }
@@ -145,7 +145,7 @@ fn a_list_signed_by_another_account_key_is_refused_until_accepted() {
     // Suppose the change is real, and the user accepts it.
     let accept = |ada: &mut Mac, account: &Account| {
         let key = account.identity.public_key();
-        SignalSessions.accept_account_key(&mut ada.storage, "ben", &key)
+        SignalSessions.accept_account_key(&mut ada.storage, BEN, &key)
     };
     accept(&mut ada, &impostor).unwrap();
     let error = refused(&mut ada, |ada| ada.encrypt(&ben, "to the old key"));
@@ -171,15 +171,15 @@ fn a_list_signed_by_another_account_key_is_refused_until_accepted() {
 #[test]
 fn accepting_another_account_key_forgets_no_versions() {
     let (mut ada, mut ben) = connected();
-    Mac::new("ben", 2, 0);
+    Mac::new(BEN, 2, 0);
     let old = ben.account.list();
     ben.learn(&old).unwrap();
     ben.remove(2);
     ada.learn(&ben.account.list()).unwrap();
 
-    for key in [Account::new("ben"), ben.account.clone()].map(|a| a.identity.public_key()) {
+    for key in [Account::new(BEN), ben.account.clone()].map(|a| a.identity.public_key()) {
         SignalSessions
-            .accept_account_key(&mut ada.storage, "ben", &key)
+            .accept_account_key(&mut ada.storage, BEN, &key)
             .unwrap();
     }
     let error = refused(&mut ada, |ada| ada.learn(&old));
@@ -193,14 +193,14 @@ fn accepting_another_account_key_forgets_no_versions() {
 /// anywhere else.
 #[test]
 fn a_signature_copied_to_another_device_or_account_is_refused() {
-    let mut ada = Mac::new("ada", 1, 0);
-    let ben = Mac::new("ben", 1, 1);
-    let cat = Mac::new("cat", 1, 1);
+    let mut ada = Mac::new(ADA, 1, 0);
+    let ben = Mac::new(BEN, 1, 1);
+    let cat = Mac::new(CAT, 1, 1);
     let real = ben.account.list();
 
     // Another account's list, as it is.
     let error = refused(&mut ada, |ada| {
-        SignalSessions.update_devices(&mut ada.storage, "cat", &real, NOW)
+        SignalSessions.update_devices(&mut ada.storage, CAT, &real, NOW)
     });
     assert!(
         matches!(error, ProtocolError::InvalidDeviceList(_)),
@@ -217,7 +217,7 @@ fn a_signature_copied_to_another_device_or_account_is_refused() {
     };
     let (ben_key, cat_key) = (&ben.identity.identity_key.0, &cat.identity.identity_key.0);
     for forged in [
-        replace(b"ben", b"cat"),
+        replace(BEN.as_bytes(), CAT.as_bytes()),
         replace(
             &[&[1], &ben_key[..]].concat(),
             &[&[2], &ben_key[..]].concat(),
@@ -243,7 +243,7 @@ fn a_signature_copied_to_another_device_or_account_is_refused() {
 #[test]
 fn a_removed_device_cannot_be_brought_back() {
     let (mut ada, mut laptop) = connected();
-    let mut desktop = Mac::new("ben", 2, 1);
+    let mut desktop = Mac::new(BEN, 2, 1);
     ada.start_session(&mut desktop).unwrap();
     ada.encrypt(&desktop, "while it is Ben's").unwrap();
     let with_desktop = laptop.account.list();
@@ -287,7 +287,7 @@ fn two_lists_with_the_same_version_are_not_both_accepted() {
     let mut desktop_storage = desktop.storage.clone();
     let first = laptop.account.list();
     SignalSessions
-        .update_devices(&mut desktop_storage, "ben", &first, NOW)
+        .update_devices(&mut desktop_storage, BEN, &first, NOW)
         .unwrap();
     let identity = &desktop.account.identity;
     let added = SignalSessions
@@ -328,7 +328,7 @@ fn a_letter_from_a_device_that_is_not_signed_is_refused() {
 #[test]
 fn a_letter_from_a_new_device_is_read_once_its_list_is_known() {
     let (mut ada, _) = connected();
-    let mut desktop = Mac::new("ben", 2, 1);
+    let mut desktop = Mac::new(BEN, 2, 1);
     let letter = letter_from(&mut desktop, &mut ada, "from my new Mac");
 
     let error = refused(&mut ada, |ada| ada.decrypt_only(&letter, NOW));
@@ -341,8 +341,8 @@ fn a_letter_from_a_new_device_is_read_once_its_list_is_known() {
 
 #[test]
 fn the_first_letter_from_someone_new_makes_their_account_known() {
-    let mut ada = Mac::new("ada", 1, 1);
-    let mut cat = Mac::new("cat", 1, 0);
+    let mut ada = Mac::new(ADA, 1, 1);
+    let mut cat = Mac::new(CAT, 1, 0);
     let letter = letter_from(&mut cat, &mut ada, "we haven't met");
 
     let error = refused(&mut ada, |ada| ada.decrypt_only(&letter, NOW));
@@ -352,7 +352,7 @@ fn the_first_letter_from_someone_new_makes_their_account_known() {
     assert!(received.sender.first_seen);
 
     // From now on, only that key speaks for Cat.
-    let impostor = Account::new("cat");
+    let impostor = Account::new(CAT);
     Mac::listed(&impostor, 1, 0);
     let error = refused(&mut ada, |ada| ada.learn(&impostor.list()));
     assert!(
@@ -364,7 +364,7 @@ fn the_first_letter_from_someone_new_makes_their_account_known() {
 #[test]
 fn a_removed_device_can_be_read_for_a_while() {
     let (mut ada, mut laptop) = connected();
-    let mut desktop = Mac::new("ben", 2, 1);
+    let mut desktop = Mac::new(BEN, 2, 1);
     ada.learn(&desktop.account.list()).unwrap();
     // One with a handshake and one without, and a device Ada has never heard from.
     let on_time = letter_from(&mut desktop, &mut ada, "sent before the removal");
@@ -418,8 +418,8 @@ fn a_device_can_be_added_again() {
 
 #[test]
 fn a_mac_takes_its_own_account_key_from_nobody() {
-    let mut ada = Mac::new("ada", 1, 0);
-    let impostor = Account::new("ada");
+    let mut ada = Mac::new(ADA, 1, 0);
+    let impostor = Account::new(ADA);
     Mac::listed(&impostor, 1, 0);
 
     let error = refused(&mut ada, |ada| ada.learn(&impostor.list()));
@@ -429,7 +429,7 @@ fn a_mac_takes_its_own_account_key_from_nobody() {
     );
     let error = refused(&mut ada, |ada| {
         let key = impostor.identity.public_key();
-        SignalSessions.accept_account_key(&mut ada.storage, "ada", &key)
+        SignalSessions.accept_account_key(&mut ada.storage, ADA, &key)
     });
     assert!(matches!(error, ProtocolError::InvalidAddress), "{error}");
     // Nor does it sign with another key.
@@ -444,7 +444,7 @@ fn a_mac_takes_its_own_account_key_from_nobody() {
 
 #[test]
 fn changing_the_list_leaves_the_other_devices_alone() {
-    let mut laptop = Mac::new("ben", 1, 0);
+    let mut laptop = Mac::new(BEN, 1, 0);
     let account = laptop.account.clone();
 
     // Publishing again after a crash gives the same list.
@@ -462,7 +462,7 @@ fn changing_the_list_leaves_the_other_devices_alone() {
     assert!(matches!(error, ProtocolError::DeviceNumberTaken), "{error}");
 
     for number in [9, 4] {
-        Mac::new("ben", number, 0);
+        Mac::new(BEN, number, 0);
     }
     laptop.learn(&account.list()).unwrap();
     laptop.remove(9);
@@ -481,14 +481,14 @@ fn changing_the_list_leaves_the_other_devices_alone() {
 /// The user's other Mac has the contact's key from the encrypted vault.
 #[test]
 fn a_key_from_the_vault_leaves_no_first_contact_to_trust() {
-    let mut second = Mac::new("ada", 2, 0);
-    let ben = Mac::new("ben", 1, 0);
+    let mut second = Mac::new(ADA, 2, 0);
+    let ben = Mac::new(BEN, 1, 0);
     let from_vault = AccountKey::from_bytes(ben.account.identity.public_key().as_bytes()).unwrap();
     SignalSessions
-        .accept_account_key(&mut second.storage, "ben", &from_vault)
+        .accept_account_key(&mut second.storage, BEN, &from_vault)
         .unwrap();
 
-    let impostor = Account::new("ben");
+    let impostor = Account::new(BEN);
     Mac::listed(&impostor, 1, 0);
     let error = refused(&mut second, |mac| mac.learn(&impostor.list()));
     assert!(

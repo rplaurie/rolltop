@@ -355,6 +355,10 @@ pub struct LettersReport {
     pub unreadable: u32,
     /// How many need a newer version of the app.
     pub too_new: u32,
+    /// How many were sent with a version of the app that didn't say in the letter whom it is
+    /// from. Nobody can check what the server says about that, so don't name anyone. The sender
+    /// has to update the app and send them again.
+    pub too_old: u32,
     /// How many letters made no sense, although they were decrypted. They are gone.
     pub malformed: u32,
 }
@@ -506,6 +510,7 @@ impl Letters {
                 key_changed: report.key_changed(),
                 unreadable: report.unreadable(),
                 too_new: report.too_new(),
+                too_old: report.too_old(),
                 malformed: report.malformed,
                 received: report.received,
                 sent: report.sent,

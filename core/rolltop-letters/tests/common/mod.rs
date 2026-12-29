@@ -16,6 +16,7 @@ use rolltop_vault::mail::{Letter, Mailbox};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::*;
 use rolltop_wire::{Address, ApiError, Identity, Name};
+use serde::{Deserialize, Serialize};
 
 #[path = "../../../rolltop-sync/tests/common/mod.rs"]
 pub mod syncing;
@@ -24,6 +25,7 @@ pub use syncing::{Mac, Online, Time};
 
 // ---- The server ----
 
+#[derive(Clone)]
 struct Prekeys {
     registration_id: u32,
     signed: SignedPrekeys,
@@ -103,6 +105,11 @@ impl World {
         queues.map(Vec::len).sum()
     }
 
+    pub fn sealed_identity(&self, account: &AccountId) -> SealedIdentity {
+        let account = &self.accounts[account];
+        account.letters.as_ref().unwrap().sealed_identity.clone()
+    }
+
     pub fn device_list(&self, account: &AccountId) -> DeviceList {
         let account = &self.accounts[account];
         account.letters.as_ref().unwrap().device_list.clone()
@@ -123,11 +130,59 @@ impl World {
         self.accounts.get_mut(account).unwrap().letters = None;
     }
 
+    /// Puts another list on the server, which can do that for any account that it made.
+    pub fn publish(&mut self, account: &AccountId, list: DeviceList) {
+        let account = self.accounts.get_mut(account).unwrap();
+        account.letters.as_mut().unwrap().device_list = list;
+    }
+
+    /// Hands out the prekeys of one device for another.
+    pub fn lend_prekeys(&mut self, of: (&AccountId, u8), to: (&AccountId, u8)) {
+        let prekeys = self.accounts[of.0].prekeys[&of.1].clone();
+        let to_account = self.accounts.get_mut(to.0).unwrap();
+        to_account.prekeys.insert(to.1, prekeys);
+    }
+
+    /// Goes on with what an earlier test saved of an account. One-time prekeys aren't in it.
+    pub fn restore(&mut self, id: &AccountId, saved: SavedAccount) {
+        let account = self.accounts.get_mut(id).unwrap();
+        account.letters = Some(saved.letters);
+        for device in saved.devices {
+            let last = device.waiting.iter().map(|letter| letter.id).max();
+            self.last_id = self.last_id.max(last.unwrap_or(0));
+            account.last_number = account.last_number.max(device.number);
+            account.queues.insert(device.number, device.waiting);
+            let prekeys = Prekeys {
+                registration_id: device.registration_id,
+                signed: device.signed,
+                prekeys: VecDeque::new(),
+                kem_prekeys: VecDeque::new(),
+                last_id: device.last_id,
+            };
+            account.prekeys.insert(device.number, prekeys);
+        }
+    }
+
     /// Whom a client is told about.
     fn shown(&self, account: &AccountId) -> Option<DeviceList> {
         let real = &self.accounts.get(account)?.letters.as_ref()?.device_list;
         Some(self.lies.get(account).unwrap_or(real).clone())
     }
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct SavedAccount {
+    letters: LetterAccount,
+    devices: Vec<SavedDevice>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedDevice {
+    number: u8,
+    registration_id: u32,
+    signed: SignedPrekeys,
+    last_id: u32,
+    waiting: Vec<WaitingLetter>,
 }
 
 /// What goes wrong with one request.

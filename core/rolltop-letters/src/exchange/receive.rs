@@ -16,7 +16,8 @@ use rolltop_vault::VaultError;
 use rolltop_wire::letters::*;
 
 use super::{CHECK_EVERY, Run, is_over};
-use crate::sessions::{Sessions, is_too_new};
+use crate::contents::ContentsError;
+use crate::sessions::{Sessions, contents_error};
 use crate::trust::{self, Trust};
 use crate::{Error, Result, Server, server};
 
@@ -38,6 +39,7 @@ pub(crate) struct Counts {
     pub key_changed: u32,
     pub unreadable: u32,
     pub too_new: u32,
+    pub too_old: u32,
 }
 
 impl AddAssign for Counts {
@@ -46,6 +48,7 @@ impl AddAssign for Counts {
         self.key_changed += other.key_changed;
         self.unreadable += other.unreadable;
         self.too_new += other.too_new;
+        self.too_old += other.too_old;
     }
 }
 
@@ -60,6 +63,7 @@ const UNVERIFIED: Fate = Fate::Stays(|counts| &mut counts.unverified);
 const KEY_CHANGED: Fate = Fate::Stays(|counts| &mut counts.key_changed);
 const UNREADABLE: Fate = Fate::Stays(|counts| &mut counts.unreadable);
 const TOO_NEW: Fate = Fate::Stays(|counts| &mut counts.too_new);
+const TOO_OLD: Fate = Fate::Stays(|counts| &mut counts.too_old);
 
 impl<V: SharedVault, S: Server> Run<'_, V, S> {
     pub(super) fn receive(&mut self) -> Result<()> {
@@ -152,6 +156,14 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
                 }
                 Err(error) => error,
             };
+            match contents_error(&error) {
+                Some(ContentsError::TooNew) => return Ok(TOO_NEW),
+                Some(ContentsError::TooOld) => return Ok(TOO_OLD),
+                // The server says that it is from someone else, or it wasn't meant for this
+                // account.
+                Some(ContentsError::WrongAccount) => return Ok(UNVERIFIED),
+                Some(ContentsError::Malformed) | None => {}
+            }
             let is_list_old = match &error {
                 ProtocolError::AlreadyReceived | ProtocolError::RemovedDevice(_) => {
                     return Ok(Fate::Done);
@@ -172,7 +184,6 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
                 {
                     return Ok(UNREADABLE);
                 }
-                error if is_too_new(error) => return Ok(TOO_NEW),
                 _ => false,
             };
             if !is_list_old {

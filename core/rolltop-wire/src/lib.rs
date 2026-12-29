@@ -289,7 +289,8 @@
 //! 1. C: `ReceiveRequest` with `after` 0, when it connects and on every
 //!    [`LetterWaiting`](live::Event::LetterWaiting).
 //! 2. S: the letters waiting for this device, oldest first. Who a letter is from and when it
-//!    was sent are the server's word; decrypting shows whether the sender is right.
+//!    was sent are the server's word. Decrypting proves the sender's device, and the account ids
+//!    inside the letter show whether the server named the right accounts.
 //! 3. C: decrypts and saves each. If the sender's device isn't known, `DevicesRequest`
 //!    gives the sender's list. Then `AcknowledgeRequest` for those that are saved, which
 //!    deletes them from this device's queue. If the answer is lost, they come again, or the

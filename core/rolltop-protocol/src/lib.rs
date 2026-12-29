@@ -45,6 +45,19 @@
 //! - **Another account key** is refused until the user accepts it. So is another identity
 //!   key for a device that is already known, even if it is on the list.
 //!
+//! ## Which accounts a letter is from and to
+//!
+//! A session proves the other device's key, not its account: another account can put the same
+//! key on its list. So the server could pass a letter off as another account's, and get the
+//! reply. libsignal prevents that for every [`Handshake`](EnvelopeKind::Handshake). It adds the
+//! account and device of both sides, and a relabelled envelope is
+//! [`Undecryptable`](ProtocolError::Undecryptable). It does so only for account ids that are
+//! UUIDs, so it gets them in that form.
+//!
+//! **A [`Message`](EnvelopeKind::Message) has no such protection.** The caller has to put both
+//! account ids into the letter, and [`SessionStorage::commit`] has to compare them with
+//! [`ReceivedLetter::from`] and its own account. If they differ, it fails, and nothing is saved.
+//!
 //! ## What this doesn't protect
 //!
 //! - **The first contact trusts the server.** The first list seen of an account, before
@@ -113,6 +126,9 @@ mod storage;
 
 use std::fmt;
 use std::time::{Duration, SystemTime};
+
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 
 pub use devices::{AccountIdentity, AccountKey, ListedDevice, SignedDeviceList};
 pub use signal::SignalSessions;
@@ -316,11 +332,11 @@ pub struct DeviceAddress {
 }
 
 impl DeviceAddress {
-    /// `account` is the account id and must not be empty. `device` is 1 to 127, the
-    /// range libsignal allows.
+    /// `account` is the account id: 16 bytes as base64url without padding. `device` is 1 to
+    /// 127, the range libsignal allows.
     pub fn new(account: impl Into<String>, device: u8) -> Result<Self> {
         let account = account.into();
-        if account.is_empty() || !(1..=127).contains(&device) {
+        if account_bytes(&account).is_none() || !(1..=127).contains(&device) {
             return Err(ProtocolError::InvalidAddress);
         }
         Ok(Self { account, device })
@@ -339,6 +355,11 @@ impl fmt::Display for DeviceAddress {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "{}.{}", self.account, self.device)
     }
+}
+
+/// The bytes of an account id. There is only one text for them.
+fn account_bytes(account: &str) -> Option<[u8; 16]> {
+    URL_SAFE_NO_PAD.decode(account).ok()?.try_into().ok()
 }
 
 /// A device's public identity key, serialized.
@@ -427,6 +448,8 @@ pub struct Peer {
 /// A decrypted letter.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedLetter {
+    /// The device is certain, and the account only if the letter names it too. See the crate
+    /// documentation.
     pub from: DeviceAddress,
     pub letter: Vec<u8>,
     /// The sender's account had removed this device when the letter was read. It may have
@@ -546,7 +569,8 @@ pub enum ProtocolError {
     /// A key in the bundle is malformed, or its signature is wrong.
     #[error("the prekey bundle isn't valid: {0}")]
     InvalidBundle(String),
-    /// The ciphertext is damaged, forged, or for a session this device doesn't have.
+    /// The ciphertext is damaged, forged, for a session this device doesn't have, or from or
+    /// to another account than the envelope says.
     #[error("the letter can't be decrypted: {0}")]
     Undecryptable(String),
     /// The state in storage is damaged.

@@ -399,10 +399,10 @@ import Testing
     }
 
     @Test func lettersThatCannotBeShownAreCounted() async throws {
-        try await launch(lettersReport(unverified: 2, malformed: 1))
-        #expect(letters.notices(for: .inbox) == [.unverified(2), .malformed(1)])
+        try await launch(lettersReport(unverified: 2, tooOld: 3, malformed: 1))
+        #expect(letters.notices(for: .inbox) == [.unverified(2), .tooOld(3), .malformed(1)])
         #expect(letters.notices(for: .sent).isEmpty)
         letters.dismissMalformed()
-        #expect(letters.notices(for: .inbox) == [.unverified(2)])
+        #expect(letters.notices(for: .inbox) == [.unverified(2), .tooOld(3)])
     }
 }

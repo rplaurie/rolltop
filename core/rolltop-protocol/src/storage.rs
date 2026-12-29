@@ -29,6 +29,9 @@ pub trait SessionStorage {
 
     /// Saves all the changes, letter included, or none of them. Must not return `Ok`
     /// before they would survive a crash.
+    ///
+    /// Has to fail for a letter that names other accounts than its sender's and this device's.
+    /// See the crate documentation.
     fn commit(&mut self, changes: Changes) -> Result<(), StorageError>;
 }
 

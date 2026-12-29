@@ -19,9 +19,9 @@ const PQXDH_VERSION: u8 = 4;
 
 #[test]
 fn the_handshake_carries_a_kyber_ciphertext() {
-    let mut ada = Mac::new("ada", 1, 0);
+    let mut ada = Mac::new(ADA, 1, 0);
     // The first bundle has one-time prekeys, the second the last-resort one.
-    let mut ben = Mac::new("ben", 1, 1);
+    let mut ben = Mac::new(BEN, 1, 1);
     for _ in 0..2 {
         let bundle = ben.bundle();
         ada.learn(&ben.account.list()).unwrap();
@@ -46,8 +46,8 @@ fn the_handshake_carries_a_kyber_ciphertext() {
 /// the Kyber key replaced, the letter can't be read.
 #[test]
 fn a_letter_cannot_be_read_without_the_kyber_key() {
-    let mut ada = Mac::new("ada", 1, 0);
-    let mut ben = Mac::new("ben", 1, 1);
+    let mut ada = Mac::new(ADA, 1, 0);
+    let mut ben = Mac::new(BEN, 1, 1);
     let bundle = ben.bundle();
     ada.learn(&ben.account.list()).unwrap();
     SignalSessions
@@ -85,8 +85,8 @@ fn a_letter_cannot_be_read_without_the_kyber_key() {
 /// A server that strips the Kyber part can't get a session without it.
 #[test]
 fn a_handshake_without_kyber_is_refused() {
-    let mut ada = Mac::new("ada", 1, 0);
-    let mut ben = Mac::new("ben", 1, 1);
+    let mut ada = Mac::new(ADA, 1, 0);
+    let mut ben = Mac::new(BEN, 1, 1);
     ada.start_session(&mut ben).unwrap();
     let mut envelope = ada.encrypt(&ben, "hello").unwrap();
     let message = PreKeySignalMessage::try_from(envelope.ciphertext.as_slice()).unwrap();

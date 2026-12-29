@@ -152,7 +152,8 @@ public final class LettersModel {
         guard mailbox == .inbox, let left else { return notices }
         for (count, notice) in [
             (Int(left.unverified), LettersNotice.unverified), (Int(left.unreadable), LettersNotice.unreadable),
-            (Int(left.tooNew), LettersNotice.tooNew), (malformed, LettersNotice.malformed),
+            (Int(left.tooNew), LettersNotice.tooNew), (Int(left.tooOld), LettersNotice.tooOld),
+            (malformed, LettersNotice.malformed),
         ] where count > 0 {
             notices.append(notice(count))
         }

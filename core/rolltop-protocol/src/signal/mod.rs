@@ -8,8 +8,10 @@ use std::pin::pin;
 use std::task::{Context, Poll, Waker};
 use std::time::{Duration, SystemTime};
 
+use base64::Engine;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use libsignal_protocol::{
-    CiphertextMessage, CiphertextMessageType, DeviceId, GenericSignedPreKey, IdentityKeyPair,
+    Aci, CiphertextMessage, CiphertextMessageType, DeviceId, GenericSignedPreKey, IdentityKeyPair,
     KeyPair, KyberPreKeyId, KyberPreKeyRecord, PreKeyBundle, PreKeyId, PreKeyRecord,
     PreKeySignalMessage, ProtocolAddress, PublicKey, SessionUsabilityRequirements, SignalMessage,
     SignalProtocolError, SignedPreKeyId, SignedPreKeyRecord, Timestamp, initiate_session, kem,
@@ -27,7 +29,7 @@ use crate::{
     DeviceListUpdate, DevicePrekeys, Envelope, EnvelopeKind, IdentityChange, IdentityKey,
     LetterSessions, ListedDevice, OneTimePrekeys, Peer, Prekey, PrekeyBundle, ProtocolError,
     Received, ReceivedLetter, RecordChange, RecordName, Result, SessionStorage, SignedDeviceList,
-    SignedPrekey,
+    SignedPrekey, account_bytes,
 };
 
 /// libsignal's default KEM for the handshake. See the crate documentation.
@@ -554,9 +556,22 @@ fn own_address(device: &Device) -> Result<DeviceAddress> {
     DeviceAddress::new(device.account.as_str(), device.device)
 }
 
+/// The address for libsignal, with the account id as a UUID. With any other name, libsignal
+/// leaves the addresses out of its messages without a word.
 fn signal_address(address: &DeviceAddress) -> Result<ProtocolAddress> {
     let device = DeviceId::new(address.device()).map_err(|_| ProtocolError::InvalidAddress)?;
-    Ok(ProtocolAddress::new(address.account().into(), device))
+    let account = account_bytes(address.account()).ok_or(ProtocolError::InvalidAddress)?;
+    let name = Aci::from_uuid_bytes(account).service_id_string();
+    Ok(ProtocolAddress::new(name, device))
+}
+
+/// The opposite of [`signal_address`].
+fn device_address(address: &ProtocolAddress) -> Result<DeviceAddress> {
+    let account = Aci::parse_from_service_id_string(address.name());
+    let account = account.ok_or(ProtocolError::InvalidAddress)?;
+    // For this kind of id, the 16 bytes of the UUID.
+    let account = URL_SAFE_NO_PAD.encode(account.service_id_binary());
+    DeviceAddress::new(account, address.device_id().into())
 }
 
 fn is_first_seen(batch: &Batch, address: &DeviceAddress) -> Result<bool> {
