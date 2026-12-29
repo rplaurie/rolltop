@@ -2,7 +2,6 @@ import Foundation
 import RolltopCore
 @testable import RolltopNotes
 import Synchronization
-import Testing
 
 func waitingLetter(
     _ title: String = "Hello", to name: String = "Ben", body: String = "", status: LetterStatus = .waiting, mayBeSent: Bool = false,
@@ -113,7 +112,7 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
     }
 
     func outbox() throws -> Outbox {
-        #expect(!Thread.isMainThread)
+        precondition(!Thread.isMainThread, "The outbox was read on the main thread")
         reads.withLock { $0 += 1 }
         let found = Result { [outboxError, waiting, unreadable] in
             if let outboxError { throw outboxError }
