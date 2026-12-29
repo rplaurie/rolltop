@@ -19,9 +19,8 @@ edition = "2024"
 rust-version = "1.93.1"
 license = "AGPL-3.0-only"
 publish = false
-# The public address of the source code. Fill it in once the repository is published;
-# the About panel and the download page then link to it.
-# repository = "https://..."
+# The public address of the source code. The About panel and the download page link to it.
+repository = "https://github.com/iethree/rolltop"
 
 [workspace.dependencies]
 rolltop-client = { path = "rolltop-client" }
