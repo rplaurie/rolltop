@@ -92,6 +92,7 @@ open class MarkdownTextView: NSTextView {
     func configure(style: EditorStyle) {
         // Before anything uses the text storage, because this makes another one.
         textLayoutManager?.replace(LongLineContentStorage())
+        if let textLayoutManager { textLayoutManager.textSelectionNavigation = LongLineNavigation(textLayoutManager) }
         textLayoutManager?.delegate = rowLayout
         isRichText = false
         importsGraphics = false
@@ -642,10 +643,35 @@ open class MarkdownTextView: NSTextView {
         onFormattingChange(document.formatting(at: selectedRange(), typed: typedStyle))
     }
 
+    /// The key that `doCommand` is called for.
+    private var pressedKey: NSEvent?
+
+    open override func keyDown(with event: NSEvent) {
+        pressedKey = event
+        super.keyDown(with: event)
+        pressedKey = nil
+    }
+
     open override func doCommand(by selector: Selector) {
         if emojiPicker?.handle(selector) == true { return }
         if selector == #selector(cancelOperation(_:)), !hasMarkedText(), onEscape?() == true { return }
-        super.doCommand(by: selector)
+        super.doCommand(by: paragraphCommand(for: selector) ?? selector)
+    }
+
+    /// Home and End go to the edge of the paragraph while writing. By default, macOS scrolls with
+    /// them, and selects with Shift. Other keys have the same commands, and keep them. If the user
+    /// has bound Home and End to something else, they do that.
+    private func paragraphCommand(for selector: Selector) -> Selector? {
+        guard isEditable, !hasMarkedText(), let pressedKey,
+              pressedKey.modifierFlags.isDisjoint(with: [.command, .option, .control])
+        else { return nil }
+        switch (pressedKey.specialKey, selector) {
+        case (.home, #selector(scrollToBeginningOfDocument(_:))): return #selector(moveToBeginningOfParagraph(_:))
+        case (.end, #selector(scrollToEndOfDocument(_:))): return #selector(moveToEndOfParagraph(_:))
+        case (.home, #selector(moveToBeginningOfDocumentAndModifySelection(_:))): return #selector(moveToBeginningOfParagraphAndModifySelection(_:))
+        case (.end, #selector(moveToEndOfDocumentAndModifySelection(_:))): return #selector(moveToEndOfParagraphAndModifySelection(_:))
+        default: return nil
+        }
     }
 
     open override func resignFirstResponder() -> Bool {

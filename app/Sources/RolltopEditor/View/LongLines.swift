@@ -103,6 +103,20 @@ final class LongLineContentStorage: NSTextContentStorage {
         return true
     }
 
+    /// The whole long line that `piece` is a part of, without and with its line break.
+    func longLine(around piece: NSTextRange) -> (text: NSTextRange, all: NSTextRange)? {
+        guard let place = offset(of: piece.location), let range = paragraphs.first(where: { NSLocationInRange(place, $0.range) })?.range,
+              let string = textStorage?.mutableString, let start = location(documentRange.location, offsetBy: range.location)
+        else { return nil }
+        var length = range.length
+        let breaks = [Char.lineFeed, Char.carriageReturn, Char.paragraphSeparator]
+        while length > 0, breaks.contains(string.character(at: range.location + length - 1)) { length -= 1 }
+        guard let textEnd = location(start, offsetBy: length), let end = location(start, offsetBy: range.length),
+              let text = NSTextRange(location: start, end: textEnd), let all = NSTextRange(location: start, end: end)
+        else { return nil }
+        return (text, all)
+    }
+
     private func offset(of location: NSTextLocation) -> Int? {
         let offset = offset(from: documentRange.location, to: location)
         return offset == NSNotFound ? nil : offset
@@ -185,4 +199,70 @@ private final class Piece: NSTextParagraph {
     // Without these, TextKit asks for the ends of a paragraph that only its own class knows.
     override var paragraphContentRange: NSTextRange? { elementRange }
     override var paragraphSeparatorRange: NSTextRange? { elementRange.flatMap { NSTextRange(location: $0.endLocation) } }
+}
+
+/// Moves the cursor by paragraph. TextKit alone would take each piece of a long line for one.
+final class LongLineNavigation: NSTextSelectionNavigation {
+    // It is weak in the navigation.
+    private let lines: Lines
+    private let byParagraph: NSTextSelectionNavigation
+
+    init(_ layout: NSTextLayoutManager) {
+        lines = Lines(layout)
+        byParagraph = NSTextSelectionNavigation(dataSource: lines)
+        super.init(dataSource: layout)
+    }
+
+    override func destinationSelection(
+        for selection: NSTextSelection, direction: Direction, destination: Destination, extending: Bool, confined: Bool
+    ) -> NSTextSelection? {
+        guard destination == .paragraph else {
+            return super.destinationSelection(for: selection, direction: direction, destination: destination, extending: extending, confined: confined)
+        }
+        return byParagraph.destinationSelection(for: selection, direction: direction, destination: destination, extending: extending, confined: confined)
+    }
+
+    /// The layout manager's answers, but with long lines whole.
+    private final class Lines: NSObject, NSTextSelectionDataSource {
+        private unowned let layout: NSTextLayoutManager
+
+        init(_ layout: NSTextLayoutManager) { self.layout = layout }
+
+        func enumerateSubstrings(
+            from location: NSTextLocation, options: NSString.EnumerationOptions,
+            using block: (String?, NSTextRange, NSTextRange?, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) {
+            let unit = options.rawValue & 0xFF
+            guard unit == NSString.EnumerationOptions.byParagraphs.rawValue || unit == NSString.EnumerationOptions.byLines.rawValue,
+                  let content = layout.textContentManager as? LongLineContentStorage
+            else { return layout.enumerateSubstrings(from: location, options: options, using: block) }
+            var last: NSTextRange?
+            layout.enumerateSubstrings(from: location, options: options.union(.substringNotRequired)) { _, range, enclosing, stop in
+                guard let line = content.longLine(around: range) else { return block(nil, range, enclosing, stop) }
+                // Once, and not for each piece.
+                if last != line.all { block(nil, line.text, line.all, stop) }
+                last = line.all
+            }
+        }
+
+        var documentRange: NSTextRange { layout.documentRange }
+
+        func textRange(for granularity: NSTextSelection.Granularity, enclosing location: NSTextLocation) -> NSTextRange? {
+            layout.textRange(for: granularity, enclosing: location)
+        }
+
+        func location(_ location: NSTextLocation, offsetBy offset: Int) -> NSTextLocation? { layout.location(location, offsetBy: offset) }
+
+        func offset(from: NSTextLocation, to: NSTextLocation) -> Int { layout.offset(from: from, to: to) }
+
+        func baseWritingDirection(at location: NSTextLocation) -> NSTextSelectionNavigation.WritingDirection { layout.baseWritingDirection(at: location) }
+
+        func enumerateCaretOffsetsInLineFragment(
+            at location: NSTextLocation, using block: (CGFloat, NSTextLocation, Bool, UnsafeMutablePointer<ObjCBool>) -> Void
+        ) { layout.enumerateCaretOffsetsInLineFragment(at: location, using: block) }
+
+        func lineFragmentRange(for point: CGPoint, inContainerAt location: NSTextLocation) -> NSTextRange? {
+            layout.lineFragmentRange(for: point, inContainerAt: location)
+        }
+    }
 }

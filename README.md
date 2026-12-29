@@ -374,7 +374,7 @@ Notes and letters are stored as Markdown, but the editor shows only formatted te
 
 Marks are normal text until the last one is typed. Then they become formatting, and ⌘Z right after that turns them back into text. Text like `2 * 3` stays as it is, and if other Markdown apps would take it for formatting, it's stored with a backslash.
 
-⌘B, ⌘I, ⌘U and ⇧⌘X (strikethrough) format the selection, the word at the cursor, or what is typed next. ⌘K adds a link, or changes or removes the one at the cursor. ⌘1 to ⌘3 make a heading and ⌘0 makes body text. The toolbar and its style menu have these too, and show what is on at the cursor. Backspace at the start of a heading, list item or quote first makes it a normal line.
+⌘B, ⌘I, ⌘U and ⇧⌘X (strikethrough) format the selection, the word at the cursor, or what is typed next. ⌘K adds a link, or changes or removes the one at the cursor. ⌘1 to ⌘3 make a heading and ⌘0 makes body text. The toolbar and its style menu have these too, and show what is on at the cursor. Backspace at the start of a heading, list item or quote first makes it a normal line. Home and End go to the beginning and end of the paragraph, and with Shift they select up to there.
 
 Copying puts formatted text on the pasteboard for other apps, and Markdown for Rolltop and plain text fields. Pasted Markdown becomes formatted text.
 

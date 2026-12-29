@@ -351,6 +351,30 @@ struct PerformanceTests {
         }
     }
 
+    @Test func homeAndEnd() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        for line in Self.hostileLines {
+            let note = try app.vault.createNote(parentId: nil, title: line.name, body: line.text).id
+            app.model.takeInSyncedChanges()
+            app.model.openNote(note)
+            try await app.settle()
+            let editor = try app.editor()
+            try app.moveCursor(to: 500_000)
+            try await app.settle()
+            for (name, modifiers) in [("Home and End", NSEvent.ModifierFlags.function), ("the same with Shift", [.function, .shift])] {
+                let keys = try [("\u{F72B}", 119), ("\u{F729}", 115)].map { key, code in
+                    try #require(NSEvent.keyEvent(
+                        with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0, windowNumber: 0, context: nil,
+                        characters: key, charactersIgnoringModifiers: key, isARepeat: false, keyCode: UInt16(code)
+                    ))
+                }
+                try await app.measure("\(name) in 1 MB, \(line.name)", limit: 20) { editor.keyDown(with: keys[$0 % 2]) }
+            }
+            app.model.closeNote()
+        }
+    }
+
     // MARK: Printing
 
     /// The pages of a note, and of 1 MB. The first two steps run off the main thread before the
