@@ -283,6 +283,27 @@ const tests: Record<string, (install: Install) => Promise<void>> = {
     await install.refuses(/downgrade/i);
   },
 
+  // Someone who opens the app in the disk image's window, without dragging it out first.
+  "can't update in the disk image, and says why": async (install) => {
+    await install.build("1.0.9");
+    await $`plutil -insert TestFolder -string ${install.folder} ${join(install.app, "Contents/Info.plist")}`;
+    await $`codesign --force --sign - ${install.app}`.quiet();
+    await install.publish("1.0.10");
+    const dmg = join(install.folder, "StandIn.dmg");
+    const volume = join(install.folder, "volume");
+    await $`${root}/scripts/make-dmg.sh ${install.app} ${dmg}`;
+    mkdirSync(volume);
+    await $`hdiutil attach -quiet -nobrowse -noautoopen -readonly -mountpoint ${volume} ${dmg}`;
+    try {
+      await $`open -g -n ${join(volume, "StandIn.app")}`;
+      await install.waitFor("refused 1003 StandIn can’t be updated because it was opened from a read-only", ["ready", "offered", "saved"]);
+      check(!requests.some((path) => path.startsWith(`/${install.name}/`)), "it looked for an update anyway");
+    } finally {
+      install.log();
+      await $`hdiutil detach -quiet -force ${volume}`;
+    }
+  },
+
   // What package-app.sh and build-site.sh stop before it is published.
   "the scripts stop a bad release": async (install) => {
     const fails = async (command: ReturnType<typeof $>, reason: RegExp) => {

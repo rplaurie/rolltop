@@ -48,6 +48,9 @@ scripts/licences.ts --check
 step "releases: versions, notes and GitHub releases, with a local remote"
 scripts/test-release.sh
 
+step "releases: the disk image, with a stand-in app"
+scripts/test-dmg.sh
+
 step "core: build static library and Swift bindings"
 scripts/build-core.sh
 

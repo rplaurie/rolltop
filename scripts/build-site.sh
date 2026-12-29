@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Adds the generated files to server/public, the folder the Worker serves: the
-# download page with the app's version and a link to the source code, its icons, the zipped
-# app, and the feed of updates. `cf` runs this before every dev, build and deploy.
+# download page with the app's version and a link to the source code, its icons, the disk
+# image that the page links to, and the zip and the feed for updates. `cf` runs this before
+# every dev, build and deploy.
 #
-# Fails if build/Rolltop-<version>.zip is missing, so a deploy can't publish a dead
+# Fails if build/Rolltop-<version>.dmg or .zip is missing, so a deploy can't publish a dead
 # download link. If there is a public key for updates, it also fails if installed apps
 # wouldn't accept build/appcast.xml and the zip. For local runs and tests,
 # ROLLTOP_WITHOUT_DOWNLOAD=1 allows the files to be missing.
@@ -13,27 +14,29 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 version="$(scripts/app-version.sh)"
+dmg="build/Rolltop-$version.dmg"
 zip="build/Rolltop-$version.zip"
 feed="build/appcast.xml"
 update_key="$(scripts/update-key.sh)"
 public="server/public"
 
+missing=()
+[[ -f "$dmg" ]] || missing+=("$dmg is missing, so the page's download link would be dead.")
+[[ -f "$zip" ]] || missing+=("$zip is missing, so installed apps couldn't update themselves.")
+[[ -z "$update_key" || -f "$feed" ]] || missing+=("$feed is missing, so installed apps would find no updates.")
+
 rm -rf "$public/download"
-if [[ -f "$zip" && ( -z "$update_key" || -f "$feed" ) ]]; then
+if ((${#missing[@]} == 0)); then
   mkdir "$public/download"
   if [[ -n "$update_key" ]]; then
     scripts/check-update.ts "$update_key" "$version" "$zip" "$feed"
     cp "$feed" "$public/download/"
   fi
-  cp "$zip" "$public/download/"
+  cp "$dmg" "$zip" "$public/download/"
 elif [[ "${ROLLTOP_WITHOUT_DOWNLOAD:-}" == 1 ]]; then
-  echo "warning: $zip or its update feed is missing, so the page's download link won't work." >&2
+  printf 'warning: %s\n' "${missing[@]}" >&2
 else
-  if [[ -f "$zip" ]]; then
-    echo "error: $feed is missing, so installed apps would find no updates." >&2
-  else
-    echo "error: $zip is missing, so the page's download link would be dead." >&2
-  fi
+  printf 'error: %s\n' "${missing[@]}" >&2
   echo "To package the app and then deploy, use: bun run publish" >&2
   echo "To only package it, use: scripts/package-app.sh" >&2
   echo "To run the Worker locally without the download, set ROLLTOP_WITHOUT_DOWNLOAD=1." >&2

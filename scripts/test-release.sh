@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Tests the scripts that the release workflow runs, in a temporary clone with a remote in the
-# next folder. A stand-in takes the place of `gh`, so nothing contacts GitHub.
+# Tests the scripts that the release workflow runs, and the one that puts the app on the
+# download page, in a temporary clone with a remote in the next folder. A stand-in takes the place of `gh`, so nothing contacts GitHub.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -74,8 +74,11 @@ version_is() { equal "$1" "$(scripts/release-version.sh | tr '\n' ' ')" "state=$
 package() {
   rm -rf "$temp/files"
   mkdir "$temp/files"
-  echo "the app $1" > "$temp/files/Rolltop-$1.zip"
-  (cd "$temp/files" && shasum -a 256 "Rolltop-$1.zip" > "Rolltop-$1.zip.sha256")
+  local name
+  for name in "Rolltop-$1.dmg" "Rolltop-$1.zip"; do
+    echo "the app $1 in $name" > "$temp/files/$name"
+    (cd "$temp/files" && shasum -a 256 "$name" > "$name.sha256")
+  done
 }
 release() { scripts/github-release.sh "$1" "$temp/files" 2>/dev/null; }
 
@@ -84,7 +87,8 @@ version_is "the first release has the repository's version" new 0.1.0
 package 0.1.0
 equal "the first release" "$(release 0.1.0)" "released=true"
 contains "its notes" "$(cat "$FAKE_RELEASES/v0.1.0/notes")" "The first release."
-[[ -f "$FAKE_RELEASES/v0.1.0/Rolltop-0.1.0.zip" && -f "$FAKE_RELEASES/v0.1.0/Rolltop-0.1.0.zip.sha256" ]] || fail "a file is missing"
+equal "its files" "$(cd "$FAKE_RELEASES/v0.1.0" && echo Rolltop*)" \
+  "Rolltop-0.1.0.dmg Rolltop-0.1.0.dmg.sha256 Rolltop-0.1.0.zip Rolltop-0.1.0.zip.sha256"
 git fetch --quiet --tags
 version_is "a run that is started again" released 0.1.0
 before="$(wc -l < "$FAKE_RELEASES.log")"
@@ -95,10 +99,12 @@ first="$(git rev-parse HEAD)"
 commit "Make *lists* faster & thank @someone in #12"
 commit "Fix <b>"
 version_is "the next version" new 0.1.1
-package 0.1.1
-echo "changed" >> "$temp/files/Rolltop-0.1.1.zip"
-fails release 0.1.1 >/dev/null
-[[ ! -d "$FAKE_RELEASES/v0.1.1" ]] || fail "a zip with another checksum was released"
+for file in dmg zip; do
+  package 0.1.1
+  echo "changed" >> "$temp/files/Rolltop-0.1.1.$file"
+  fails release 0.1.1 >/dev/null
+  [[ ! -d "$FAKE_RELEASES/v0.1.1" ]] || fail "a .$file with another checksum was released"
+done
 
 package 0.1.1
 FAKE_INTERRUPTED=1 fails release 0.1.1 >/dev/null
@@ -157,5 +163,22 @@ git rm --quiet server/migrations/0002.sql
 echo "create table c;" > server/migrations/0001.sql
 commit "Edit a migration"
 fails scripts/check-migrations.sh "$approved" >/dev/null
+
+# The download page. There is no key for updates here, so no feed is needed.
+version="$(scripts/app-version.sh)"
+mkdir -p build server/public
+cp "$root/app/Resources/AppIcon.icns" app/Resources/
+cp "$root/server/index.template.html" server/
+echo "the update" > "build/Rolltop-$version.zip"
+contains "a deploy with only a zip, as from before there were disk images" "$(fails scripts/build-site.sh)" \
+  "Rolltop-$version.dmg is missing"
+mv "build/Rolltop-$version.zip" "build/Rolltop-$version.dmg"
+contains "a deploy without a zip" "$(fails scripts/build-site.sh)" "Rolltop-$version.zip is missing"
+ROLLTOP_WITHOUT_DOWNLOAD=1 scripts/build-site.sh 2>/dev/null
+[[ ! -d server/public/download ]] || fail "a page without the download has a part of it"
+echo "the update" > "build/Rolltop-$version.zip"
+scripts/build-site.sh
+equal "the files for download" "$(cd server/public/download && echo *)" "Rolltop-$version.dmg Rolltop-$version.zip"
+contains "the link on the page" "$(cat server/public/index.html)" "href=\"/download/Rolltop-$version.dmg\""
 
 echo "ok      releases"

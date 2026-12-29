@@ -27,16 +27,24 @@
     <img class="icon" src="/icon-256.png" width="128" height="128" alt="">
     <h1>Rolltop</h1>
     <p>An app for writing notes, stored encrypted on your Mac.</p>
-    <p><a class="button" href="/download/Rolltop-{{version}}.zip">Download Rolltop</a></p>
+    <p><a class="button" href="/download/Rolltop-{{version}}.dmg">Download Rolltop</a></p>
     <p class="small">Version {{version}}. Apple silicon, macOS 15 or later.</p>
     <p class="small">Free software under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPL-3.0 licence</a>.{{source}}</p>
 
-    <!-- Until the app is notarized: then delete this section, and `section` in style.css. -->
+    <section class="small">
+      <h2>Installing it</h2>
+      <ol>
+        <li>Open the file you downloaded. In the window that appears, drag Rolltop onto the Applications folder. It can only update itself from there.</li>
+        <li>Eject the disk “Rolltop”: click the button next to its name in the Finder sidebar.</li>
+      </ol>
+    </section>
+
+    <!-- Until the app is notarized: then delete this section. -->
     <section class="small">
       <h2>Opening it the first time</h2>
       <p>Apple hasn’t checked Rolltop yet, so macOS blocks it at first. If you trust it:</p>
       <ol>
-        <li>Move Rolltop to your Applications folder and open it. When macOS shows a warning, click Done.</li>
+        <li>Open Rolltop from your Applications folder. When macOS shows a warning, click Done.</li>
         <li>Go to System Settings &gt; Privacy &amp; Security, scroll down and click Open Anyway. The button is there for about an hour after you try to open the app.</li>
       </ol>
     </section>

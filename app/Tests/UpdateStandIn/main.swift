@@ -1,10 +1,12 @@
 // The app that scripts/test-updates.ts updates, in place of Rolltop. It has Rolltop's
 // settings for Sparkle and quits the way Rolltop does, but has no windows and answers
-// Sparkle's questions itself. What happens goes to events.txt beside the app.
+// Sparkle's questions itself. What happens goes to events.txt beside the app, or in the folder
+// that TestFolder in Info.plist names.
 import AppKit
 import Sparkle
 
-private let folder = Bundle.main.bundleURL.deletingLastPathComponent()
+private let folder = (Bundle.main.object(forInfoDictionaryKey: "TestFolder") as? String)
+    .map { URL(filePath: $0) } ?? Bundle.main.bundleURL.deletingLastPathComponent()
 
 private func log(_ event: String) {
     let file = folder.appending(path: "events.txt")

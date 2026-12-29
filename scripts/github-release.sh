@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/github-release.sh <version> <folder with the zip and its checksum>
+# Usage: scripts/github-release.sh <version> <folder with the .dmg, the .zip and their checksums>
 #
 # Releases the current commit on GitHub. The release is a draft until all files are there, and
 # publishing it creates the tag, so there is never half a release. Does nothing if this commit
@@ -13,7 +13,6 @@ folder="$(cd "$2" && pwd)"
 cd "$(dirname "$0")/.."
 
 tag="v$version"
-zip="Rolltop-$version.zip"
 commit="$(git rev-parse HEAD)"
 
 # Prints the commit that the tag is on, on GitHub. Prints nothing if there is no such tag.
@@ -37,7 +36,11 @@ if ! git diff --quiet HEAD FETCH_HEAD -- .github/workflows; then
   exit
 fi
 
-(cd "$folder" && shasum -a 256 --check "$zip.sha256" >&2)
+files=()
+for name in "Rolltop-$version.dmg" "Rolltop-$version.zip"; do
+  (cd "$folder" && shasum -a 256 --check "$name.sha256" >&2)
+  files+=("$folder/$name" "$folder/$name.sha256")
+done
 
 notes="$(mktemp "${TMPDIR:-/tmp}/rolltop-notes.XXXXXX")"
 trap 'rm -f "$notes"' EXIT
@@ -48,7 +51,7 @@ if gh release view "$tag" >/dev/null 2>&1; then
   gh release delete "$tag" --yes >&2
 fi
 gh release create "$tag" --draft --target "$commit" --title "Rolltop $version" --notes-file "$notes" \
-  "$folder/$zip" "$folder/$zip.sha256" >&2
+  "${files[@]}" >&2
 gh release edit "$tag" --draft=false >&2
 
 if [[ "$(tagged)" != "$commit" ]]; then

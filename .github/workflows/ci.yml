@@ -97,13 +97,17 @@ jobs:
           [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           ROLLTOP_UNSIGNED_UPDATE=1 scripts/package-app.sh
           cd build
-          shasum -a 256 "Rolltop-$VERSION.zip" > "Rolltop-$VERSION.zip.sha256"
+          for file in "Rolltop-$VERSION.dmg" "Rolltop-$VERSION.zip"; do
+            shasum -a 256 "$file" > "$file.sha256"
+          done
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.version.outputs.state == 'new'
         with:
           name: app
-          path: build/Rolltop-*.zip*
+          path: |
+            build/Rolltop-*.dmg*
+            build/Rolltop-*.zip*
           if-no-files-found: error
           overwrite: true
           retention-days: 7
@@ -204,14 +208,14 @@ jobs:
           bun-version-file: server/package.json
           no-cache: true
 
-      - name: Get the released zip
+      - name: Get the released app
         if: steps.setup.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          gh release download "v$VERSION" --dir build --pattern "Rolltop-$VERSION.zip*"
-          (cd build && shasum -a 256 --check "Rolltop-$VERSION.zip.sha256")
+          gh release download "v$VERSION" --dir build --pattern "Rolltop-$VERSION.*"
+          (cd build && shasum -a 256 --check "Rolltop-$VERSION.dmg.sha256" "Rolltop-$VERSION.zip.sha256")
           [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           # Stops an old run that is started again from replacing a newer version. The same
           # version is fine: then this run finishes what an earlier one didn't.
