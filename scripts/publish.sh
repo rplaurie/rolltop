@@ -41,11 +41,13 @@ done
   "Then deploy it with: bun run deploy"
 
 # The files that scripts/set-version.sh changes.
-files=(core/Cargo.toml core/*/Cargo.toml core/Cargo.lock server/Cargo.lock)
-changes="$(git status --porcelain -- "${files[@]}")"
+files=(core/Cargo.toml core/Cargo.lock server/Cargo.lock)
+# Also the crates' own Cargo.toml: with other dependencies in there, the build would change the
+# lock files, and the release would commit that.
+changes="$(git status --porcelain -- "${files[@]}" 'core/*/Cargo.toml')"
 [[ -z "$changes" ]] || fail "these files have changes that aren't committed:" "$changes" \
   "Commit them. If they are only a new version, left by a publish that was killed, undo them with:" \
-  "  git restore --staged --worktree core/Cargo.toml 'core/*/Cargo.toml' core/Cargo.lock server/Cargo.lock"
+  "  git restore --staged --worktree ${files[*]}"
 git symbolic-ref --quiet HEAD >/dev/null || fail "no branch is checked out, so the new version couldn't be committed."
 
 # The new version. The address is the one that scripts/bundle-app.sh puts in the app.
@@ -97,12 +99,6 @@ stop_if_interrupted() { [[ -z "$interrupted" ]] || exit "$interrupted"; }
 
 scripts/set-version.sh "$version"
 stop_if_interrupted
-# From here on, only the files that it changed.
-changed=()
-for file in "${files[@]}"; do
-  cmp -s "$backup/$file" "$file" || changed+=("$file")
-done
-files=("${changed[@]}")
 
 scripts/package-app.sh
 stop_if_interrupted

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Tests scripts/publish.sh in a temporary repository. Stand-ins take the places of curl, bun
 # and scripts/package-app.sh, so nothing is downloaded, packaged or deployed. The version is
-# raised for real, by scripts/set-version.sh and Cargo.
+# raised for real, by scripts/set-version.sh. That is also tested with this project's own crates.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -60,9 +60,12 @@ members = ["rolltop-a", "rolltop-b"]
 
 [workspace.package]
 version = "0.1.2"
+
+[workspace.dependencies]
+rolltop-a = { path = "rolltop-a" }
 TOML
 printf '[package]\nname = "rolltop-a"\nversion.workspace = true\n' > core/rolltop-a/Cargo.toml
-printf '[package]\nname = "rolltop-b"\nversion.workspace = true\n\n[dependencies]\nrolltop-a = { version = "0.1.2", path = "../rolltop-a" }\n' > core/rolltop-b/Cargo.toml
+printf '[package]\nname = "rolltop-b"\nversion.workspace = true\n\n[dependencies]\nrolltop-a.workspace = true\n' > core/rolltop-b/Cargo.toml
 printf '[package]\nname = "rolltop-server"\nversion = "0.1.0"\n\n[dependencies]\nrolltop-a = { path = "../core/rolltop-a" }\n\n[workspace]\n' > server/Cargo.toml
 for folder in core server; do cargo update --quiet --offline --workspace --manifest-path "$folder/Cargo.toml"; done
 echo "a note" > notes.txt
@@ -106,7 +109,7 @@ unchanged() {
 committed() {
   equal "$what: the commit" "$(git log -1 --format=%s)" "Release $1"
   equal "$what: its files" "$(git show --format= --name-only | tr '\n' ' ')" \
-    "core/Cargo.lock core/Cargo.toml core/rolltop-b/Cargo.toml server/Cargo.lock "
+    "core/Cargo.lock core/Cargo.toml server/Cargo.lock "
   equal "$what: the version" "$(scripts/app-version.sh)" "$1"
   equal "$what: the tags" "$(git tag --points-at HEAD)" ""
 }
@@ -241,6 +244,13 @@ publish_fails
 steps ""
 unchanged "M  core/rolltop-a/Cargo.toml"
 
+begin "a lock file with changes that aren't committed"
+echo "# mine" >> server/Cargo.lock
+publish_fails
+said "server/Cargo.lock"
+steps ""
+unchanged " M server/Cargo.lock"
+
 begin "no branch"
 git checkout --quiet --detach
 publish_fails
@@ -251,9 +261,38 @@ begin "a commit that fails after the deploy"
 printf '#!/bin/sh\nexit 1\n' > .git/hooks/pre-commit
 chmod +x .git/hooks/pre-commit
 publish_fails
-said "git commit -m 'Release 0.1.3' -- core/Cargo.toml"
+said "git commit -m 'Release 0.1.3' -- core/Cargo.toml core/Cargo.lock server/Cargo.lock"
+equal "$what: the changes" "$(git status --porcelain)" " M core/Cargo.lock${nl} M core/Cargo.toml${nl} M server/Cargo.lock"
 equal "$what: the version" "$(scripts/app-version.sh)" 0.1.3
 rm .git/hooks/pre-commit
+
+# This project's crates, without their code. Raising the version may change nothing but that,
+# such as the version of a dependency. It gets by without the network and what Cargo has
+# downloaded; the check after it needs the latter.
+what="this project's crates"
+mkdir "$temp/project"
+cp -R "$root/scripts" "$temp/project"
+(cd "$root" && printf '%s\n' core/Cargo.lock server/Cargo.lock core/Cargo.toml core/*/Cargo.toml server/Cargo.toml) > "$temp/manifests"
+while read -r file; do
+  mkdir -p "$temp/project/$(dirname "$file")/src"
+  touch "$temp/project/$(dirname "$file")/src/lib.rs"
+  cp "$root/$file" "$temp/project/$file"
+done < "$temp/manifests"
+cd "$temp/project"
+old="$(scripts/app-version.sh)"
+CARGO_HOME="$temp/no-crates" CARGO_NET_OFFLINE=true scripts/set-version.sh 999.0.0 >/dev/null
+while read -r file; do
+  case "$file" in
+    core/Cargo.toml | */Cargo.lock) expected="< version = \"$old\"${nl}> version = \"999.0.0\"" ;;
+    *) expected="" ;;
+  esac
+  equal "$what: the changes in $file" "$(diff "$root/$file" "$file" | grep '^[<>]' | sort -u)" "$expected"
+done < "$temp/manifests"
+for folder in core server; do
+  cargo update --quiet --workspace --locked --offline --manifest-path "$folder/Cargo.toml" ||
+    fail "$what: Cargo wants another $folder/Cargo.lock"
+done
+cd "$temp/repository"
 
 contains "the command" "$(cat "$root/package.json")" '"publish": "scripts/publish.sh"'
 
