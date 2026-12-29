@@ -999,7 +999,11 @@ fn a_letter_waits_for_each_device_until_it_acknowledges() {
     let second = ada.add_mac(&keys(1));
     let mut letter = letter_to(&ada);
     letter.keys[1].kind = EnvelopeKind::Message;
+    let now = || std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let before = now();
     assert_eq!(bob.mac.send(&letter), Ok(SendResponse::Accepted));
+    // However long the test takes from here. The server may round its clock differently.
+    let sent = before - 1..=now() + 1;
 
     // One body for both.
     let bodies = || ada.mailbox_sql("SELECT hex(from_account), length(ciphertext) FROM bodies");
@@ -1019,8 +1023,7 @@ fn a_letter_waits_for_each_device_until_it_acknowledges() {
         // Its own key and not the other's.
         assert_eq!(waiting.ciphertext, key.ciphertext.clone().into());
         assert_eq!(waiting.body.as_ref(), Some(&letter.body));
-        let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
-        assert!((now - 60..=now + 1).contains(&waiting.sent_at));
+        assert!(sent.contains(&waiting.sent_at), "{sent:?}");
         received.push(waiting.id);
     }
 

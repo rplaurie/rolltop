@@ -640,9 +640,16 @@ fn an_account_is_limited_across_networks_until_its_owner_signs_in() {
         .unwrap();
     assert!(is_valid(&account.session));
 
+    // One attempt comes back every 36 seconds, so there can be some again by now.
+    let refused = loop {
+        let answer = try_sign_in(&account.identity);
+        if answer.is_err() {
+            break answer;
+        }
+    };
+    clock.advance(wait(refused));
+    move_to(new_address());
     // Signing in gives the account all its attempts back.
-    let seconds = wait(try_sign_in(&account.identity));
-    clock.advance(seconds);
     sign_in(&account.identity, PASSWORD).unwrap();
     for _ in 0..19 {
         try_sign_in(&account.identity).unwrap();
@@ -721,9 +728,12 @@ fn old_counters_are_deleted() {
     let clock = Clock::hold();
     try_sign_in(&new_identity()).unwrap();
     clock.advance(3601);
+    // More counters can get old after the request that deletes them, so this looks only for
+    // those that were old before it.
+    let now = &sql("SELECT unixepoch()")[0][0];
+    let old = format!("SELECT count(*) FROM rate_limits WHERE full_at <= {now}");
     try_sign_in(&new_identity()).unwrap();
-    let old = "SELECT count(*) FROM rate_limits WHERE full_at <= unixepoch() - 5";
-    assert_eq!(sql(old)[0][0], 0);
+    assert_eq!(sql(&old)[0][0], 0);
 }
 
 #[test]

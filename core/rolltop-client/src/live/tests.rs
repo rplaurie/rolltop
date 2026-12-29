@@ -231,7 +231,9 @@ fn quick_events_are_one_update() {
         thread::sleep(20 * MS);
         updates += mac.updates.try_iter().count();
     }
-    assert!((1..=4).contains(&updates), "{updates}");
+    // One every 400 ms at most. The loop can take longer than it should.
+    let most = started.elapsed().as_millis() as usize / 400 + 1;
+    assert!((1..=most).contains(&updates), "{updates}, not {most}");
 }
 
 #[test]
