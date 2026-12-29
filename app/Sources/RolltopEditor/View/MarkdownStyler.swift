@@ -114,6 +114,7 @@ final class Looks {
 
     private let style: EditorStyle
     private var rows: [Key: RowLook] = [:]
+    /// For a row that is only text.
     let paragraph: NSParagraphStyle
     private let base: RowLook
 
@@ -121,7 +122,8 @@ final class Looks {
         self.style = style
         let paragraph = NSMutableParagraphStyle()
         paragraph.lineHeightMultiple = style.lineHeightMultiple
-        paragraph.paragraphSpacing = (style.textSize * style.paragraphSpacing).rounded()
+        paragraph.paragraphSpacing = style.rowSpacing + style.spaceAroundParagraphs
+        paragraph.paragraphSpacingBefore = style.spaceAroundParagraphs
         self.paragraph = paragraph
         base = RowLook([.font: style.bodyFont, .foregroundColor: style.textColor, .paragraphStyle: paragraph])
     }
@@ -153,11 +155,20 @@ final class Looks {
         var indent = quoteIndent
         let decoration = RowDecoration(quoteDepth: min(block.quoteDepth, 8), quoteStep: (size * 1.1).rounded(), style: style)
         if block.quoteDepth > 0 { attributes[.foregroundColor] = style.quoteColor }
+        let isOnlyText = switch block.kind {
+        case .paragraph, .heading: block.quoteDepth == 0
+        case .item, .rule, .code: false
+        }
+        // The rows of a list or a quote stay together.
+        if !isOnlyText {
+            paragraph.paragraphSpacing = style.rowSpacing
+            paragraph.paragraphSpacingBefore = 0
+        }
 
         switch block.kind {
         case .paragraph: break
         case .heading(let level):
-            paragraph.paragraphSpacingBefore = (size * 0.25).rounded()
+            paragraph.paragraphSpacingBefore += (size * 0.25).rounded()
             attributes[.font] = style.headingFont(level: level)
         case .item(let marker, let spaces):
             let space = (" " as NSString).size(withAttributes: [.font: style.bodyFont]).width

@@ -88,6 +88,12 @@ struct PerformanceTests {
             try await app.measure("zoom a very long note, \(place)", limit: limit, runs: 6) {
                 app.settings.textSize = 18 + Double($0 % 2)
             }
+            let fonts = EditorFont.allCases.filter { $0 != app.settings.font }
+            try await app.measure("change its font, \(place)", limit: limit, runs: fonts.count) { app.settings.font = fonts[$0] }
+            try await app.measure("change its paragraph spacing, \(place)", limit: limit, runs: 8) {
+                app.settings.paragraphSpacing = ParagraphSpacing.allCases[$0 % 4]
+            }
+            app.settings.paragraphSpacing = .normal
         }
     }
 
@@ -112,6 +118,27 @@ struct PerformanceTests {
                 for mark in ["\n", "`", "`"] { editor.insertText(mark, replacementRange: editor.selectedRange()) }
             }) { _ in editor.insertText("`", replacementRange: editor.selectedRange()) }
         }
+    }
+
+    // MARK: Settings
+
+    @Test func openingSettings() async throws {
+        let app = try await TestApp(hasAccount: true)
+        defer { app.close() }
+        let mac = try #require(app.mac)
+        let export = ExportModel(app: mac.app, composer: mac.composer)
+        var window: NSWindow?
+        // It takes about 54 ms, and the goal is 50. macOS's tab bar causes 24 of them. The
+        // Account tab isn't part of it: SwiftUI makes it when it's chosen.
+        try await app.measure("open Settings", limit: 90, runs: 8, before: { _ in window?.close() }) { _ in
+            let view = SettingsView(settings: app.settings, account: mac.flow, export: export)
+            let new = NSWindow(contentRect: NSRect(x: -20_000, y: -20_000, width: 460, height: 300), styleMask: [.titled], backing: .buffered, defer: false)
+            new.isReleasedWhenClosed = false
+            new.contentView = NSHostingView(rootView: view)
+            new.orderBack(nil)
+            window = new
+        }
+        window?.close()
     }
 
     // MARK: In the background

@@ -375,7 +375,7 @@ Tables, strikethrough, footnotes and HTML other than `<u>` have no formatting, s
 
 ## Accounts
 
-Writing notes needs no account. Settings, and the Account menu in the Rolltop menu, open a window for signing up, signing in, changing the password and signing out. Its text grows with the notes' text size.
+Writing notes needs no account. The Account tab of Settings, and the Account menu in the Rolltop menu, open a window for signing up, signing in, changing the password and signing out. Its text grows with the notes' text size.
 
 Signing up shows the recovery key before the account exists, and asks for three of its words before creating the account. Closing the window or quitting before that creates nothing. The words are only ever in memory, unless the user copies or prints them.
 
@@ -415,7 +415,7 @@ A letter is encrypted once, with a random key of its own, and the server stores 
 
 ## Export
 
-"Export Everything…" in Settings saves all notes and letters as Markdown files in one .zip file. It works without an account and offline, but not while the notes are locked. **The file isn't encrypted**, which the app says first: anyone who gets it can read it.
+"Export Everything…" in the Account tab of Settings saves all notes and letters as Markdown files in one .zip file. It works without an account and offline, but not while the notes are locked. **The file isn't encrypted**, which the app says first: anyone who gets it can read it.
 
 - `Notes/` has the notes in their folders, also the empty ones, each exactly as it is stored. The files have the notes' dates.
 - `Inbox/` and `Sent/` have the letters, with whom they are from or to and when above the text. Letters that haven't been sent yet are in `Sent/`, marked "(not sent)", also those of an account that has been signed out of.
@@ -476,7 +476,16 @@ The random id of the account that the notes were last used with stays in `UserDe
 
 Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.
 
-The font, text size, theme and sort order are ordinary preferences, saved in `UserDefaults`.
+The theme, font, text size, paragraph spacing and sort order are ordinary preferences, saved in `UserDefaults`.
+
+## Settings
+
+Settings has two tabs. Changes apply at once, also to open notes and letters.
+
+- **Formatting:** theme, font, text size and paragraph spacing. The spacing is a multiple of the text size. It goes between paragraphs and around lists, quotes and code, but not between their rows. "Normal" is the default.
+- **Account:** the account, [the lock](#the-lock) with Touch ID, and the [export](#export).
+
+[`EditorFont`](app/Sources/RolltopEditor/Appearance/EditorFont.swift) lists the fonts. To add one, put its four files and its licence in a folder in `Resources/Fonts`, and add it there, in `scripts/licences.ts` and [below](#third-party-data).
 
 ## Licence
 
@@ -492,7 +501,7 @@ When the repository has a public address, fill in `repository` in `core/Cargo.to
 
 ## Third-party data
 
-The writing fonts in `app/Sources/RolltopEditor/Resources/Fonts` are unmodified files from their official releases, in regular, italic, bold and bold italic. Each is under the SIL Open Font License 1.1; the licence sits next to the font files and also ships inside the app.
+The writing fonts in `app/Sources/RolltopEditor/Resources/Fonts` are unmodified files from their official releases or repositories, in regular, italic, bold and bold italic. Each is under the SIL Open Font License 1.1; the licence sits next to the font files and also ships inside the app.
 
 | Font | Release |
 |---|---|
@@ -500,6 +509,13 @@ The writing fonts in `app/Sources/RolltopEditor/Resources/Fonts` are unmodified 
 | Inter, © The Inter Project Authors | [inter v4.1](https://github.com/rsms/inter/releases/tag/v4.1) (TTF, from `extras`) |
 | IBM Plex Sans, © IBM Corp. | [@ibm/plex-sans 1.3.6](https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-sans%401.3.6) (OTF) |
 | IBM Plex Mono, © IBM Corp. | [@ibm/plex-mono 2.5.0](https://github.com/IBM/plex/releases/tag/%40ibm%2Fplex-mono%402.5.0) (OTF) |
+| Literata, © The Literata Project Authors | [literata 3.103](https://github.com/googlefonts/literata/releases/tag/3.103) (TTF) |
+| Atkinson Hyperlegible Next, © The Atkinson Hyperlegible Next Project Authors | [atkinson-hyperlegible-next, commit 7925f50](https://github.com/googlefonts/atkinson-hyperlegible-next/tree/7925f50f649b3813257faf2f4c0b381011f434f1/fonts/otf) (OTF) |
+| JetBrains Mono, © The JetBrains Mono Project Authors | [JetBrainsMono 2.304](https://github.com/JetBrains/JetBrainsMono/releases/tag/v2.304) (TTF, "NL": without ligatures) |
+| Courier Prime, © The Courier Prime Project Authors | [CourierPrime, commit 7fd585a](https://github.com/quoteunquoteapps/CourierPrime/tree/7fd585a2dd4c1612c79b3308e300923d1c13df93/fonts/ttf) (TTF) |
+| OpenDyslexic, © Abbie Gonzalez | [opendyslexic 0.91.12](https://github.com/antijingoist/opendyslexic/releases/tag/v0.91.12) (OTF) |
+
+New York and Charter are fonts of macOS. The app uses them from there and doesn't contain them.
 
 The download page uses the regular and bold WOFF2 files from the same Source Serif 4 release, also unmodified. They and their licence are in `server/public/fonts`.
 

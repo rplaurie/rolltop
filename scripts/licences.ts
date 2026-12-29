@@ -73,6 +73,11 @@ const lists = [
       { name: "Inter (font)", licence: ofl, url: "https://github.com/rsms/inter", texts: [read(`${fonts}/Inter/LICENSE.txt`)] },
       { name: "IBM Plex Sans (font)", licence: ofl, url: "https://github.com/IBM/plex", texts: [read(`${fonts}/IBMPlexSans/LICENSE.txt`)] },
       { name: "IBM Plex Mono (font)", licence: ofl, url: "https://github.com/IBM/plex", texts: [read(`${fonts}/IBMPlexMono/LICENSE.txt`)] },
+      { name: "Literata (font)", licence: ofl, url: "https://github.com/googlefonts/literata", texts: [read(`${fonts}/Literata/LICENSE.txt`)] },
+      { name: "Atkinson Hyperlegible Next (font)", licence: ofl, url: "https://github.com/googlefonts/atkinson-hyperlegible-next", texts: [read(`${fonts}/AtkinsonHyperlegibleNext/LICENSE.txt`)] },
+      { name: "JetBrains Mono (font)", licence: ofl, url: "https://github.com/JetBrains/JetBrainsMono", texts: [read(`${fonts}/JetBrainsMonoNL/LICENSE.txt`)] },
+      { name: "Courier Prime (font)", licence: ofl, url: "https://github.com/quoteunquoteapps/CourierPrime", texts: [read(`${fonts}/CourierPrime/LICENSE.txt`)] },
+      { name: "OpenDyslexic (font)", licence: ofl, url: "https://github.com/antijingoist/opendyslexic", texts: [read(`${fonts}/OpenDyslexic/LICENSE.txt`)] },
       {
         name: "gemoji (emoji shortcodes)",
         licence: "MIT",

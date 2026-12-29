@@ -21,7 +21,37 @@ public enum Theme: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The font, text size and theme, saved in `UserDefaults`.
+/// How much space there is between paragraphs. The raw values are saved in the user's settings,
+/// so don't change them.
+public enum ParagraphSpacing: String, CaseIterable, Identifiable, Sendable {
+    case none
+    case normal
+    case wide
+    case roomy
+
+    public var id: Self { self }
+
+    public var name: String {
+        switch self {
+        case .none: "None"
+        case .normal: "Normal"
+        case .wide: "Wide"
+        case .roomy: "Roomy"
+        }
+    }
+
+    /// As a multiple of the text size.
+    var multiple: CGFloat {
+        switch self {
+        case .none: 0
+        case .normal: EditorStyle.standardParagraphSpacing
+        case .wide: 0.5
+        case .roomy: 1
+        }
+    }
+}
+
+/// The font, text size, paragraph spacing and theme, saved in `UserDefaults`.
 @MainActor
 @Observable
 public final class AppearanceSettings {
@@ -31,6 +61,7 @@ public final class AppearanceSettings {
     private enum Key {
         static let font = "editorFont"
         static let textSize = "editorTextSize"
+        static let paragraphSpacing = "editorParagraphSpacing"
         static let theme = "theme"
     }
 
@@ -53,6 +84,14 @@ public final class AppearanceSettings {
         }
     }
 
+    public var paragraphSpacing: ParagraphSpacing {
+        didSet {
+            guard paragraphSpacing != oldValue else { return }
+            defaults.set(paragraphSpacing.rawValue, forKey: Key.paragraphSpacing)
+            updateStyle()
+        }
+    }
+
     public var theme: Theme {
         didSet {
             guard theme != oldValue else { return }
@@ -61,7 +100,7 @@ public final class AppearanceSettings {
         }
     }
 
-    /// The editor's look with the chosen font and size. The theme isn't part of
+    /// The editor's look with the chosen font, size and spacing. The theme isn't part of
     /// it: the colours follow the app's appearance by themselves.
     public private(set) var editorStyle: EditorStyle
 
@@ -76,10 +115,12 @@ public final class AppearanceSettings {
         self.setAppearance = setAppearance
         let font = defaults.string(forKey: Key.font).flatMap(EditorFont.init) ?? .standard
         let textSize = (defaults.object(forKey: Key.textSize) as? Double).map(Self.validTextSize) ?? Self.standardTextSize
+        let paragraphSpacing = defaults.string(forKey: Key.paragraphSpacing).flatMap(ParagraphSpacing.init) ?? .normal
         self.font = font
         self.textSize = textSize
+        self.paragraphSpacing = paragraphSpacing
         theme = defaults.string(forKey: Key.theme).flatMap(Theme.init) ?? .system
-        editorStyle = EditorStyle(typeface: font, textSize: textSize)
+        editorStyle = EditorStyle(typeface: font, textSize: textSize, paragraphSpacing: paragraphSpacing.multiple)
     }
 
     /// Gives every window, menu and alert the chosen theme. Call at launch; after
@@ -89,7 +130,7 @@ public final class AppearanceSettings {
     }
 
     private func updateStyle() {
-        editorStyle = EditorStyle(typeface: font, textSize: textSize)
+        editorStyle = EditorStyle(typeface: font, textSize: textSize, paragraphSpacing: paragraphSpacing.multiple)
     }
 
     private static func validTextSize(_ size: Double) -> Double {

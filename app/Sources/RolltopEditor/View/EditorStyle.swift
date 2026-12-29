@@ -23,12 +23,15 @@ public struct EditorStyle: Equatable {
     /// The distance between lines, as a multiple of the text size. It's the same
     /// for every font, whatever line height the font itself asks for.
     public var lineHeight: CGFloat
-    /// Space after each paragraph, as a multiple of the body size.
+    /// Space between paragraphs, as a multiple of the body size. The rows of lists, quotes and
+    /// code get at most `standardParagraphSpacing`, so that they stay together.
     public var paragraphSpacing: CGFloat
     /// The text column's width, in average characters of the body font.
     public var columnWidth: CGFloat
     public var minimumHorizontalInset: CGFloat
     public var verticalInset: CGFloat
+
+    public static let standardParagraphSpacing: CGFloat = 0.15
 
     let bodyFont: NSFont
     /// The width of an average character of the body font.
@@ -48,7 +51,7 @@ public struct EditorStyle: Equatable {
         backgroundColor: NSColor = Palette.paper,
         headingScales: [CGFloat] = [1.6, 1.3, 1.12],
         lineHeight: CGFloat = 1.65,
-        paragraphSpacing: CGFloat = 0.15,
+        paragraphSpacing: CGFloat = standardParagraphSpacing,
         columnWidth: CGFloat = 70,
         minimumHorizontalInset: CGFloat = 24,
         verticalInset: CGFloat = 48
@@ -93,15 +96,24 @@ public struct EditorStyle: Equatable {
         return typeface.font(face, size: font.pointSize)
     }
 
-    /// Code is set in the monospaced font whatever the text's is. That looks larger than others.
+    /// The space after every row of text.
+    var rowSpacing: CGFloat { (textSize * min(paragraphSpacing, Self.standardParagraphSpacing)).rounded() }
+
+    /// The rest of the space between paragraphs: this much above and below each of them. That
+    /// way there is some around a list too, and a row's look doesn't depend on its neighbours.
+    var spaceAroundParagraphs: CGFloat { (textSize * max(0, paragraphSpacing - Self.standardParagraphSpacing) / 2).rounded() }
+
+    /// Code is set in a monospaced font: the text's own, or one that goes with all others. That
+    /// one looks larger than they do.
     private static let codeScale: CGFloat = 0.88
 
     var codeFont: NSFont { codeFont(for: bodyFont) }
 
     /// The font for code between text in `font`.
     func codeFont(for font: NSFont, bold: Bool = false, italic: Bool = false) -> NSFont {
-        let size = typeface == .plexMono ? font.pointSize : (font.pointSize * Self.codeScale * 2).rounded() / 2
-        return EditorFont.plexMono.font(EditorFont.Face(bold: bold, italic: italic), size: size)
+        let isMonospaced = typeface.kind == .monospaced
+        let size = isMonospaced ? font.pointSize : (font.pointSize * Self.codeScale * 2).rounded() / 2
+        return (isMonospaced ? typeface : .plexMono).font(EditorFont.Face(bold: bold, italic: italic), size: size)
     }
 
     /// Lines of code are a bit closer than others.

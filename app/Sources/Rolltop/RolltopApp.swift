@@ -88,7 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     let updates = AppUpdates()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
-        EditorFont.registerAll()
+        Task.detached(priority: .utility) { EditorFont.registerAll() }
         // Before the first window shows, so it never flashes the other theme.
         settings.applyTheme()
     }

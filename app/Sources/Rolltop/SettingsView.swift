@@ -2,23 +2,51 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The Settings window: font, text size, theme, account and export. Changes apply at once.
+/// The Settings window. Changes apply at once. The window is as high as the open tab.
 struct SettingsView: View {
-    @Bindable var settings: AppearanceSettings
+    let settings: AppearanceSettings
     let account: AccountFlow
     let export: ExportModel
 
     var body: some View {
-        Form {
-            Picker("Font", selection: $settings.font) {
-                ForEach(EditorFont.allCases) { font in
-                    Text(font.name)
-                        .font(Font(font.font(size: 15)))
-                        .tag(font)
-                }
+        TabView {
+            Tab("Formatting", systemImage: "textformat") {
+                FormattingSettings(settings: settings).settingsTab()
             }
-            .pickerStyle(.radioGroup)
+            Tab("Account", systemImage: "person.crop.circle") {
+                AccountTab(account: account, export: export).settingsTab()
+            }
+        }
+    }
+}
+
+extension View {
+    /// The margins, width and background of a tab in Settings.
+    func settingsTab() -> some View {
+        padding(24)
+            .frame(width: 460)
+            .fixedSize()
+            .containerBackground(Color(nsColor: Palette.paper), for: .window)
+            .toolbarBackground(.hidden, for: .windowToolbar)
+    }
+}
+
+/// How notes and letters look.
+struct FormattingSettings: View {
+    @Bindable var settings: AppearanceSettings
+
+    var body: some View {
+        Form {
+            Picker("Theme", selection: $settings.theme) {
+                Text("System").tag(Theme.system)
+                Text("Light").tag(Theme.light)
+                Text("Dark").tag(Theme.dark)
+            }
+            .pickerStyle(.segmented)
             .padding(.bottom, 12)
+
+            LabeledContent("Font") { FontPicker(selection: $settings.font) }
+                .padding(.bottom, 12)
 
             LabeledContent("Text size") {
                 HStack {
@@ -34,32 +62,37 @@ struct SettingsView: View {
             }
             .padding(.bottom, 12)
 
-            Picker("Theme", selection: $settings.theme) {
-                Text("System").tag(Theme.system)
-                Text("Light").tag(Theme.light)
-                Text("Dark").tag(Theme.dark)
+            Picker("Paragraph spacing", selection: $settings.paragraphSpacing) {
+                ForEach(ParagraphSpacing.allCases) { Text($0.name).tag($0) }
             }
             .pickerStyle(.segmented)
+        }
+        // So that the list of fonts opens at once. The window doesn't wait for it.
+        .task(priority: .utility) {
+            await Task.detached { EditorFont.preload(size: FontPicker.textSize) }.value
+        }
+    }
+}
 
-            Divider().padding(.vertical, 12)
+/// The account, the lock and the export.
+struct AccountTab: View {
+    let account: AccountFlow
+    let export: ExportModel
 
+    var body: some View {
+        Form {
             LabeledContent("Account") { AccountSettings(flow: account) }
 
             // Not while the notes can't be opened: then it may not be known.
             if account.account.signedInName != nil || account.account.isLockOn || account.account.isLockOff {
+                Divider().padding(.vertical, 12)
                 LabeledContent("Lock") { LockSettings(flow: account) }
-                    .padding(.top, 12)
             }
 
             Divider().padding(.vertical, 12)
 
             LabeledContent("Export") { ExportSettings(model: export) }
         }
-        .padding(24)
-        .frame(width: 420)
-        .fixedSize()
-        .containerBackground(Color(nsColor: Palette.paper), for: .window)
-        .toolbarBackground(.hidden, for: .windowToolbar)
     }
 }
 
