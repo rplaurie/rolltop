@@ -605,6 +605,9 @@ private final class TestApp {
                 type()
                 #expect(save?() ?? model.save())
             }
+            try await measure("press Return in \(name), \(place)", limit: typing, runs: 12, location: location) { _ in
+                editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            }
         }
     }
 }

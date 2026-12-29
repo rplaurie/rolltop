@@ -342,6 +342,18 @@ open class MarkdownTextView: NSTextView {
         updateColumn()
     }
 
+    /// While AppKit lays out the end of a text that doesn't fit in the window, it can make the view
+    /// higher, by the space below the last paragraph. That leaves it without a range of visible
+    /// text, so it takes the cursor's row for one that isn't on screen, and hides the cursor until
+    /// something else changes. Once more is enough, because the height is right then.
+    open override func layout() {
+        super.layout()
+        guard let visible = textLayoutManager?.textViewportLayoutController.viewportRange, visible.isEmpty,
+              textStorage?.length ?? 0 > 0
+        else { return }
+        super.layout()
+    }
+
     /// The width of the text column: about `columnWidth` characters, if they fit.
     private func columnWidth(in width: CGFloat) -> CGFloat {
         let style = editorStyle
