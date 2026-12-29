@@ -39,9 +39,19 @@ let package = Package(
         // The app's view models: the vault's folders and notes, autosave, and
         // opening the vault with its Keychain key.
         .target(name: "RolltopNotes", dependencies: ["RolltopCore", "RolltopEditor"]),
+        // Installs updates. The checksum is the one in Sparkle's own Package.swift for that
+        // release. After changing it, copy its LICENSE to licences/Sparkle.txt and run
+        // `bun run licences`.
+        .binaryTarget(
+            name: "Sparkle",
+            url: "https://github.com/sparkle-project/Sparkle/releases/download/2.11.1/Sparkle-for-Swift-Package-Manager.zip",
+            checksum: "a2117a9371eae8058cee212525e16c0613b553ab068e66e70642e3b0a3ef9628"
+        ),
         .executableTarget(
             name: "Rolltop",
-            dependencies: ["RolltopCore", "RolltopEditor", "RolltopNotes"]
+            dependencies: ["RolltopCore", "RolltopEditor", "RolltopNotes", "Sparkle"],
+            // Where scripts/embed-sparkle.sh puts Sparkle.framework.
+            linkerSettings: [.unsafeFlags(["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"])]
         ),
         .testTarget(
             name: "RolltopCoreTests",

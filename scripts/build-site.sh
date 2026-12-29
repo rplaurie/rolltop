@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
 # Adds the generated files to server/public, the folder the Worker serves: the
-# download page with the app's version and a link to the source code, its icons, and the zipped app. `cf` runs this
-# before every dev, build and deploy.
+# download page with the app's version and a link to the source code, its icons, the zipped
+# app, and the feed of updates. `cf` runs this before every dev, build and deploy.
 #
 # Fails if build/Rolltop-<version>.zip is missing, so a deploy can't publish a dead
-# download link. For local runs and tests, ROLLTOP_WITHOUT_DOWNLOAD=1 allows it.
+# download link. If there is a public key for updates, it also fails if installed apps
+# wouldn't accept build/appcast.xml and the zip. For local runs and tests,
+# ROLLTOP_WITHOUT_DOWNLOAD=1 allows the files to be missing.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -12,16 +14,26 @@ cd "$root"
 
 version="$(scripts/app-version.sh)"
 zip="build/Rolltop-$version.zip"
+feed="build/appcast.xml"
+update_key="$(scripts/update-key.sh)"
 public="server/public"
 
 rm -rf "$public/download"
-if [[ -f "$zip" ]]; then
+if [[ -f "$zip" && ( -z "$update_key" || -f "$feed" ) ]]; then
   mkdir "$public/download"
+  if [[ -n "$update_key" ]]; then
+    scripts/check-update.ts "$update_key" "$version" "$zip" "$feed"
+    cp "$feed" "$public/download/"
+  fi
   cp "$zip" "$public/download/"
 elif [[ "${ROLLTOP_WITHOUT_DOWNLOAD:-}" == 1 ]]; then
-  echo "warning: $zip is missing, so the page's download link won't work." >&2
+  echo "warning: $zip or its update feed is missing, so the page's download link won't work." >&2
 else
-  echo "error: $zip is missing, so the page's download link would be dead." >&2
+  if [[ -f "$zip" ]]; then
+    echo "error: $feed is missing, so installed apps would find no updates." >&2
+  else
+    echo "error: $zip is missing, so the page's download link would be dead." >&2
+  fi
   echo "To package the app and then deploy, use: bun run publish" >&2
   echo "To only package it, use: scripts/package-app.sh" >&2
   echo "To run the Worker locally without the download, set ROLLTOP_WITHOUT_DOWNLOAD=1." >&2

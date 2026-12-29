@@ -23,6 +23,7 @@ struct RolltopApp: App {
         .defaultSize(width: 1100, height: 720)
         .commands {
             AboutCommands()
+            UpdateCommands(updates: appDelegate.updates)
             AccountCommands(flow: appDelegate.account, sync: appDelegate.sync, lockNow: appDelegate.lockNow)
             NotesCommands(app: appDelegate.app)
             LetterCommands(app: appDelegate.app, parts: appDelegate.letterParts)
@@ -79,6 +80,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hasReplied = false
     let settings = AppearanceSettings()
     let focusMode = FocusMode()
+    let updates = AppUpdates()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
         EditorFont.registerAll()
@@ -99,6 +101,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             // The session is sealed with the vault's key.
             account.restore()
         }
+        updates?.start()
     }
 
     /// Call this before the account is restored, which starts the first sync.
@@ -143,6 +146,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         true
     }
 
+    /// Installing an update goes through here too: Sparkle asks the app to quit, and installs
+    /// nothing while it doesn't.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
         guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app.notes) else { return .terminateCancel }

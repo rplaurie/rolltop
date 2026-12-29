@@ -14,7 +14,7 @@ cd "$root"
 scripts/build-core.sh
 
 # As in scripts/test.sh.
-flags=(--package-path app --scratch-path app/.build/performance -c release -Xswiftc -enable-testing)
+flags=(--disable-keychain --package-path app --scratch-path app/.build/performance -c release -Xswiftc -enable-testing)
 dev_dir="$(xcode-select -p 2>/dev/null || true)"
 if [[ "$dev_dir" == */CommandLineTools ]]; then
   frameworks="$dev_dir/Library/Developer/Frameworks"

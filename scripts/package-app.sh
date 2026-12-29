@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Builds the app and zips it into build/Rolltop-<version>.zip, where
 # scripts/build-site.sh picks it up for the download page.
+#
+# If there is a public key for updates, this also writes build/appcast.xml, the feed that
+# offers the zip to installed apps. That takes the private key, in the login keychain.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -14,8 +17,20 @@ fi
 
 scripts/bundle-app.sh
 
-zip="build/Rolltop-$(scripts/app-version.sh).zip"
-rm -f build/Rolltop-*.zip
-ditto -c -k --keepParent build/Rolltop.app "$zip"
+version="$(scripts/app-version.sh)"
+zip="build/Rolltop-$version.zip"
+feed="build/appcast.xml"
+update_key="$(scripts/update-key.sh)"
+if [[ -n "$update_key" ]]; then
+  feed_url="$(plutil -extract SUFeedURL raw build/Rolltop.app/Contents/Info.plist)"
+  scripts/check-version.sh "$version" "$feed_url"
+fi
+rm -f build/Rolltop-*.zip "$feed"
+if [[ -n "$update_key" ]]; then
+  scripts/make-update.sh build/Rolltop.app "$zip" "$feed"
+else
+  ditto -c -k --sequesterRsrc --keepParent build/Rolltop.app "$zip"
+  echo "There is no app/Resources/update-key.txt, so this version can't update itself."
+fi
 
 echo "Packaged $root/$zip"

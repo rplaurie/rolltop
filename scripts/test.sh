@@ -49,7 +49,10 @@ step "core: build static library and Swift bindings"
 scripts/build-core.sh
 
 step "app: swift build"
-swift build --package-path app
+swift build --disable-keychain --package-path app
+
+step "app: updates, with a stand-in app and a local feed"
+scripts/test-updates.ts
 
 step "app: swift test"
 # With only the Command Line Tools installed, Swift Testing is present but not on
@@ -66,6 +69,6 @@ if [[ "$dev_dir" == */CommandLineTools ]]; then
   )
 fi
 # With a local server, for the tests of the account window.
-scripts/test-server.sh swift test --package-path app ${swift_test_flags[@]+"${swift_test_flags[@]}"}
+scripts/test-server.sh swift test --disable-keychain --package-path app ${swift_test_flags[@]+"${swift_test_flags[@]}"}
 
 step "All tests passed"

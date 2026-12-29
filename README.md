@@ -34,11 +34,12 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build` and `swift test` for the app. CI runs the same script. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build`, the tests of updates and `swift test` for the app. CI runs the same script. |
 | `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. |
 | `scripts/test-performance.sh` | Measures how long the app takes to answer in a vault with 5,000 notes, and fails if something takes longer than its limit. `scripts/test.sh` doesn't run it, because the times are right only on a Mac that isn't busy. [AGENTS.md](AGENTS.md) has the rules that keep the app fast. |
-| `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. |
-| `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. |
+| `scripts/test-updates.ts` | Runs only the tests of [updates](#updates), after a `swift build`: a small app without windows takes Rolltop's place and updates itself from a local feed, with a made-up key. |
+| `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. Add `--disable-keychain` to that: otherwise SwiftPM looks for a GitHub password in your keychain when it downloads Sparkle. |
+| `scripts/package-app.sh` | Builds the app, then zips it into `build/Rolltop-<version>.zip` for the download page. The version comes from `core/Cargo.toml`. With a [key for updates](#updates), it also signs the zip and writes the update feed, `build/appcast.xml`. |
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
 | `cd server && bunx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. Accounts need [two more steps](#accounts-in-cf-dev). |
 
@@ -63,7 +64,7 @@ Rate limits apply here too, such as 20 sign-ins an hour. To clear them, send ano
 
 The Worker is served only at `rolltop.infopanel.org`. `server/cloudflare.config.ts` describes it: name, domain, database and Durable Objects. `server/wrangler.config.ts` holds only the build command, which `cf` runs before each build, and the folder of static files.
 
-The Worker also serves the download page at `/`. The page is `server/index.template.html`, and its other files are in `server/public/`. `scripts/build-site.sh`, part of the build command, adds the version, the icons and the zipped app. API routes in `server/src/lib.rs` always win over files, and unknown paths get `404.html`.
+The Worker also serves the download page at `/`. The page is `server/index.template.html`, and its other files are in `server/public/`. `scripts/build-site.sh`, part of the build command, adds the version, the icons, the zipped app and the update feed. API routes in `server/src/lib.rs` always win over files, and unknown paths get `404.html`.
 
 For the first deploy, use the Cloudflare account that has the `infopanel.org` zone. `rolltop.infopanel.org` must not already have a CNAME record.
 
@@ -104,7 +105,7 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
 7. Turn on accounts, as described below. Until then, only the download page works.
 
-Later deploys need only `bun run publish`. To release a new version, change `version` in `core/Cargo.toml` first. `bun run deploy` is enough if the app hasn't changed, but it can't tell when the zip is older than the code.
+Later deploys need only `bun run publish`. To release a new version, follow [Release an update](#release-an-update). `bun run deploy` is enough if the app hasn't changed, but it can't tell when the zip is older than the code.
 
 Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database. `bunx cf d1 migrations list <uuid>` shows those that haven't been applied.
 
@@ -152,6 +153,65 @@ Do this once, from the repository root:
    ```sh
    rm ~/rolltop-secrets.env
    ```
+
+## Updates
+
+Rolltop updates itself with [Sparkle](https://sparkle-project.org), once there is a key to sign updates with. "Check for Updates…" in the Rolltop menu looks for a new version. At the second launch, Sparkle asks whether it may also look once a day. Until the user agrees, the app sends nothing. A check asks the Worker for `/download/appcast.xml` and says only which version of Rolltop and Sparkle asks.
+
+The public key is in `app/Resources/update-key.txt`, and only there. Without that file, the app is built without updating and has no menu item. The private key is only in the login keychain of whoever releases. Apps accept an update only if that key has signed both the feed and the zip, and if the version isn't older. `scripts/embed-sparkle.sh` has the settings and the reasons for them.
+
+### Make the key
+
+Do this once, from the repository root:
+
+1. Build the app, which also downloads Sparkle's tools:
+
+   ```sh
+   bun run build
+   ```
+
+2. Make the key. It goes into your login keychain as "Private key for signing Sparkle updates":
+
+   ```sh
+   app/.build/artifacts/app/Sparkle/bin/generate_keys
+   ```
+
+3. Save a copy of the private key in your password manager, and then delete the file:
+
+   ```sh
+   (umask 077 && app/.build/artifacts/app/Sparkle/bin/generate_keys -x ~/rolltop-update-key.txt)
+   rm ~/rolltop-update-key.txt
+   ```
+
+   **If this key is lost, installed apps can't be updated any more.** Everyone then has to download Rolltop again by hand. Whoever else gets it, and can also change what the Worker serves, can install anything on users' Macs.
+
+4. Write the public key to its file, and commit that file:
+
+   ```sh
+   app/.build/artifacts/app/Sparkle/bin/generate_keys -p > app/Resources/update-key.txt
+   ```
+
+Versions from before that have to be replaced by hand once.
+
+### Release an update
+
+1. Raise the version, for example with `scripts/set-version.sh 0.1.1`, and commit the change. The version is also the build number, so it has three numbers and only ever goes up.
+2. Say what is new in `app/Resources/release-notes.md`, which the update window shows. Keep the part about the login password until the app has a Developer ID.
+3. Run `bun run publish`. macOS asks whether `generate_appcast` may use the key. The command stops before it deploys if the version isn't higher than the published one, or if installed apps wouldn't accept the update.
+
+If only the Worker has changed, `bun run deploy` is enough. If the zip of the published version is gone, make it again with `ROLLTOP_SAME_VERSION=1 bun run publish`.
+
+### Until there is a Developer ID
+
+The app is only signed ad hoc, so macOS sees each version as a new app. Updates work, but:
+
+- After each update, macOS asks for the login password before Rolltop can read "Rolltop vault key", and again for "Rolltop account" if someone is signed in. Always Allow lasts until the next update. After Deny, Rolltop shows an error with Try Again, and the notes stay as they are.
+- So the user installs each update by hand. Sparkle doesn't offer to do it silently.
+- The app can't have the hardened runtime, because it would refuse to load Sparkle.
+
+Change to a Developer ID in an ordinary update, and keep the same key for updates in that release: Sparkle needs one of the two to stay the same. After that, macOS should ask for the password once more and then no longer. `scripts/embed-sparkle.sh` says what else has to change.
+
+An app that was opened in the Downloads folder without being moved can't update itself, because macOS runs it from a read-only copy.
 
 ## The window
 

@@ -6,8 +6,8 @@ root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
 scripts/build-core.sh
-swift build --package-path app -c release --product Rolltop
-bin_dir="$(swift build --package-path app -c release --show-bin-path)"
+swift build --disable-keychain --package-path app -c release --product Rolltop
+bin_dir="$(swift build --disable-keychain --package-path app -c release --show-bin-path)"
 
 app="build/Rolltop.app"
 rm -rf "$app"
@@ -21,6 +21,7 @@ cp LICENSE "$app/Contents/Resources/Licence.txt"
 cp licences/app.txt "$app/Contents/Resources/Third-Party Licences.txt"
 
 version="$(scripts/app-version.sh)"
+update_key="$(scripts/update-key.sh)"
 source_url="$(scripts/source-url.sh)"
 
 cat > "$app/Contents/Info.plist" <<PLIST
@@ -62,6 +63,9 @@ PLIST
 if [[ -n "$source_url" ]]; then
   plutil -insert RolltopSourceURL -string "$source_url" "$app/Contents/Info.plist"
 fi
+
+# The Worker serves the feed beside the download; see scripts/build-site.sh.
+scripts/embed-sparkle.sh "$app" "$bin_dir" https://rolltop.infopanel.org/download/appcast.xml "$update_key"
 
 # Ad-hoc signature so the bundle's seal matches its contents. Not a Developer ID
 # signature; notarization comes later.

@@ -12,6 +12,7 @@
 //   rust-standard-library.txt   put together by hand from the Rust 1.96.0 release and
 //                               the crates it contains. Look at it again when a new Rust
 //                               release changes library/Cargo.lock.
+//   Sparkle.txt                 the LICENSE of the release that app/Package.swift names
 //   <crate>.txt                 for a crate published without its licence text
 //   Apache-2.0.txt, CC0-1.0.txt, MPL-2.0.txt
 //                               the same, for any crate: these texts name no copyright
@@ -77,6 +78,12 @@ const lists = [
         licence: "MIT",
         url: "https://github.com/github/gemoji",
         texts: [read("app/Sources/RolltopEditor/Resources/gemoji-LICENSE.txt")],
+      },
+      {
+        name: `Sparkle ${read("app/Package.swift").match(/Sparkle\/releases\/download\/([^/]+)\//)?.[1] ?? fail("app/Package.swift names no Sparkle release")}`,
+        licence: "MIT, and others for some parts",
+        url: "https://github.com/sparkle-project/Sparkle",
+        texts: [read("licences/Sparkle.txt")],
       },
       { name: "SQLite", licence: "public domain", url: "https://www.sqlite.org/copyright.html", texts: [] },
       rust,
