@@ -5,7 +5,9 @@
 //! so where a batch depends on a condition, each of its statements checks it.
 //!
 //! Every query goes to the primary database, so it sees all earlier writes. Keep it
-//! that way for sessions, attempts and the vault if read replication is ever turned on.
+//! that way for sessions and attempts if read replication is ever turned on.
+
+use std::rc::Rc;
 
 use rolltop_wire::account::{AccountId, AttemptId, SessionToken};
 use serde::Deserialize;
@@ -13,7 +15,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use worker::js_sys::Uint8Array;
 use worker::wasm_bindgen::JsValue;
-use worker::{D1Database, D1PreparedStatement, D1Result, console_error};
+use worker::{D1Database, D1PreparedStatement, D1Result, Env, console_error};
 
 use crate::api::Failure;
 use crate::secrets::LookupId;
@@ -21,10 +23,14 @@ use crate::secrets::LookupId;
 /// How long an attempt can be finished, in seconds. The client runs Argon2id once or
 /// twice in that time.
 const ATTEMPT_LIFETIME: u32 = 120;
+/// How many vaults one run of the cleanup deletes. Each takes two requests to other services,
+/// and on the free plan a run can only make 50.
+const DELETED_AT_ONCE: u32 = 20;
 
 type Result<T> = std::result::Result<T, Failure>;
 
-pub struct Db(D1Database);
+#[derive(Clone)]
+pub struct Db(Rc<D1Database>);
 
 /// What sign-up stores.
 pub struct NewAccount<'a> {
@@ -68,6 +74,13 @@ pub struct ReplacedPassword {
     pub wrapped_vault_key: Vec<u8>,
 }
 
+/// How much is stored, in bytes.
+pub struct Sizes {
+    pub database: u64,
+    /// The vaults of all accounts together.
+    pub vaults: u64,
+}
+
 /// The valid session a request was made with.
 pub struct CurrentSession {
     pub token: SessionToken,
@@ -75,6 +88,8 @@ pub struct CurrentSession {
     pub lookup_id: LookupId,
     /// Seconds since the account signed up.
     pub age: u64,
+    /// How large the vaults of all accounts are together, in bytes.
+    pub vaults_size: u64,
 }
 
 impl CurrentSession {
@@ -121,8 +136,8 @@ pub fn token_hash(token: &[u8; 32]) -> [u8; 32] {
 }
 
 impl Db {
-    pub fn new(database: D1Database) -> Self {
-        Self(database)
+    pub fn new(env: &Env) -> Result<Self> {
+        Ok(Self(Rc::new(env.d1("DB")?)))
     }
 
     pub async fn account_exists(&self, lookup_id: &LookupId) -> Result<bool> {
@@ -324,11 +339,13 @@ impl Db {
             id: [u8; 16],
             lookup_id: LookupId,
             age: u64,
+            vaults_size: u64,
         }
         let account: Option<Account> = self
             .first(
                 "SELECT accounts.id, accounts.lookup_id,
-                   max(0, unixepoch() - accounts.created_at) AS age
+                   max(0, unixepoch() - accounts.created_at) AS age,
+                   (SELECT bytes FROM vaults_total) AS vaults_size
                  FROM sessions
                  JOIN accounts ON accounts.id = sessions.account_id
                    AND accounts.password_version = sessions.password_version
@@ -341,6 +358,7 @@ impl Db {
             account_id: account.id,
             lookup_id: account.lookup_id,
             age: account.age,
+            vaults_size: account.vaults_size,
         }))
     }
 
@@ -355,7 +373,58 @@ impl Db {
 
     /// How large the database is now, in bytes.
     pub async fn size(&self) -> Result<u64> {
-        size_after(&self.batch(vec![self.statement("SELECT 1", &[])?]).await?)
+        Ok(self.sizes().await?.database)
+    }
+
+    pub async fn sizes(&self) -> Result<Sizes> {
+        #[derive(Deserialize)]
+        struct Vaults {
+            bytes: u64,
+        }
+        let query = self.statement("SELECT bytes FROM vaults_total", &[])?;
+        let results = self.batch(vec![query]).await?;
+        Ok(Sizes {
+            database: size_after(&results)?,
+            vaults: row::<Vaults>(&results, 0)?.map_or(0, |vaults| vaults.bytes),
+        })
+    }
+
+    /// Notes how large an account's vault is, unless the account is gone.
+    pub async fn set_vault_size(&self, account_id: &[u8; 16], bytes: u64) -> Result<()> {
+        self.batch(vec![self.statement(
+            "INSERT INTO vault_sizes (account_id, bytes)
+             SELECT id, ?2 FROM accounts WHERE id = ?1
+             ON CONFLICT (account_id) DO UPDATE SET bytes = excluded.bytes
+               WHERE bytes != excluded.bytes",
+            // As exact as D1 can take it.
+            &[blob(account_id), JsValue::from_f64(bytes as f64)],
+        )?])
+        .await?;
+        Ok(())
+    }
+
+    /// Some of the deleted accounts whose vaults are still there. In any order, so that those
+    /// that can't be deleted don't hold up the others.
+    pub async fn deleted_accounts(&self) -> Result<Vec<AccountId>> {
+        #[derive(Deserialize)]
+        struct Account {
+            id: [u8; 16],
+        }
+        let query = "SELECT id FROM deleted_accounts ORDER BY random() LIMIT ?1";
+        let query = self.statement(query, &[DELETED_AT_ONCE.into()])?;
+        let accounts = rows::<Account>(&self.batch(vec![query]).await?, 0)?;
+        Ok((accounts.into_iter())
+            .map(|account| AccountId::from_bytes(account.id))
+            .collect())
+    }
+
+    pub async fn forget_deleted_account(&self, id: &AccountId) -> Result<()> {
+        self.batch(vec![self.statement(
+            "DELETE FROM deleted_accounts WHERE id = ?1",
+            &[blob(id.as_bytes())],
+        )?])
+        .await?;
+        Ok(())
     }
 
     pub fn statement(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {

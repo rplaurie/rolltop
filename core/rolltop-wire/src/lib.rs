@@ -127,26 +127,37 @@
 //! ## Pull
 //!
 //! 1. C: `PullRequest` with the cursor it saved last, or 0.
-//! 2. S: `PullResponse` with the records changed since, a new cursor, and whether there
-//!    are more. A page ends at [`vault::MAX_PULL_RECORDS`] records or about
-//!    [`vault::MAX_BATCH_BYTES`] bytes, but has at least one record if any changed.
-//! 3. C: saves the records and the cursor in one transaction. Pulls again while `more`.
+//! 2. S: `PullResponse` with the records changed since, a new cursor, whether there are
+//!    more, and the id of the account's vault. A page ends at
+//!    [`vault::MAX_PULL_RECORDS`] records or about [`vault::MAX_BATCH_BYTES`] bytes, but
+//!    has at least one record if any changed.
+//! 3. C: saves the records, the cursor and the vault's id in one transaction. Pulls again
+//!    while `more`.
 //!
 //! The cursor is a sequence number. Each account has its own, and every write to a
-//! record takes the next one in the same transaction. The database does one transaction
-//! at a time, so once a number can be seen, no lower one can still appear: a pull can't
+//! record takes the next one in the same transaction. A vault does one transaction at a
+//! time, so once a number can be seen, no lower one can still appear: a pull can't
 //! skip a record that was being written meanwhile.
 //!
 //! A record that changes between two pages moves to the end. A client can so get it
 //! twice, or get a note before the folder it is in. Only after the page without `more`
 //! does it have everything, as of that page.
 //!
-//! If the server answers `CursorAhead`, its database went back to a backup. The client
-//! pulls again from 0. A restored server can also have reused the cursor already.
-//! When the record at that sequence still exists, the server returns its ciphertext
-//! prefix as `at_cursor`. If it differs from the one saved with the cursor, start over.
+//! **If the server lost the vault,** the account has a new one, which is empty or has what
+//! other Macs have sent since. The cursor means nothing there, even if a record has that
+//! number. The client sees that from the vault's id, [`vault::VaultId`]: if it isn't the one
+//! it saved, or it has a cursor and no id, it pulls again from 0 and then pushes whatever
+//! the server doesn't have. It keeps its records and their versions, so those that
+//! several Macs have are recognized. Whoever restores a vault to an earlier state has to
+//! give it a new id.
+//!
+//! There are two more signs, in case that was forgotten. If the server answers
+//! `CursorAhead`, the client pulls again from 0. A restored vault can also have reused the
+//! cursor already. When the record at that sequence still exists, the server returns its
+//! ciphertext prefix as `at_cursor`. If it differs from the one saved with the cursor, start
+//! over.
 //! If the record was updated again, its old sequence is gone, so this check (like
-//! the cursor itself) cannot detect every restore. It never authorizes a deletion.
+//! the cursor itself) cannot detect every restore. None of this ever authorizes a deletion.
 //!
 //! ## Push
 //!

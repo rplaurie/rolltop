@@ -20,8 +20,10 @@ mod rate_limit;
 pub mod secrets;
 mod space;
 mod vault;
+mod vault_object;
 
 pub use mailbox::Mailbox;
+pub use vault_object::Vault;
 
 /// Body of `GET /health`.
 #[derive(Debug, PartialEq, Serialize)]
@@ -115,6 +117,18 @@ async fn fetch(req: Request, env: Env, context: Context) -> Result<Response> {
         .or_else_any_method_async("/*path", static_file)
         .run(req, env)
         .await
+}
+
+/// Every hour; see `triggers` in cloudflare.config.ts.
+#[event(scheduled)]
+async fn scheduled(_: ScheduledEvent, env: Env, _: ScheduleContext) {
+    let run = async {
+        let (db, vaults) = (db::Db::new(&env)?, vault_object::Vaults::new(&env)?);
+        vault_object::delete_vaults(&db, &vaults).await
+    };
+    if let Err(api::Failure::Internal(message)) = run.await {
+        console_error!("the vaults of deleted accounts: {message}");
+    }
 }
 
 /// The download page and its files, or the 404 page.

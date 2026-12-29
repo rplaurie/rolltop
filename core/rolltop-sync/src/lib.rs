@@ -64,10 +64,15 @@
 //! kept, counted in [`Report::unreadable`] and tried again after an app update, and until
 //! then this Mac's version of it isn't pushed.
 //!
+//! Each vault on the server has an id. If it isn't the one that this Mac's cursor is from,
+//! the vault was lost, and the server has an empty one or what other Macs have sent since.
+//! Everything is then pulled from the start, and whatever is missing is pushed again. Notes
+//! that didn't change are recognized on every Mac, so they make no copies. A deletion marker
+//! isn't pushed until the note comes back from a Mac that hadn't heard of it.
+//!
 //! A cursor beyond the end of the server's changes, or a different ciphertext at the
-//! saved cursor, triggers a full pull. If that record has changed again, the server
-//! no longer has the old sequence to compare. A restore can then go unnoticed until
-//! another discrepancy appears.
+//! saved cursor, does the same. If that record has changed again, the server no longer has
+//! the old sequence to compare. So a vault that is restored has to get a new id.
 //!
 //! If the server has an older version of a record than this Mac has seen, the older one is
 //! ignored and [`Report::server_went_back`] is set. This happens if its database was
@@ -318,7 +323,7 @@ impl<V: SharedVault, S: Server, F: Fn(Changes)> Run<'_, V, S, F> {
             }
             let applied = self.with(|vault| vault.apply_page(self.account, cursor, page))?;
             self.tell(applied.changes);
-            if applied.cursor_reused {
+            if applied.is_cursor_void {
                 self.report.server_went_back = true;
                 self.restart()?;
                 continue;

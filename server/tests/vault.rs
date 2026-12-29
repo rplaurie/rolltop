@@ -10,7 +10,7 @@ use std::time::Duration;
 use common::*;
 use rolltop_crypto::{RECORD_OVERHEAD, RecordKey, open_record, seal_record};
 use rolltop_wire::ApiError;
-use rolltop_wire::account::Session;
+use rolltop_wire::account::{ChangePasswordFinishResponse, Session, path as account_path};
 use rolltop_wire::live::Event;
 use rolltop_wire::vault::*;
 use serde_json::{Value, json};
@@ -127,15 +127,17 @@ fn at_once<T: Send>(action: impl Fn(usize) -> T + Sync) -> Vec<T> {
     })
 }
 
-fn one_number(query: &str) -> u64 {
-    sql(query)[0][0].as_u64().unwrap()
-}
-
-fn is_account(session: &Session) -> String {
-    format!("hex(account_id) = '{}'", hex(session.account_id.as_bytes()))
+/// One number from the account's vault.
+fn vault_number(session: &Session, query: &str) -> u64 {
+    vault_sql(session, query)[0][0].as_u64().unwrap()
 }
 
 // ---- Tests ----
+
+/// Without the storage, which has the seconds until the limit grows.
+fn contents(pulled: PullResponse) -> (VaultId, Vec<Record>, u64) {
+    (pulled.vault_id, pulled.records, pulled.cursor)
+}
 
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
@@ -355,11 +357,8 @@ fn the_longest_notes_fit() {
         push(&session, &records),
         [accepted(1), accepted(2), accepted(3)]
     );
-    let longest_row = format!(
-        "SELECT max(octet_length(ciphertext)) FROM vault_records WHERE {}",
-        is_account(&session)
-    );
-    assert_eq!(one_number(&longest_row), 1_933_334);
+    let longest = "SELECT max(length(ciphertext)) FROM records";
+    assert_eq!(vault_number(&session, longest), Ciphertext::MAX_LEN as u64);
 
     // The page ends before it would be too large.
     let page = pull(&session, 0);
@@ -408,7 +407,7 @@ fn an_account_reaches_only_its_own_records() {
     let (ada, eve) = (new_session(), new_session());
     let notes = [record(1, 0, 4), record(2, 0, 1)];
     push(&ada, &notes);
-    let before = pull(&ada, 0);
+    let before = contents(pull(&ada, 0));
 
     // Eve knows the ids and versions, and learns nothing, not even that they exist.
     assert_eq!(pull(&eve, 0).records, vec![]);
@@ -421,26 +420,135 @@ fn an_account_reaches_only_its_own_records() {
     // Repeating Ada's push, ciphertext and all, tells her nothing either.
     assert_eq!(push(&eve, &notes), [stale(9), accepted(2)]);
 
-    assert_eq!(pull(&ada, 0), before);
+    assert_eq!(contents(pull(&ada, 0)), before);
     assert_eq!(push(&ada, &[record(1, 4, 5)]), [accepted(3)]);
+
+    // Each has a database of its own, and the shared one has no records at all.
+    let stored = "SELECT count(*), min(hex(ciphertext)) FROM records";
+    let contents = |sealed: &PushRecord| hex(sealed.ciphertext.as_bytes());
+    let smallest = contents(&own).min(contents(&notes[1]));
+    assert_eq!(vault_sql(&eve, stored), [[json!(2), json!(smallest)]]);
+    assert_eq!(vault_number(&ada, "SELECT count(*) FROM records"), 2);
+    let tables = "SELECT count(*) FROM sqlite_schema
+                  WHERE sql LIKE '%ciphertext%' OR name IN ('vaults', 'vault_records')";
+    assert_eq!(sql(tables), [[json!(0)]]);
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn a_vault_keeps_its_id() {
+    let account = sign_up(new_identity());
+    let session = &account.session;
+    let id = pull(session, 0).vault_id;
+    push(session, &[record(1, 0, 1)]);
+    let other_mac = sign_in(&account.identity, PASSWORD).unwrap().0.session;
+    assert_eq!(pull(&other_mac, 1).vault_id, id);
+    assert_ne!(pull(&new_session(), 0).vault_id, id);
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn an_ended_session_reaches_no_vault() {
+    let account = sign_up(new_identity());
+    let first = &account.session;
+    let assert_ended = |session: &Session| {
+        let pulled: Result<PullResponse, _> =
+            post_as(session, path::PULL, &PullRequest { cursor: 0 });
+        assert_eq!(pulled, Err(ApiError::Unauthorized));
+        let records = vec![record(2, 0, 1)];
+        let pushed: Result<PushResponse, _> =
+            post_as(session, path::PUSH, &PushRequest { records });
+        assert_eq!(pushed, Err(ApiError::Unauthorized));
+    };
+    push(first, &[record(1, 0, 1)]);
+    let second = sign_in(&account.identity, PASSWORD).unwrap().0.session;
+    sign_out(&second).unwrap();
+    assert_ended(&second);
+
+    // Another Mac changes the password.
+    let third = sign_in(&account.identity, PASSWORD).unwrap().0.session;
+    let change = prepare_change(&third, PASSWORD, "another good password");
+    let changed: ChangePasswordFinishResponse =
+        post_as(&third, account_path::CHANGE_PASSWORD_FINISH, &change).unwrap();
+    assert_ended(first);
+    assert_ended(&third);
+    assert_eq!(pull(&changed.session, 0).records.len(), 1);
+}
+
+/// Nothing in the server deletes accounts yet, so this does it in the database.
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn a_deleted_accounts_vault_is_emptied_for_good() {
+    let (gone, stays) = (new_session(), new_session());
+    for session in [&gone, &stays] {
+        push(session, &[record(1, 0, 1), record(2, 0, 1)]);
+    }
+    let before = contents(pull(&stays, 0));
+    let is_gone = format!("hex(id) = '{}'", hex(gone.account_id.as_bytes()));
+    let waiting = || sql(&format!("SELECT 1 FROM deleted_accounts WHERE {is_gone}")).len();
+    let size = |session: &Session| {
+        let account = hex(session.account_id.as_bytes());
+        sql(&format!(
+            "SELECT bytes FROM vault_sizes WHERE hex(account_id) = '{account}'"
+        ))
+    };
+    wait_until("the size is noted", || size(&gone).len() == 1);
+    // To play a request that passed the check of its session before all this.
+    let saved = [("accounts", "id"), ("sessions", "account_id")].map(|(table, column)| {
+        let account = hex(gone.account_id.as_bytes());
+        sql(&format!(
+            "CREATE TABLE saved_{table} AS SELECT * FROM {table} WHERE hex({column}) = '{account}'"
+        ));
+        [
+            format!("INSERT INTO {table} SELECT * FROM saved_{table}"),
+            format!("DROP TABLE saved_{table}"),
+        ]
+    });
+
+    // The first try fails.
+    vault_sql(&gone, "CREATE TABLE broken (x)");
+    sql(&format!("DELETE FROM accounts WHERE {is_gone}"));
+    assert_eq!((waiting(), size(&gone).len()), (1, 0));
+    run_hourly_job();
+    assert_eq!(waiting(), 1);
+    let count = "SELECT count(*) FROM records";
+    assert_eq!(vault_number(&gone, count), 2);
+    vault_sql(&gone, "DROP TABLE broken");
+    run_hourly_job();
+    assert_eq!(waiting(), 0);
+    assert_eq!(vault_number(&gone, count), 0);
+
+    // The late request finds the session, but changes nothing and learns nothing.
+    for statement in saved.as_flattened() {
+        sql(statement);
+    }
+    let records = vec![record(3, 0, 1)];
+    let late: Result<PushResponse, _> = post_as(&gone, path::PUSH, &PushRequest { records });
+    assert_eq!(late, Err(ApiError::Unauthorized));
+    let late: Result<PullResponse, _> = post_as(&gone, path::PULL, &PullRequest { cursor: 0 });
+    assert_eq!(late, Err(ApiError::Unauthorized));
+    assert_eq!(vault_number(&gone, count), 0);
+    // Emptying it again does no harm, and the other account never noticed.
+    sql(&format!("DELETE FROM accounts WHERE {is_gone}"));
+    run_hourly_job();
+    assert_eq!(waiting(), 0);
+    assert_eq!(contents(pull(&stays, 0)), before);
+    assert_eq!(push(&stays, &[record(3, 0, 1)]), [accepted(3)]);
 }
 
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_full_account_can_still_shrink() {
     let session = new_session();
-    let is_account = is_account(&session);
     let first = [record(1, 0, 1), record(2, 0, 1)];
     let answer = push_with_storage(&session, &first);
     assert_eq!(answer.storage.used, 2 * (100 + 200));
-    let sum = format!("SELECT sum(size) FROM vault_records WHERE {is_account}");
-    assert_eq!(one_number(&sum), answer.storage.used);
+    let sum = "SELECT sum(size) FROM records";
+    assert_eq!(vault_number(&session, sum), answer.storage.used);
 
     // As if there were more records: room for one more of 100 bytes, and 50 bytes.
     let used = answer.storage.limit - 350;
-    sql(&format!(
-        "UPDATE vaults SET used = {used} WHERE {is_account}"
-    ));
+    vault_sql(&session, &format!("UPDATE vault SET used = {used}"));
     let records = [
         record_of_len(3, 0, 1, 151),
         record_of_len(1, 1, 2, 451),
@@ -458,9 +566,7 @@ fn a_full_account_can_still_shrink() {
 
     // Even over the limit, and even if the marker is longer than the record was.
     let limit = answer.storage.limit;
-    sql(&format!(
-        "UPDATE vaults SET used = {limit} + 1000 WHERE {is_account}"
-    ));
+    vault_sql(&session, &format!("UPDATE vault SET used = {limit} + 1000"));
     let long_marker = PushRecord {
         deleted: true,
         ..record_of_len(2, 1, 2, 200)

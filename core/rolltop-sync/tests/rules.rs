@@ -654,6 +654,129 @@ fn a_server_restored_from_a_backup_gets_everything_again() {
     assert_eq!(s.b.everything(), before);
 }
 
+/// Another Mac may have filled the new vault with so much that every cursor looks right.
+#[test]
+fn a_vault_that_replaces_a_lost_one_gets_everything_again() {
+    let s = setup();
+    let [note, moved, deleted, other] = ["1", "moved", "deleted", "other"].map(|t| s.a.note(t).id);
+    s.settle();
+    s.a.app(|v| v.delete(other));
+    s.settle();
+    s.server.replace(FakeServer::new());
+
+    // Changes that no server had yet, on both Macs.
+    let folder = s.a.app(|v| v.create_folder(None, "Work")).id;
+    s.a.app(|v| v.move_entry(moved, Some(folder)));
+    s.b.edit(note, "2");
+    s.b.app(|v| v.delete(deleted));
+    for n in 0..10 {
+        s.a.note(&format!("new {n}"));
+    }
+    let (report, changes) = s.a.sync_changes(&s.server);
+    assert!(report.server_went_back && changes.is_empty());
+    assert_eq!(report.waiting, 0);
+    let cursor = s.b.app(|v| v.sync_cursor());
+    {
+        // The record with that number has changed since, so its contents don't show it either.
+        let mut server = s.server.borrow_mut();
+        let next = server.last_seq + 1;
+        let at_cursor = server.records.values_mut().find(|(seq, _)| *seq == cursor);
+        at_cursor.unwrap().0 = next;
+        server.last_seq = next;
+        let page = server.pull(cursor).unwrap();
+        assert!(page.at_cursor.is_none() && page.records.len() > 1);
+    }
+
+    // Everything that A knew comes back, and nothing is there twice.
+    let (report, changes) = s.b.sync_changes(&s.server);
+    assert!(report.server_went_back && changes.conflicts.is_empty());
+    s.settle();
+    let mut expected: Vec<_> = (0..10).map(|n| format!("new {n}")).collect();
+    expected.extend(["2".into(), "moved".into()]);
+    expected.sort();
+    assert_eq!(s.b.notes(), expected);
+    let parent = s.b.app(|v| v.get_entry(moved)).parent_id;
+    assert_eq!(parent, Some(folder));
+    // They remember the new vault.
+    for mac in [&s.a, &s.b] {
+        assert!(!mac.sync(&s.server).unwrap().server_went_back);
+    }
+}
+
+/// Without unsaved changes, two Macs only put back what was there.
+#[test]
+fn a_lost_vault_makes_no_changes_on_the_macs() {
+    let s = setup();
+    for n in 0..5 {
+        let note = s.a.note(&format!("{n}")).id;
+        s.settle();
+        s.b.edit(note, &format!("{n} edited"));
+        s.settle();
+    }
+    let before = s.a.everything();
+    s.server.replace(FakeServer::new());
+    // At the same time: B pulls when A has sent only a part.
+    let link = Link {
+        server: &s.server,
+        pull: |server: &Online, cursor| server.pull(cursor),
+        push: |server: &Online, request: &PushRequest| {
+            let mut first = request.clone();
+            first.records.truncate(2);
+            server.push(&first)?;
+            let (_, changes) = s.b.sync_changes(server);
+            assert!(changes.is_empty());
+            server.push(request)
+        },
+    };
+    let (report, changes) = s.a.sync_changes(&link);
+    assert!(changes.is_empty());
+    assert_eq!(report.waiting, 0);
+    s.settle();
+    assert_eq!(s.a.everything(), before);
+    assert_eq!(s.server.borrow().stored, before.len());
+}
+
+/// Leaves the vault as if a version of the app from before vaults had ids synced last.
+fn forget_vault_id(mac: &mut Mac) {
+    mac.close();
+    let file = rusqlite::Connection::open(&mac.path).unwrap();
+    let known = file.execute("DELETE FROM meta WHERE name = 'sync_vault'", []);
+    assert_eq!(known.unwrap(), 1);
+    drop(file);
+    mac.restart();
+}
+
+/// Versions of the app before there were ids didn't store one.
+#[test]
+fn a_mac_that_knows_no_vault_id_starts_over_once() {
+    let mut s = setup();
+    let note = s.shared_note("note");
+    for mac in [&mut s.a, &mut s.b] {
+        forget_vault_id(mac);
+    }
+    let before = s.a.everything();
+    s.server.replace(FakeServer::new());
+    // Only the older version's way to notice would miss this.
+    let other = Mac::new(&s.time, 3);
+    other.note("other");
+    other.sync(&s.server).unwrap();
+    other.note("another");
+    other.sync(&s.server).unwrap();
+
+    let (report, _) = s.a.sync_changes(&s.server);
+    assert!(report.server_went_back);
+    s.settle();
+    assert_eq!(s.b.notes(), ["another", "note", "other"]);
+    assert!(s.b.everything().contains(&before[0]) && before[0].entry.id == note);
+
+    // Also if it is the same vault as before. Then there is nothing to send.
+    let stored = s.server.borrow().stored;
+    forget_vault_id(&mut s.a);
+    assert!(s.a.sync(&s.server).unwrap().server_went_back);
+    assert!(!s.a.sync(&s.server).unwrap().server_went_back);
+    assert_eq!(s.server.borrow().stored, stored);
+}
+
 #[test]
 fn repeated_cursor_mismatches_stop_the_sync() {
     let s = setup();

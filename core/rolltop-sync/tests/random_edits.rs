@@ -1,5 +1,6 @@
 //! Several Macs make random edits while offline, sync over a bad connection and restart
-//! at any moment. In the end they must all show the same, with no text lost.
+//! at any moment. In the end they must all show the same, with no text lost. In some worlds
+//! the server also loses the whole vault now and then.
 //!
 //! Every run uses new random numbers. A failure prints its seed; repeat it with
 //!
@@ -62,6 +63,7 @@ struct World {
     texts: RefCell<Texts>,
     /// Pushes that are still on their way after the Mac has given up on them.
     late: RefCell<Vec<PushRequest>>,
+    loses_vaults: bool,
 }
 
 /// One Mac's connection. The user goes on editing during every request.
@@ -113,7 +115,9 @@ impl World {
         let mut random = Random(seed);
         let server = Online::new();
         server.borrow_mut().page_len = 1 + random.below(6);
+        let loses_vaults = random.percent(30);
         Self {
+            loses_vaults,
             random: RefCell::new(random),
             server,
             time: Time::new(),
@@ -224,7 +228,8 @@ impl World {
         });
         match result {
             Ok(report) => {
-                assert_eq!((report.unreadable, report.server_went_back), (0, false));
+                assert_eq!(report.unreadable, 0);
+                assert!(!report.server_went_back || self.loses_vaults);
                 true
             }
             Err(Error::Offline(_)) if is_bad => false,
@@ -301,6 +306,7 @@ fn run(seed: u64) {
                 }
             }
             90..95 => restart(mac, user),
+            95..97 if world.loses_vaults => world.server.borrow_mut().lose_vault(),
             _ => world.deliver_late_push(),
         }
     }
@@ -338,6 +344,11 @@ fn run(seed: u64) {
         assert_eq!(mac.everything(), expected, "the same after a restart");
     }
 
+    // Usually only one Mac at a time settles a conflict. After the server has lost the vault,
+    // two can settle the same one. If they don't agree on whether to believe a date, because
+    // a clock is more than 5 minutes off, each text ends up as a copy.
+    let settles_twice =
+        world.loses_vaults && (macs.iter()).any(|(mac, _)| mac.clock_error.abs() > HOUR / 12);
     let texts = world.texts.borrow();
     let mut kept = HashMap::new();
     for seen in &expected {
@@ -349,7 +360,14 @@ fn run(seed: u64) {
                 let came_back = [other.id, seen.entry.id]
                     .iter()
                     .any(|id| texts.deleted.contains(id));
-                assert!(came_back, "twice: {other:?} {:?}", seen.entry);
+                let is_copy = [(other, &seen.entry), (&seen.entry, other)]
+                    .iter()
+                    .any(|(note, copy)| copy.conflict_of == Some(note.id));
+                assert!(
+                    came_back || (settles_twice && is_copy),
+                    "twice: {other:?} {:?}",
+                    seen.entry
+                );
             }
         }
     }

@@ -287,20 +287,27 @@ fn the_young_accounts_of_a_network_can_add_50_mb_a_day() {
 fn a_full_server_refuses_new_accounts_first() {
     use_small_server();
     let size = || {
-        let pages = "SELECT sum(length(ciphertext)) FROM vault_records";
-        sql(pages)[0][0].as_u64().unwrap()
+        sql("SELECT bytes FROM vaults_total")[0][0]
+            .as_u64()
+            .unwrap()
+    };
+    let assert_total = || {
+        let sum = "SELECT sum(bytes) FROM vault_sizes";
+        assert_eq!(sql(sum)[0][0].as_u64().unwrap(), size());
     };
     let [new, other, old] = [(); 3].map(|()| new_session());
     make_older(&old, 98);
     let prepared = prepare_sign_up(&new_identity(), PASSWORD).unwrap().0;
 
-    // From 3 MB. The database holds base64, which is a third longer.
-    let first = push(&new, &[record(1, 0, 1_300_000), record(2, 0, 400_000)]);
+    // From 3 MB.
+    let first = push(&new, &[record(1, 0, 1_300_000), record(2, 0, 600_000)]);
     assert!(first.results.iter().all(is_accepted));
     assert!(!first.storage.server_is_full);
-    let answer = push(&other, &[record(1, 0, 600_000)]);
+    wait_until("the first size is noted", || size() > 1_900_000);
+    let answer = push(&other, &[record(1, 0, 1_200_000)]);
     assert!(is_accepted(&answer.results[0]));
-    assert!(size() > 3_000_000);
+    wait_until("the vaults are full", || size() > 3_000_000);
+    assert_total();
 
     for session in [&new, &other] {
         let storage = pull(session).storage.unwrap();
@@ -311,7 +318,7 @@ fn a_full_server_refuses_new_accounts_first() {
         assert!(answer.storage.server_is_full);
     }
     // Nothing keeps them from making a record smaller.
-    let answer = push(&other, &[record(1, 1, 590_000)]);
+    let answer = push(&other, &[record(1, 1, 1_190_000)]);
     assert!(is_accepted(&answer.results[0]));
     assert_eq!(
         start_sign_up(&new_identity()).err(),
@@ -321,8 +328,9 @@ fn a_full_server_refuses_new_accounts_first() {
 
     // An old account goes on, up to 95%.
     assert!(!pull(&old).storage.unwrap().server_is_full);
-    let answer = push(&old, &[record(2, 0, 500_000)]);
+    let answer = push(&old, &[record(2, 0, 800_000)]);
     assert!(is_accepted(&answer.results[0]));
+    wait_until("nobody has room", || size() > 3_800_000);
     let answer = push(&old, &[record(3, 0, 100)]);
     assert_eq!(answer.results, [PushResult::StorageFull]);
     assert!(answer.storage.server_is_full);
@@ -331,11 +339,24 @@ fn a_full_server_refuses_new_accounts_first() {
     for (session, id) in [(&old, 2), (&new, 1)] {
         assert!(is_accepted(&push(session, &[deletion(id, 1)]).results[0]));
     }
+    wait_until("there is room again", || size() < 2_000_000);
+    assert_total();
     assert!(is_accepted(&push(&new, &[record(4, 0, 100)]).results[0]));
     finish_sign_up(&prepared).unwrap();
 
+    // The database can be full too. That holds up new accounts, but not notes.
+    sql("CREATE TABLE filler AS SELECT zeroblob(1600000) AS x UNION ALL SELECT zeroblob(1600001)");
+    assert_eq!(
+        start_sign_up(&new_identity()).err(),
+        Some(ApiError::ServerFull)
+    );
+    let answer = push(&new, &[record(5, 0, 100)]);
+    assert!(is_accepted(&answer.results[0]) && !answer.storage.server_is_full);
+    sql("DROP TABLE filler");
+    start_sign_up(&new_identity()).unwrap();
+
     // An account can't send without end, whatever becomes of it.
     sql("UPDATE rate_limits SET full_at = unixepoch() + 3600");
-    let wait = wait(try_push(&old, &[record(5, 0, 1_000_000)]));
+    let wait = wait(try_push(&old, &[record(6, 0, 1_000_000)]));
     assert_about(wait, 19);
 }

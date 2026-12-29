@@ -91,7 +91,7 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
    bun run publish --dry-run
    ```
 
-5. Deploy. This also creates the `Mailbox` Durable Object class, and the DNS record and certificate for the domain. It fails, instead of creating another database, if the `id` is missing:
+5. Deploy. This also creates the `Mailbox` and `Vault` Durable Object classes, the hourly job that deletes the vaults of deleted accounts, and the DNS record and certificate for the domain. It fails, instead of creating another database, if the `id` is missing:
 
    ```sh
    bun run deploy
@@ -111,9 +111,33 @@ Whenever `server/migrations/` has new `.sql` files, apply them before deploying:
 
 ### How much the server stores
 
-`DATABASE_MAX_BYTES` in `server/cloudflare.config.ts` says how large the database may get. It must not be more than Cloudflare allows for one database: 500 MB on the free plan, which is what it's set to, and 10 GB on the paid one. There, set it to `"10000000000"` and deploy.
+Each account's encrypted notes are in a `Vault` Durable Object of its own, and letters that wait for a Mac are in the account's `Mailbox`. The D1 database has the rest: accounts, devices, prekeys and rate limits. Two settings in `server/cloudflare.config.ts` say how much there may be of what all accounts share:
 
-The Worker refuses sign-ups, and more data from new accounts, once the database is at 75% of that. The longer an account has existed, the later that happens: at 95% after 100 days. Everyone can still read, delete and make notes shorter, and the app says that the server is full. [`space.rs`](server/src/space.rs) has these numbers, the quota of each account, and what one account and one network can send in a day.
+| Setting | For | Free plan | Paid plan |
+|---|---|---|---|
+| `DATABASE_MAX_BYTES` | The D1 database | 500 MB, which is all that Cloudflare allows and what it's set to | Up to 10 GB: `"10000000000"` |
+| `VAULTS_MAX_BYTES` | All vaults together | 4 GB, which it's set to. Cloudflare allows 5 GB for all Durable Objects, so 1 GB is left for the mailboxes | As much as you want to pay for: 5 GB are included, and each further GB costs $0.20 a month |
+
+The Worker refuses sign-ups once either is at 75% of its setting, and more notes from new accounts once the vaults are. The longer an account has existed, the later that happens: at 95% after 100 days. Everyone can still read, delete and make notes shorter, and the app says that the server is full. [`space.rs`](server/src/space.rs) has these numbers, the quota of each account, and what one account and one network can send in a day.
+
+To see how much there is, run `bunx cf d1 query <uuid> --sql "SELECT count(*), sum(bytes) FROM vault_sizes"` in `server/`. The free plan also has a limit for how many rows all Durable Objects write in a day, 100,000. When it is used up, nobody can sync until midnight UTC.
+
+### Delete or restore a vault
+
+Rolltop can't delete accounts yet. When a row of `accounts` is deleted in the database, its vault goes on a list, `deleted_accounts`. The hourly job empties the vaults on it, and tries those that fail again the next hour. What stays of a vault is a note that it is deleted, so that a late request can't bring it back. The mailbox isn't emptied: its letters go after 90 days.
+
+Whoever restores a vault to an earlier state, with Cloudflare's point-in-time recovery, has to give it a new random `id` in the same step. That is how the Macs notice it, and send again what it lost. The same happens if an account ever gets an empty vault.
+
+### Remove the vaults from before Durable Objects
+
+Until December 2026, the vaults were tables in D1. Nothing was moved: each Mac notices that its account has a new vault, and sends all its notes again. If your database is that old, apply the new migrations, deploy, and open Rolltop on every Mac. Once they all say that everything is synced, delete the old tables. **This can't be undone**, and a note that is on no Mac is lost with them:
+
+```sh
+cd server
+bunx cf d1 query <uuid> --sql "DROP TABLE vault_records; DROP TABLE vaults;"
+```
+
+For `cf dev`, delete `server/.cloudflare/state` instead and [create the tables again](#accounts-in-cf-dev).
 
 ### Turn on accounts
 
@@ -324,6 +348,8 @@ The name and password fields are marked for password managers. Without an Apple 
 ## Sync
 
 `rolltop_sync::sync` pulls account records and pushes local changes. It saves progress in the vault, including the exact ciphertext of any unanswered push. On first sync, local and account notes are combined.
+
+If the account gets a new vault on the server, every Mac sends its notes again, and those that several Macs have stay one note.
 
 When two Macs edit a note offline, the newer text stays in the note and the other becomes a conflict copy beside it. An edit survives a concurrent deletion. The app marks conflict copies in the note list and above their text. The [merge rules](core/rolltop-sync/src/lib.rs) cover clock differences, folder moves and server restores.
 

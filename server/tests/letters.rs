@@ -276,19 +276,7 @@ impl Writer {
 
     /// Runs SQL in the account's mailbox.
     fn mailbox_sql(&self, query: &str) -> Vec<Vec<Value>> {
-        let api = server() + "/cdn-cgi/local/explorer/api/workers/durable_objects/namespaces";
-        let answer = send("GET", &api, None, "");
-        let answer: Value = serde_json::from_str(&answer.body).unwrap();
-        let namespace = answer["result"][0]["id"].as_str().unwrap().to_owned();
-        let body = json!({
-            "durable_object_name": self.id().to_text(),
-            "queries": [{ "sql": query }],
-        });
-        let url = format!("{api}/{namespace}/query");
-        let answer = send("POST", &url, None, &body.to_string());
-        assert_eq!(answer.status, 200, "{}", answer.body);
-        let answer: Value = serde_json::from_str(&answer.body).unwrap();
-        serde_json::from_value(answer["result"][0]["rows"].clone()).unwrap()
+        object_sql("Mailbox", self.id(), query)
     }
 
     fn mailbox_count(&self, what: &str) -> u64 {

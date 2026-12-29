@@ -109,7 +109,7 @@ impl App<'_> {
             session: &self.session,
         };
         let report = sync(&self.mac, &server, &self.session.account_id, |_| {}).unwrap();
-        assert_eq!(report.waiting, 0);
+        assert_eq!((report.waiting, report.server_went_back), (0, false));
         self.syncs.set(self.syncs.get() + 1);
     }
 
@@ -401,13 +401,16 @@ fn a_server_restart_goes_unnoticed() {
     a.assert_connects();
     b.assert_connects();
     a.write("before");
-    b.sync_until(&["before"]);
+    let deleted = a.mac.note("deleted").id;
+    a.sync();
+    b.sync_until(&["before", "deleted"]);
 
     drop(server);
     a.mac.note("meanwhile");
+    a.mac.app(|v| v.delete(deleted));
     a.assert_no_update();
     let _server = OwnServer::start(port);
-    // Both connect again by themselves, and A's sync also sends the new note.
+    // Both connect again by themselves, and A's sync also sends its changes.
     a.assert_connects();
     a.sync();
     b.sync_until(&["before", "meanwhile"]);

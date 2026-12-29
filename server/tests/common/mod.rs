@@ -39,7 +39,7 @@ pub fn server() -> String {
 }
 
 /// Makes the rest of this thread's requests go to the server whose database can only have
-/// 4 MB. It isn't shared, so use it in only one test.
+/// 4 MB, and all its vaults together too. It isn't shared, so use it in only one test.
 pub fn use_small_server() {
     SERVER.set("ROLLTOP_TEST_SMALL_SERVER");
 }
@@ -129,6 +129,46 @@ pub fn sql(query: &str) -> Vec<Vec<Value>> {
     assert_eq!(answer.status, 200, "{}", answer.body);
     let answer: Value = serde_json::from_str(&answer.body).unwrap();
     serde_json::from_value(answer["result"][0]["results"]["rows"].clone()).unwrap()
+}
+
+/// The same in an account's Durable Object of this class.
+pub fn object_sql(class: &str, account: &AccountId, query: &str) -> Vec<Vec<Value>> {
+    let api = server() + "/cdn-cgi/local/explorer/api/workers/durable_objects/namespaces";
+    let answer = send("GET", &api, None, "");
+    let answer: Value = serde_json::from_str(&answer.body).unwrap();
+    let namespaces = answer["result"].as_array().unwrap();
+    let namespace = namespaces.iter().find(|n| n["class"] == class).unwrap();
+    let url = format!("{api}/{}/query", namespace["id"].as_str().unwrap());
+    let body = json!({
+        "durable_object_name": account.to_text(),
+        "queries": [{ "sql": query }],
+    });
+    let answer = send("POST", &url, None, &body.to_string());
+    assert_eq!(answer.status, 200, "{}", answer.body);
+    let answer: Value = serde_json::from_str(&answer.body).unwrap();
+    serde_json::from_value(answer["result"][0]["rows"].clone()).unwrap()
+}
+
+pub fn vault_sql(session: &Session, query: &str) -> Vec<Vec<Value>> {
+    object_sql("Vault", &session.account_id, query)
+}
+
+/// Runs what the server does every hour.
+pub fn run_hourly_job() {
+    let url = server() + "/cdn-cgi/local/scheduled";
+    assert_eq!(send("GET", &url, None, "").status, 200);
+}
+
+/// Waits for something that happens a little after the server has answered.
+pub fn wait_until(what: &str, is_true: impl Fn() -> bool) {
+    let is_done = (0..100).any(|_| {
+        let is_true = is_true();
+        if !is_true {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        is_true
+    });
+    assert!(is_done, "{what}");
 }
 
 pub fn hex(bytes: &[u8]) -> String {

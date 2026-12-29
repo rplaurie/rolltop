@@ -38,9 +38,13 @@ export CLOUDFLARE_DEV_REGISTRY_PATH="$temp/registry"
 database="00000000-0000-4000-8000-000000000000"
 
 # A project that uses the real configuration and build, but has its own state. The second
-# argument is the largest size of its database, instead of the configured one.
+# argument is the largest size of its database, and of all its vaults, instead of the
+# configured ones.
 make_project() {
-  local project="$temp/$1" database_max="${2:+DATABASE_MAX_BYTES: bindings.text(\"$2\"),}"
+  local project="$temp/$1" limits=""
+  if [[ -n "${2:-}" ]]; then
+    limits="DATABASE_MAX_BYTES: bindings.text(\"$2\"), VAULTS_MAX_BYTES: bindings.text(\"$2\"),"
+  fi
   mkdir "$project"
   ln -s "$server/build" "$server/public" "$server/node_modules" "$project/"
   cp "$server/package.json" "$project/"
@@ -50,18 +54,30 @@ import config from "$server/cloudflare.config.ts";
 const { worker } = config;
 const DB = bindings.d1({ name: "test", id: "$database" });
 const entrypoint = "worker.js";
-export default { ...config, worker: { ...worker, entrypoint, env: { ...worker.env, DB, $database_max } } };
+export default { ...config, worker: { ...worker, entrypoint, env: { ...worker.env, DB, $limits } } };
 TS
   # cf's local tools can run SQL in a Durable Object only if it extends `DurableObject`,
-  # which one made by worker-build doesn't. The tests need it to let time pass.
+  # which one made by worker-build doesn't. The tests need it to let time pass and to see
+  # what is stored. A vault with a table `broken` fails, for the tests of trying again.
   cat > "$project/worker.js" <<'JS'
 import { DurableObject } from "cloudflare:workers";
-import Worker, { Mailbox as Real } from "./build/index.js";
+import Worker, { Mailbox as RealMailbox, Vault as RealVault } from "./build/index.js";
 export default Worker;
+export class Vault extends DurableObject {
+  constructor(state, env) {
+    super(state, env);
+    this.real = new RealVault(state, env);
+  }
+  fetch(...args) {
+    const broken = "SELECT 1 FROM sqlite_schema WHERE name = 'broken'";
+    if (this.ctx.storage.sql.exec(broken).toArray().length) throw new Error("broken");
+    return this.real.fetch(...args);
+  }
+}
 export class Mailbox extends DurableObject {
   constructor(state, env) {
     super(state, env);
-    this.real = new Real(state, env);
+    this.real = new RealMailbox(state, env);
   }
   fetch(...args) { return this.real.fetch(...args); }
   alarm(...args) { return this.real.alarm(...args); }
@@ -135,12 +151,14 @@ export ROLLTOP_TEST_SMALL_SERVER="$url_small"
 export ROLLTOP_TEST_DATABASE="$database"
 export ROLLTOP_TEST_PROJECT="$temp/restarts"
 export ROLLTOP_TEST_LOG="$temp/full.log"
+# Everything that the server at ROLLTOP_TEST_SERVER stores.
+export ROLLTOP_TEST_STORAGE="$temp/full/.cloudflare/state"
 run_tests() {
   if (($#)); then
     "$@"
   else
     cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault --test space --test letters -- --ignored &&
-      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts --test live --test letters -- --ignored &&
+      cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts --test live --test letters --test vaults -- --ignored &&
       cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-sync --test server --test live -- --ignored &&
       cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-letters --test server -- --ignored
   fi

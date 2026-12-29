@@ -17,7 +17,7 @@ use rolltop_vault::{Entry, Kind, Note, Vault, VaultKey};
 use rolltop_wire::ApiError;
 use rolltop_wire::account::AccountId;
 use rolltop_wire::vault::{
-    PullResponse, PushRequest, PushResponse, PushResult, Record, RecordId, Storage,
+    PullResponse, PushRequest, PushResponse, PushResult, Record, RecordId, Storage, VaultId,
 };
 use tempfile::TempDir;
 
@@ -62,6 +62,8 @@ impl Random {
 
 #[derive(Clone)]
 pub struct FakeServer {
+    /// Every new one has its own. A clone is what a backup would be.
+    pub vault_id: VaultId,
     pub records: HashMap<RecordId, (u64, Record)>,
     pub last_seq: u64,
     pub page_len: usize,
@@ -77,7 +79,10 @@ pub struct FakeServer {
 
 impl FakeServer {
     pub fn new() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let number = u128::from(NEXT.fetch_add(1, Ordering::Relaxed));
         Self {
+            vault_id: VaultId::from_bytes(number.to_be_bytes()),
             records: HashMap::new(),
             last_seq: 0,
             page_len: 500,
@@ -88,6 +93,14 @@ impl FakeServer {
             pushes: 0,
             stored: 0,
         }
+    }
+
+    /// Loses everything, as if the account got a new vault.
+    pub fn lose_vault(&mut self) {
+        let new = Self::new();
+        self.vault_id = new.vault_id;
+        self.records = new.records;
+        self.last_seq = 0;
     }
 
     fn used(&self) -> u64 {
@@ -110,6 +123,7 @@ impl FakeServer {
         changed.truncate(self.page_len);
         let cursor = changed.last().map_or(cursor, |(seq, _)| *seq);
         Ok(PullResponse {
+            vault_id: self.vault_id.clone(),
             at_cursor,
             records: changed.into_iter().map(|(_, r)| r.clone()).collect(),
             cursor,
@@ -250,7 +264,7 @@ pub struct Seen {
 
 pub struct Mac {
     _dir: TempDir,
-    path: std::path::PathBuf,
+    pub path: std::path::PathBuf,
     vault: RefCell<Option<Vault>>,
     time: Time,
     pub clock_error: i64,

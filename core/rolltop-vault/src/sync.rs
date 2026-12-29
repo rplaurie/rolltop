@@ -14,7 +14,7 @@
 //! | `held_…` | A version from the server that this Mac can't read. Until it can, or gets a newer one, it doesn't push this record. |
 //!
 //! A record has to be pushed if its version is above `server_version`. `meta` holds the
-//! account and the cursor.
+//! account, which vault the server has for it, and the cursor.
 //!
 //! Each step is one transaction, so a crash between any two of them leaves a state that
 //! the next sync goes on from. The user can also change notes between any two steps.
@@ -26,7 +26,7 @@ use rolltop_crypto::{CryptoError, RecordKey, derive_record_id, open_record};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::vault::{
     Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PUSH_RECORDS, PullResponse, PushRecord,
-    PushRequest, PushResult, RecordId, STORED_OVERHEAD, Storage,
+    PushRequest, PushResult, RecordId, STORED_OVERHEAD, Storage, VaultId,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -103,8 +103,9 @@ pub struct LostName {
 #[derive(Debug, Default)]
 pub struct AppliedPage {
     pub changes: Changes,
-    /// The cursor now describes a different write. Nothing was applied.
-    pub cursor_reused: bool,
+    /// The cursor is from another vault than the one that the server has now, or describes a
+    /// different write there. Nothing was applied.
+    pub is_cursor_void: bool,
     /// The server sent an older version of something than this Mac got from it before.
     pub server_went_back: bool,
 }
@@ -165,6 +166,13 @@ impl Marker {
             history: History::default(),
         }
     }
+}
+
+/// How far a page goes.
+struct PageEnd {
+    vault_id: VaultId,
+    /// `None` if the page is empty.
+    cursor: Option<(u64, CursorTag)>,
 }
 
 enum Contents {
@@ -449,7 +457,7 @@ pub(crate) fn forget_record(tx: &Transaction<'_>, id: Uuid) -> Result<()> {
 pub(crate) fn forget_all(tx: &Transaction<'_>) -> Result<()> {
     tx.execute_batch(
         "DELETE FROM sync_records;
-         DELETE FROM meta WHERE name IN ('sync_account', 'sync_cursor', 'sync_tag');",
+         DELETE FROM meta WHERE name IN ('sync_account', 'sync_vault', 'sync_cursor', 'sync_tag');",
     )?;
     Ok(())
 }
@@ -458,7 +466,7 @@ pub(crate) fn forget_all(tx: &Transaction<'_>) -> Result<()> {
 /// gets pushed again.
 fn start_over(tx: &Transaction<'_>) -> Result<()> {
     tx.execute(
-        "DELETE FROM meta WHERE name IN ('sync_cursor', 'sync_tag')",
+        "DELETE FROM meta WHERE name IN ('sync_vault', 'sync_cursor', 'sync_tag')",
         [],
     )?;
     tx.execute_batch(
@@ -467,6 +475,30 @@ fn start_over(tx: &Transaction<'_>) -> Result<()> {
          UPDATE sync_records SET server_version = 0;",
     )?;
     Ok(())
+}
+
+/// Whether what this Mac knows about the server is about another vault than `current`: the
+/// account's vault was lost, for example.
+fn is_other_vault(conn: &Connection, current: &VaultId) -> Result<bool> {
+    let known = conn
+        .query_row(
+            "SELECT value FROM meta WHERE name = 'sync_vault'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?
+        .map(VaultId::from_bytes);
+    if let Some(known) = known {
+        return Ok(known != *current);
+    }
+    // Before the first pull there is nothing to know. If there is, an older version of the app
+    // synced last, with a server that didn't have ids for vaults.
+    Ok(conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM meta WHERE name = 'sync_cursor')
+           OR EXISTS (SELECT 1 FROM sync_records WHERE server_version > 0)",
+        [],
+        |row| row.get(0),
+    )?)
 }
 
 fn set_cursor(tx: &Transaction<'_>, cursor: u64, tag: &CursorTag) -> Result<()> {
@@ -571,18 +603,22 @@ impl Vault {
         cursor: u64,
         page: PullResponse,
     ) -> Result<AppliedPage> {
-        if let Some(tag) = page.at_cursor {
-            let mismatch = self.conn.query_row(
+        if self.sync_cursor()? != cursor {
+            return Ok(AppliedPage::default());
+        }
+        let is_reused = match page.at_cursor {
+            Some(tag) => self.conn.query_row(
                 "SELECT EXISTS (SELECT 1 FROM meta WHERE name = 'sync_tag' AND value != ?1)",
                 params![tag.as_bytes()],
-                |row| row.get::<_, bool>(0),
-            )?;
-            if mismatch && self.sync_cursor()? == cursor {
-                return Ok(AppliedPage {
-                    cursor_reused: true,
-                    ..Default::default()
-                });
-            }
+                |row| row.get(0),
+            )?,
+            None => false,
+        };
+        if is_reused || is_other_vault(&self.conn, &page.vault_id)? {
+            return Ok(AppliedPage {
+                is_cursor_void: true,
+                ..Default::default()
+            });
         }
         let tag = page
             .records
@@ -597,21 +633,20 @@ impl Vault {
                 (Uuid::from_bytes(*record.id.as_bytes()), sealed)
             })
             .collect();
-        self.take_in(account, Some((cursor, page.cursor, tag)), records)
+        let end = PageEnd {
+            vault_id: page.vault_id,
+            cursor: tag.map(|tag| (page.cursor, tag)),
+        };
+        self.take_in(account, Some(end), records)
     }
 
-    /// Takes in records. With `cursors`, only if the stored cursor is the first one, and
-    /// then stores the second.
+    /// Takes in records, and stores where the page with them ends.
     fn take_in(
         &mut self,
         account: &AccountId,
-        cursors: Option<(u64, u64, Option<CursorTag>)>,
+        end: Option<PageEnd>,
         records: Vec<(Uuid, Sealed)>,
     ) -> Result<AppliedPage> {
-        let stored = self.sync_cursor()?;
-        if cursors.as_ref().is_some_and(|(from, ..)| *from != stored) {
-            return Ok(AppliedPage::default());
-        }
         let key = self.key.clone();
         let now = self.now();
         let tx = self.sync_transaction(account)?;
@@ -628,8 +663,14 @@ impl Vault {
         let Incoming {
             touched, mut page, ..
         } = incoming;
-        if let Some((_, next, Some(tag))) = cursors {
-            set_cursor(&tx, next, &tag)?;
+        if let Some(end) = end {
+            tx.execute(
+                "REPLACE INTO meta (name, value) VALUES ('sync_vault', ?1)",
+                params![end.vault_id.as_bytes()],
+            )?;
+            if let Some((cursor, tag)) = end.cursor {
+                set_cursor(&tx, cursor, &tag)?;
+            }
         }
         tx.commit()?;
 

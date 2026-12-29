@@ -20,7 +20,8 @@ use crate::db::{CurrentSession, Db};
 use crate::mailbox::{Ended, Mailboxes};
 use crate::rate_limit::Network;
 use crate::secrets::Secrets;
-use crate::space::{DATABASE_MAX_BYTES, DEFAULT_DATABASE_MAX};
+use crate::space::Limits;
+use crate::vault_object::Vaults;
 
 /// Longest request body in bytes, unless the route has its own limit. The longest valid
 /// one is under 3 KB.
@@ -57,10 +58,10 @@ pub struct Server {
     pub secrets: Secrets,
     pub db: Db,
     pub mailboxes: Mailboxes,
+    pub vaults: Vaults,
     /// Where the request came from, for rate limits.
     pub network: Network,
-    /// See [`DATABASE_MAX_BYTES`].
-    pub database_max: u64,
+    pub limits: Limits,
     /// For work that goes on after the answer.
     context: Context,
 }
@@ -73,18 +74,16 @@ impl Server {
                 console_error!("accounts are off: the secret {name} is missing or malformed");
                 ApiError::Unavailable
             })?;
-        let db = Db::new(env.d1("DB")?);
+        let db = Db::new(env)?;
         let mailboxes = Mailboxes::new(env.durable_object("MAILBOX")?);
         let network = Network::of(request)?;
-        let database_max = (env.var(DATABASE_MAX_BYTES).ok())
-            .and_then(|value| value.to_string().parse().ok())
-            .unwrap_or(DEFAULT_DATABASE_MAX);
         Ok(Self {
             secrets,
             db,
             mailboxes,
+            vaults: Vaults::new(env)?,
             network,
-            database_max,
+            limits: Limits::of(env),
             context: route.data,
         })
     }
@@ -96,6 +95,17 @@ impl Server {
             (self.mailboxes.clone(), session.account(), session.hash());
         self.context
             .wait_until(async move { mailboxes.tell_others(&account, event, from).await });
+    }
+
+    /// Remembers how large the account's vault is now. The answer to the request doesn't wait
+    /// for this either. If it fails, the next push makes up for it.
+    pub fn note_vault_size(&self, session: &CurrentSession, bytes: u64) {
+        let (db, account_id) = (self.db.clone(), session.account_id);
+        self.context.wait_until(async move {
+            if db.set_vault_size(&account_id, bytes).await.is_err() {
+                console_error!("the size of a vault couldn't be noted");
+            }
+        });
     }
 }
 

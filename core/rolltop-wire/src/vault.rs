@@ -14,7 +14,7 @@ pub mod path {
 }
 
 /// The highest version a record can have: the largest whole number that JavaScript, and
-/// so the server's database interface, holds exactly.
+/// so the server's database, holds exactly.
 pub const MAX_VERSION: u64 = (1 << 53) - 1;
 /// Most records in one push.
 pub const MAX_PUSH_RECORDS: usize = 100;
@@ -39,13 +39,18 @@ bounded_bytes! {
     /// A sealed record, exactly as `rolltop_crypto::seal_record` made it and as the
     /// vault stores it.
     ///
-    /// The upper limit comes from the server's database, where a row, with the
-    /// ciphertext as base64url, can't be over 2,000,000 bytes. It leaves room for a note
-    /// of 1 MiB in which up to about 400,000 characters take one more byte in the
-    /// record's JSON, as line breaks, quotes and backslashes do. Ordinary text stays far
-    /// below that, but a note of 1 MiB made mostly of such characters doesn't fit. Then
-    /// `new` returns `None`, and the client has to tell the user that the note can't sync.
+    /// The upper limit leaves room for a note of 1 MiB in which up to about 400,000
+    /// characters take one more byte in the record's JSON, as line breaks, quotes and
+    /// backslashes do. Ordinary text stays far below that, but a note of 1 MiB made mostly
+    /// of such characters doesn't fit. Then `new` returns `None`, and the client has to tell
+    /// the user that the note can't sync.
     Ciphertext, 41, 1_450_000
+}
+
+fixed_bytes! {
+    /// Which vault on the server a sequence number belongs to. The server picks it at random
+    /// when it makes a vault, so an account whose vault was lost gets another one.
+    VaultId, 16
 }
 
 fixed_bytes! {
@@ -71,8 +76,11 @@ pub struct PullRequest {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PullResponse {
-    /// Tag at the requested cursor, if that record hasn't changed since. Older
-    /// servers omit this. A mismatch is a reason to pull again from the start.
+    /// If this isn't the one that came with the saved cursor, the cursor means nothing here.
+    /// Pull again from the start.
+    pub vault_id: VaultId,
+    /// Tag at the requested cursor, if that record hasn't changed since. A mismatch is a
+    /// reason to pull again from the start.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub at_cursor: Option<CursorTag>,
     /// The changed records, least recently changed first. Each has only its latest version.
@@ -257,8 +265,9 @@ mod tests {
         };
         assert_eq!(serde_json::from_str::<Storage>(old).unwrap(), storage);
         assert_eq!(serde_json::to_string(&storage).unwrap(), old);
-        let page = r#"{"records":[],"cursor":0,"more":false}"#;
+        let page = r#"{"vault_id":"AQEBAQEBAQEBAQEBAQEBAQ","records":[],"cursor":0,"more":false}"#;
         let page: PullResponse = serde_json::from_str(page).unwrap();
+        assert_eq!(page.vault_id, VaultId::from_bytes([1; 16]));
         assert_eq!(page.storage, None);
     }
 
