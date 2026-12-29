@@ -106,14 +106,15 @@ enum UnderlineTag {
     static let opening = "<u>"
     static let closing = "</u>"
 
-    /// The tag that starts at `index` and ends by `end`.
-    static func tag(at index: Int, in text: NSString, end: Int) -> (range: NSRange, isClosing: Bool)? {
-        guard index < end, text.character(at: index) == Char.lessThan else { return nil }
-        for (tag, isClosing) in [(opening, false), (closing, true)] {
-            let range = NSRange(location: index, length: (tag as NSString).length)
-            if NSMaxRange(range) <= end, text.substring(with: range).lowercased() == tag { return (range, isClosing) }
-        }
-        return nil
+    /// The tag that starts at `index`. `characterAt` gives nil outside the text to look in.
+    static func tag(at index: Int, characterAt: (Int) -> unichar?) -> (range: NSRange, isClosing: Bool)? {
+        guard characterAt(index) == Char.lessThan else { return nil }
+        let isClosing = characterAt(index + 1) == Char.slash
+        let letter = index + (isClosing ? 2 : 1)
+        guard let c = characterAt(letter), c == Char.lowercaseU || c == Char.uppercaseU,
+              characterAt(letter + 1) == Char.greaterThan
+        else { return nil }
+        return (NSRange(location: index, length: letter + 2 - index), isClosing)
     }
 }
 
@@ -195,5 +196,68 @@ extension MarkdownLine {
             }
         }
         return blocks + inline + underlines + syntax.filter { $0.range.length > 0 }
+    }
+}
+
+/// A part of a line in which all characters look the same.
+struct MarkdownStyleRun: Equatable {
+    struct Style: Hashable {
+        var isBold = false
+        var isItalic = false
+        var isUnderlined = false
+        var isSyntax = false
+        /// Of the link that the characters are the text of.
+        var destination: String?
+    }
+
+    var range: NSRange
+    var style: Style
+}
+
+extension MarkdownLine {
+    /// The inline styles of `styleSpans` as parts that don't overlap, from the start to the end.
+    /// Leaves out the parts without any.
+    var styleRuns: [MarkdownStyleRun] {
+        var edges: [(location: Int, change: Int, style: MarkdownStyleSpan.Style)] = []
+        for span in styleSpans where span.range.length > 0 {
+            switch span.style {
+            case .heading, .listItem: continue
+            case .bold, .italic, .underline, .link, .syntax: break
+            }
+            edges.append((span.range.location, 1, span.style))
+            edges.append((NSMaxRange(span.range), -1, span.style))
+        }
+        edges.sort { $0.location < $1.location }
+
+        var runs: [MarkdownStyleRun] = []
+        var bold = 0, italic = 0, underline = 0, syntax = 0, link = 0
+        var destination: String?
+        var start = 0
+        for edge in edges {
+            if edge.location > start {
+                if bold + italic + underline + syntax + link > 0 {
+                    runs.append(MarkdownStyleRun(
+                        range: NSRange(location: start, length: edge.location - start),
+                        style: .init(
+                            isBold: bold > 0, isItalic: italic > 0, isUnderlined: underline > 0, isSyntax: syntax > 0,
+                            destination: link > 0 ? destination : nil
+                        )
+                    ))
+                }
+                start = edge.location
+            }
+            switch edge.style {
+            case .heading, .listItem: break
+            case .bold: bold += edge.change
+            case .italic: italic += edge.change
+            case .underline: underline += edge.change
+            case .syntax: syntax += edge.change
+            case .link(let new):
+                // Links don't nest, but one can start where another ends.
+                link += edge.change
+                if edge.change > 0 { destination = new }
+            }
+        }
+        return runs
     }
 }

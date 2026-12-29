@@ -6,21 +6,25 @@ import Foundation
 /// three, `_` not matching inside words), but only within one line. As in
 /// CommonMark, `<u>` and `</u>` are ordinary punctuation to those rules.
 public enum MarkdownParser {
+    /// The longest line that has inline styles, in UTF-16 units. In a longer one, links and
+    /// marks such as `**` are plain text, and `LongLineContentStorage` lays it out in pieces.
+    static let longestStyledLine = 8000
+
     /// Parses every line of `text`.
     public static func parse(_ text: String) -> [MarkdownLine] {
         let string = text as NSString
         return parse(string, in: NSRange(location: 0, length: string.length))
     }
 
-    /// Parses every whole line that `range` touches.
-    public static func parse(_ text: NSString, in range: NSRange) -> [MarkdownLine] {
+    /// Parses every whole line that `range` touches. Lines longer than `limit` get no inlines.
+    static func parse(_ text: NSString, in range: NSRange, limit: Int = longestStyledLine) -> [MarkdownLine] {
         let paragraphs = text.paragraphRange(for: range)
         let end = NSMaxRange(paragraphs)
         var lines: [MarkdownLine] = []
         var location = paragraphs.location
         repeat {
             let line = lineRange(in: text, at: location)
-            lines.append(parseLine(text, line.contents))
+            lines.append(parseLine(text, line.contents, limit: limit))
             location = line.end
         } while location < end
         return lines
@@ -28,7 +32,11 @@ public enum MarkdownParser {
 
     /// Parses the line containing `location`.
     public static func line(in text: NSString, at location: Int) -> MarkdownLine {
-        parseLine(text, lineRange(in: text, at: location).contents)
+        line(in: text, at: location, limit: longestStyledLine)
+    }
+
+    static func line(in text: NSString, at location: Int, limit: Int) -> MarkdownLine {
+        parseLine(text, lineRange(in: text, at: location).contents, limit: limit)
     }
 
     /// The line containing `location`: its contents without the line break,
@@ -41,7 +49,7 @@ public enum MarkdownParser {
         return (NSRange(location: start, length: contentsEnd - start), end)
     }
 
-    static func parseLine(_ text: NSString, _ range: NSRange) -> MarkdownLine {
+    static func parseLine(_ text: NSString, _ range: NSRange, limit: Int = longestStyledLine) -> MarkdownLine {
         let block: MarkdownLine.Block
         let contentStart: Int
         if let heading = parseHeading(text, range) {
@@ -55,6 +63,7 @@ public enum MarkdownParser {
             contentStart = range.location
         }
         let content = NSRange(location: contentStart, length: NSMaxRange(range) - contentStart)
+        guard range.length <= limit else { return MarkdownLine(range: range, block: block, inlines: []) }
         var inlineParser = InlineParser(text: text, range: content)
         return MarkdownLine(range: range, block: block, inlines: inlineParser.parse())
     }
@@ -114,9 +123,12 @@ public enum MarkdownParser {
 
 // MARK: - Inlines
 
+/// Takes time in proportion to the length of the line, whatever is in it. Text can come from
+/// other people, so nothing here may go through the rest of the line again for each mark.
 private struct InlineParser {
-    let text: NSString
     let range: NSRange
+    /// The line's own copy, because asking an `NSString` for each character is slow.
+    private let characters: [unichar]
 
     private struct Delimiter {
         var character: unichar
@@ -125,6 +137,15 @@ private struct InlineParser {
         let originalCount: Int
         let canOpen: Bool
         let canClose: Bool
+        /// The delimiter before this one that could still open emphasis, or -1.
+        var previous: Int
+
+        /// Whether this can pair with `closer`, by CommonMark's rule of three too.
+        func opens(_ closer: Delimiter) -> Bool {
+            guard character == closer.character, canOpen else { return false }
+            return !(canClose || closer.canOpen) || (originalCount + closer.originalCount) % 3 != 0
+                || (originalCount % 3 == 0 && closer.originalCount % 3 == 0)
+        }
     }
 
     private struct Bracket {
@@ -133,8 +154,10 @@ private struct InlineParser {
         var delimiterBottom: Int
         /// The number of underline tags before this bracket.
         var tagBottom: Int
-        var active = true
     }
+
+    /// The parentheses that can be open at once in a destination, as many as in cmark.
+    private static let maximumParenthesisDepth = 32
 
     private var delimiters: [Delimiter] = []
     private var tags: [(range: NSRange, isClosing: Bool)] = []
@@ -142,20 +165,22 @@ private struct InlineParser {
     private var inlines: [MarkdownInline] = []
 
     init(text: NSString, range: NSRange) {
-        self.text = text
         self.range = range
+        characters = [unichar](unsafeUninitializedCapacity: range.length) { buffer, count in
+            if let start = buffer.baseAddress { text.getCharacters(start, range: range) }
+            count = range.length
+        }
     }
 
     private var end: Int { NSMaxRange(range) }
 
     private func char(_ index: Int) -> unichar? {
-        index >= range.location && index < end ? text.character(at: index) : nil
+        index >= range.location && index < end ? characters[index - range.location] : nil
     }
 
     mutating func parse() -> [MarkdownInline] {
         var index = range.location
-        while index < end {
-            let c = text.character(at: index)
+        while let c = char(index) {
             switch c {
             case Char.backslash:
                 if let next = char(index + 1), Char.isASCIIPunctuation(next) {
@@ -172,7 +197,7 @@ private struct InlineParser {
             case Char.closeBracket:
                 index = closeBracket(at: index)
             case Char.lessThan:
-                if let tag = UnderlineTag.tag(at: index, in: text, end: end) {
+                if let tag = UnderlineTag.tag(at: index, characterAt: char) {
                     tags.append(tag)
                     index = NSMaxRange(tag.range)
                 } else {
@@ -192,7 +217,7 @@ private struct InlineParser {
 
     private mutating func scanDelimiterRun(at start: Int, character: unichar) -> Int {
         var index = start
-        while index < end, text.character(at: index) == character { index += 1 }
+        while char(index) == character { index += 1 }
         let before = char(start - 1)
         let after = char(index)
         let beforeIsSpace = before.map(Char.isWhitespace) ?? true
@@ -214,14 +239,14 @@ private struct InlineParser {
         let count = index - start
         delimiters.append(Delimiter(
             character: character, start: start, count: count, originalCount: count,
-            canOpen: canOpen, canClose: canClose
+            canOpen: canOpen, canClose: canClose, previous: delimiters.count - 1
         ))
         return index
     }
 
     private mutating func closeBracket(at index: Int) -> Int {
         guard let opener = brackets.popLast() else { return index + 1 }
-        guard opener.active, char(index + 1) == Char.openParen,
+        guard char(index + 1) == Char.openParen,
               let tail = parseLinkTail(from: index + 2)
         else { return index + 1 }
 
@@ -230,7 +255,7 @@ private struct InlineParser {
         processUnderlines(bottom: opener.tagBottom)
         tags.removeSubrange(opener.tagBottom...)
         // Links don't nest: earlier `[` can no longer start a link.
-        for i in brackets.indices { brackets[i].active = false }
+        brackets.removeAll(keepingCapacity: true)
 
         inlines.append(.link(MarkdownLink(
             opening: NSRange(location: opener.position, length: 1),
@@ -268,7 +293,10 @@ private struct InlineParser {
                     index += 2
                     continue
                 }
-                if c == Char.openParen { depth += 1 }
+                if c == Char.openParen {
+                    depth += 1
+                    guard depth <= Self.maximumParenthesisDepth else { return nil }
+                }
                 if c == Char.closeParen {
                     if depth == 0 { break }
                     depth -= 1
@@ -285,7 +313,8 @@ private struct InlineParser {
            quote == Char.doubleQuote || quote == Char.singleQuote || quote == Char.openParen {
             let close = quote == Char.openParen ? Char.closeParen : quote
             index += 1
-            while let c = char(index), c != close {
+            // As in CommonMark, a title in parentheses has none inside.
+            while let c = char(index), c != close, c != quote {
                 index += c == Char.backslash ? 2 : 1
             }
             guard char(index) == close else { return nil }
@@ -293,7 +322,8 @@ private struct InlineParser {
             skipSpaces()
         }
         guard char(index) == Char.closeParen else { return nil }
-        let destination = Self.unescape(text.substring(with: destinationRange))
+        let start = destinationRange.location - range.location
+        let destination = Self.unescape(String(decoding: characters[start..<start + destinationRange.length], as: UTF16.self))
         return (destinationRange, destination, index + 1)
     }
 
@@ -338,51 +368,47 @@ private struct InlineParser {
 
     /// CommonMark's "process emphasis" over the delimiters from `bottom` up.
     private mutating func processEmphasis(bottom: Int) {
+        guard bottom < delimiters.count else { return }
+        // Where the search for an opener ends, for each kind of closer. Below that, an
+        // earlier closer of the same kind found none.
+        var openersBottom = [Int](repeating: bottom, count: 12)
         var closerIndex = bottom
         while closerIndex < delimiters.count {
             let closer = delimiters[closerIndex]
-            guard closer.canClose, closer.count > 0 else {
+            guard closer.canClose else {
                 closerIndex += 1
                 continue
             }
-            var openerIndex: Int?
-            var candidate = closerIndex - 1
-            while candidate >= bottom {
-                let opener = delimiters[candidate]
-                if opener.character == closer.character, opener.canOpen, opener.count > 0 {
-                    let ruleOfThree = (opener.canClose || closer.canOpen)
-                        && (opener.originalCount + closer.originalCount) % 3 == 0
-                        && !(opener.originalCount % 3 == 0 && closer.originalCount % 3 == 0)
-                    if !ruleOfThree {
-                        openerIndex = candidate
-                        break
-                    }
-                }
-                candidate -= 1
+            let kind = (closer.character == Char.asterisk ? 6 : 0) + (closer.canOpen ? 3 : 0) + closer.originalCount % 3
+            var openerIndex = closer.previous
+            while openerIndex >= openersBottom[kind], !delimiters[openerIndex].opens(closer) {
+                openerIndex = delimiters[openerIndex].previous
             }
-            guard let openerIndex else {
+            guard openerIndex >= openersBottom[kind] else {
+                openersBottom[kind] = closerIndex
                 closerIndex += 1
                 continue
             }
 
-            var opener = delimiters[openerIndex]
-            var closing = closer
-            let used = opener.count >= 2 && closing.count >= 2 ? 2 : 1
+            let opener = delimiters[openerIndex]
+            let used = opener.count >= 2 && closer.count >= 2 ? 2 : 1
             let openingRange = NSRange(location: opener.start + opener.count - used, length: used)
-            let closingRange = NSRange(location: closing.start, length: used)
+            let closingRange = NSRange(location: closer.start, length: used)
             inlines.append(.emphasis(MarkdownEmphasis(
                 strong: used == 2,
                 opening: openingRange,
                 content: NSRange(location: NSMaxRange(openingRange), length: closingRange.location - NSMaxRange(openingRange)),
                 closing: closingRange
             )))
-            opener.count -= used
-            closing.count -= used
-            closing.start += used
-            delimiters[openerIndex] = opener
-            delimiters[closerIndex] = closing
-            for between in (openerIndex + 1)..<closerIndex { delimiters[between].count = 0 }
-            if closing.count == 0 { closerIndex += 1 }
+            delimiters[openerIndex].count -= used
+            delimiters[closerIndex].count -= used
+            delimiters[closerIndex].start += used
+            // Those in between can't pair any more, nor can one that is used up.
+            delimiters[closerIndex].previous = opener.count > used ? openerIndex : opener.previous
+            if closer.count == used {
+                closerIndex += 1
+                if closerIndex < delimiters.count { delimiters[closerIndex].previous = delimiters[closerIndex - 1].previous }
+            }
         }
     }
 }
@@ -416,6 +442,9 @@ enum Char {
     static let greaterThan = unichar(UInt8(ascii: ">"))
     static let doubleQuote = unichar(UInt8(ascii: "\""))
     static let singleQuote = unichar(UInt8(ascii: "'"))
+    static let slash = unichar(UInt8(ascii: "/"))
+    static let lowercaseU = unichar(UInt8(ascii: "u"))
+    static let uppercaseU = unichar(UInt8(ascii: "U"))
     static let space = unichar(UInt8(ascii: " "))
     static let tab = unichar(UInt8(ascii: "\t"))
 
@@ -428,12 +457,15 @@ enum Char {
     }
 
     static func isWhitespace(_ c: unichar) -> Bool {
+        // Asking a `CharacterSet` takes far longer, and this is asked for most characters.
+        if c < 0x80 { return c == space || (0x09...0x0D).contains(c) }
         guard let scalar = UnicodeScalar(c) else { return false }
         return CharacterSet.whitespacesAndNewlines.contains(scalar)
     }
 
     /// Unicode punctuation or symbol, as CommonMark defines it.
     static func isPunctuation(_ c: unichar) -> Bool {
+        if c < 0x80 { return isASCIIPunctuation(c) }
         guard let scalar = UnicodeScalar(c) else { return false }
         return CharacterSet.punctuationCharacters.contains(scalar) || CharacterSet.symbols.contains(scalar)
     }

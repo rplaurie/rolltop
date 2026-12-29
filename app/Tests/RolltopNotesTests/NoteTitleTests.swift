@@ -1,3 +1,4 @@
+import Foundation
 @testable import RolltopNotes
 import Testing
 
@@ -37,6 +38,28 @@ import Testing
         // One character made of very many bytes.
         let stacked = "a" + String(repeating: "\u{301}", count: 100_000)
         #expect(NoteTitle.title(of: stacked).utf8.count <= NoteTitle.maxLength * 8)
+    }
+
+    @Test func cutsBetweenWordsToo() {
+        let words = Array(repeating: "a", count: 300)
+        #expect(NoteTitle.title(of: words.joined(separator: " \t ")) == String(words.joined(separator: " ").prefix(NoteTitle.maxLength)))
+        let long = String(repeating: "b", count: NoteTitle.maxLength - 1)
+        for (body, title) in [("\(long) cd", "\(long) "), ("\(long)c d", "\(long)c"), ("\(long)  ", long)] {
+            #expect(NoteTitle.title(of: body) == title)
+        }
+    }
+
+    /// The title is made with every save, so its line must not take long, whatever is in it.
+    @Test(arguments: ["The **quick** fox. ", "x* ", "[](", "[a](b)", "<u>", "\\*", " ", "a", "\u{301}", "السلام "])
+    func aVeryLongLineIsQuick(unit: String) {
+        for length in [1 << 12, 1 << 14, 1 << 17, 1 << 20] {
+            let body = "# " + String(repeating: unit, count: length / unit.utf8.count)
+            let time = ContinuousClock().measure { _ = NoteTitle.title(of: body) }
+            guard time < .seconds(1) else {
+                Issue.record("\(length) bytes of \(unit) took \(time)")
+                return
+            }
+        }
     }
 
     @Test(arguments: [

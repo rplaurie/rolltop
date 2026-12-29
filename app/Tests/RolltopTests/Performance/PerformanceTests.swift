@@ -163,6 +163,49 @@ struct PerformanceTests {
         }
     }
 
+    // MARK: Text that someone made slow
+
+    /// One line of a megabyte, as anyone can send it. The first is only long.
+    private static let hostileLines = [
+        ("prose", "The quick brown fox jumps over the **lazy** dog. "), ("marks", "x* "), ("open links", "[]("),
+        ("links", "[a](b)"), ("Arabic", "السلام عليكم "),
+    ].map { name, unit in (name: name, text: "# \(name)\n\n" + String(repeating: unit, count: 1_040_000 / unit.utf8.count)) }
+
+    @Test func openingHostileLetters() async throws {
+        let app = try await TestApp(hasAccount: true, mail: Self.hostileLines.map { letter($0.name, body: $0.text, isRead: true) })
+        defer { app.close() }
+        let mailbox = app.model.mailbox
+        app.model.selectSidebar(.inbox)
+        try await app.settle()
+        for line in Self.hostileLines {
+            let id = try #require(mailbox.rows.first { $0.title == line.name }?.id)
+            try await app.measure("open a letter of 1 MB, \(line.name)", limit: 100, runs: 6, before: { _ in mailbox.closeLetter() }) { _ in
+                mailbox.open(id)
+            }
+            #expect(mailbox.openLetter?.body == line.text)
+        }
+    }
+
+    /// The same text as a note, and copied into a letter.
+    @Test func hostileNotes() async throws {
+        let app = try await TestApp(hasAccount: true)
+        defer { app.close() }
+        let model = app.model
+        let composer = try #require(app.mac?.composer)
+        for line in Self.hostileLines {
+            let note = try app.vault.createNote(parentId: nil, title: line.name, body: line.text).id
+            model.takeInSyncedChanges()
+            try await app.measure("open a note of 1 MB, \(line.name)", limit: 120, runs: 6, before: { _ in model.closeNote() }) { _ in
+                model.openNote(note)
+            }
+            try await app.measureWriting("1 MB, \(line.name)", typing: 60, saving: 100)
+            try await app.measure("a letter from it, \(line.name)", limit: 120, runs: 6, before: { _ in composer.stop() }) { _ in
+                composer.start(.note(note))
+            }
+            composer.stop()
+        }
+    }
+
     // MARK: Moving parts
 
     @Test func animations() async throws {
@@ -229,7 +272,8 @@ private final class TestApp {
     private let window: KeyWindow
     private let watch = MainThreadWatch()
 
-    init(hasAccount: Bool = false) async throws {
+    /// `mail` are the letters in the Inbox, which come with notes of their own.
+    init(hasAccount: Bool = false, mail: [Letter] = []) async throws {
         sample = try SampleVault()
         let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
         var letters: LetterParts?
@@ -239,8 +283,14 @@ private final class TestApp {
             letters = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
             try mac.flow.account.restore()
             try await mac.wait { !mac.letters.isExchanging }
-            model = try #require(mac.app.notes)
             vault = try #require(mac.app.vault)
+            if mail.isEmpty {
+                model = try #require(mac.app.notes)
+            } else {
+                let vault = TestVault(vault)
+                vault.mail = mail
+                model = NotesModel(vault: vault, defaults: defaults)
+            }
             self.mac = mac
         } else {
             vault = try Vault.open(path: sample.path, key: SampleVault.key)

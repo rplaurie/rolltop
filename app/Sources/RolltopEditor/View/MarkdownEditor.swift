@@ -84,18 +84,17 @@ public struct MarkdownEditor: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.hasTitle = hasTitle
         textView.isEditable = isEditable
-        textView.string = shownText
-        context.coordinator.shownText = shownText
-        // Moves the caret out of the title's mark.
-        textView.setSelectedRange(textView.selectedRange())
-        textView.textStorage.map { textView.styler?.restyleAll($0) }
-
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
         scrollView.documentView = textView
+        // Only now, because AppKit lays out all the text there is when the scroll view gets it.
+        textView.string = shownText
+        context.coordinator.shownText = shownText
+        // Moves the caret out of the title's mark.
+        textView.setSelectedRange(textView.selectedRange())
         controller?.textView = textView
         textView.onEscape = { [weak controller] in controller?.onEscape() ?? false }
         textView.takesFocusInWindow = takesFocus

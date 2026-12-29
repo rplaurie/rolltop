@@ -75,7 +75,9 @@ public struct EmojiTrigger: Equatable, Sendable {
     private static func underlineTag(endingAt end: Int, in text: NSString) -> NSRange? {
         for tag in [UnderlineTag.opening, UnderlineTag.closing] {
             let start = end - (tag as NSString).length
-            if start >= 0, let found = UnderlineTag.tag(at: start, in: text, end: end), NSMaxRange(found.range) == end { return found.range }
+            guard start >= 0 else { continue }
+            let found = UnderlineTag.tag(at: start) { $0 < end ? text.character(at: $0) : nil }
+            if let found, NSMaxRange(found.range) == end { return found.range }
         }
         return nil
     }

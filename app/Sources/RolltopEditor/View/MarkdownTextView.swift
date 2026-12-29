@@ -60,6 +60,8 @@ open class MarkdownTextView: NSTextView {
 
     /// Configures a new text view for writing Markdown.
     func configure(style: EditorStyle) {
+        // Before anything uses the text storage, because this makes another one.
+        textLayoutManager?.replace(LongLineContentStorage())
         isRichText = false
         importsGraphics = false
         allowsImageEditing = false

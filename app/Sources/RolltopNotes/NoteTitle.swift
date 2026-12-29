@@ -27,6 +27,27 @@ public enum NoteTitle {
         name.split(whereSeparator: \.isWhitespace).joined(separator: " ")
     }
 
+    /// The first `maxLength` characters of `singleLine`. Doesn't go through the rest, because
+    /// the title is made with every save, and its line can be a megabyte long.
+    private static func start(of text: String) -> String {
+        var start = "", length = 0, hasSpace = false
+        for character in text {
+            if character.isWhitespace {
+                hasSpace = length > 0
+                continue
+            }
+            if hasSpace, length < maxLength {
+                start.append(" ")
+                length += 1
+                hasSpace = false
+            }
+            guard length < maxLength else { break }
+            start.append(character)
+            length += 1
+        }
+        return start
+    }
+
     private static func visibleText(of line: MarkdownLine, in text: NSString) -> String {
         var hidden = IndexSet()
         for inline in line.inlines {
@@ -49,7 +70,7 @@ public enum NoteTitle {
             visible += text.substring(with: NSRange(range))
         }
         // A character can be many bytes long, so bound the bytes as well.
-        var title = String(singleLine(visible).prefix(maxLength))
+        var title = start(of: visible)
         while title.utf8.count > maxLength * 8 { title.removeLast() }
         return title
     }

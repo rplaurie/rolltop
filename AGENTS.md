@@ -47,6 +47,7 @@ Run `scripts/test-performance.sh` after changing anything in `app/Sources` or `c
 - Don't read, compare or search `NSTextView.string` as a Swift `String`. It is AppKit's, and Swift goes through it character by character. Use `MarkdownTextView.nativeText` with `isIdentical(to:)`, or the `NSString` for ranges.
 - Don't lay out the whole document (`ensureLayout(for: documentRange)`). Lay out what is visible.
 - Get fonts from `EditorFont`, which keeps them.
+- Anyone can send a letter of a megabyte. For each mark or character, never go through the rest of the line again. Add new syntax to the patterns in `LongLineTests`.
 
 **The core**
 

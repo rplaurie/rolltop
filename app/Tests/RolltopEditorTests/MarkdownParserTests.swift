@@ -108,6 +108,21 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
         #expect(covered("*a **b** c*", { $0 == .bold }) == ["b"])
     }
 
+    @Test func runsHaveAllStylesOfTheirCharacters() {
+        let text = "a **b *c* <u>[d](u)</u>**"
+        let runs = line(text).styleRuns
+        func style(of part: String) -> MarkdownStyleRun.Style? {
+            let range = (text as NSString).range(of: part)
+            return runs.first { $0.range.contains(range) }?.style
+        }
+        #expect(style(of: "a") == nil)
+        #expect(style(of: "b") == .init(isBold: true))
+        #expect(style(of: "c") == .init(isBold: true, isItalic: true))
+        #expect(style(of: "d") == .init(isBold: true, isUnderlined: true, destination: "u"))
+        #expect(style(of: "](u)") == .init(isBold: true, isUnderlined: true, isSyntax: true))
+        for (run, next) in zip(runs, runs.dropFirst()) { #expect(NSMaxRange(run.range) <= next.range.location) }
+    }
+
     @Test func syntaxMarksAreDimmed() {
         #expect(covered("a **b** c", { $0 == .syntax }) == ["**", "**"])
     }
@@ -163,6 +178,15 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
         #expect(links("[a] (u)").isEmpty)
         #expect(links("[a](unclosed").isEmpty)
         #expect(links("[a](u v)").isEmpty)
+        #expect(links("[a](u (b (c))").isEmpty)
+    }
+
+    @Test func parenthesesInDestinations() {
+        func link(_ depth: Int) -> String {
+            "[a](" + String(repeating: "(", count: depth) + "b" + String(repeating: ")", count: depth) + ")"
+        }
+        #expect(links(link(32)).count == 1)
+        #expect(links(link(33)).isEmpty)
     }
 
     @Test func emphasisInsideLinkText() {

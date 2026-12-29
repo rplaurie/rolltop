@@ -14,7 +14,8 @@ public enum EditorCommand: Hashable, Sendable {
 
 /// The editing logic behind the toolbar, shortcuts and Enter key. Each
 /// function reads the Markdown source and a UTF-16 selection and returns the
-/// edit to apply, or nil when there's nothing to do.
+/// edit to apply, or nil when there's nothing to do. Marks and links in a line that is too
+/// long to be styled count too, or using a command twice would add them twice.
 public enum MarkdownCommands {
     /// With `hasTitle`, the first line is a `TitleLine`: it takes bold, italic,
     /// underline and links, but heading levels and lists apply only to the lines below it.
@@ -135,7 +136,7 @@ public enum MarkdownCommands {
         }
 
         if selection.length == 0 {
-            let line = MarkdownParser.line(in: string, at: selection.location)
+            let line = MarkdownParser.line(in: string, at: selection.location, limit: .max)
             var caret = selection.location
             if let tag = underlineTag(around: caret, in: line) {
                 caret = tag.isClosing ? tag.range.location : NSMaxRange(tag.range)
@@ -165,7 +166,7 @@ public enum MarkdownCommands {
         }
 
         // One segment per line, without block prefixes or surrounding whitespace.
-        let lines = MarkdownParser.parse(string, in: linesRange(for: selection, in: string))
+        let lines = MarkdownParser.parse(string, in: linesRange(for: selection, in: string), limit: .max)
         var segments: [(range: NSRange, line: MarkdownLine)] = []
         for line in lines {
             var part = trimWhitespace(NSIntersectionRange(line.contentRange, selection), in: string)
@@ -231,9 +232,11 @@ public enum MarkdownCommands {
     private static func insideOtherMarks(_ range: NSRange, than mark: Mark, in line: MarkdownLine) -> NSRange {
         let others: [Mark] = mark == .underline ? [.bold, .italic] : [.underline]
         var range = range
-        while let span = line.inlines.lazy.flatMap({ inline in others.compactMap { $0.span(inline) } })
-            .first(where: { $0.range == range && $0.content.length > 0 }) {
-            range = span.content
+        // The outer ones come first.
+        for inline in line.inlines {
+            for case let span? in others.map({ $0.span(inline) }) where span.range == range && span.content.length > 0 {
+                range = span.content
+            }
         }
         return range
     }
@@ -241,9 +244,8 @@ public enum MarkdownCommands {
     /// `range` with the bold and italic marks directly around it.
     private static func includingEmphasis(around range: NSRange, in line: MarkdownLine) -> NSRange {
         var range = range
-        while let emphasis = line.inlines.lazy
-            .compactMap({ if case .emphasis(let e) = $0 { e } else { nil } })
-            .first(where: { $0.content == range }) {
+        // The inner ones come last.
+        for case .emphasis(let emphasis) in line.inlines.reversed() where emphasis.content == range {
             range = emphasis.range
         }
         return range
@@ -260,7 +262,7 @@ public enum MarkdownCommands {
     /// - With no selection, inserts `[](url)` or `[]()` with the caret in the brackets.
     public static func toggleLink(in text: String, selection: NSRange, suggestedURL: String? = nil) -> TextEdit? {
         let string = text as NSString
-        let line = MarkdownParser.line(in: string, at: selection.location)
+        let line = MarkdownParser.line(in: string, at: selection.location, limit: .max)
         guard NSMaxRange(selection) <= NSMaxRange(line.range) else { return nil }
         var builder = EditBuilder(string)
 
