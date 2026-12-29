@@ -25,6 +25,8 @@ public final class AppModel {
     public private(set) var lockCount = 0
     /// Called when the vault has opened, also if it was open before.
     @ObservationIgnored var onOpen: () -> Void = {}
+    /// What the notes and letters are read from. Tests put made-up letters in between.
+    @ObservationIgnored var contents: (Vault) -> any VaultProtocol = { $0 }
 
     public init(opener: VaultOpener = .standard) {
         self.opener = opener
@@ -58,7 +60,7 @@ public final class AppModel {
     private func show(_ opened: OpenedVault) {
         vault = opened.vault
         lock = opened.lock
-        state = .ready(NotesModel(vault: opened.vault))
+        state = .ready(NotesModel(vault: contents(opened.vault)))
         onOpen()
     }
 

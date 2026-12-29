@@ -94,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var letterParts = LetterParts(
         letters: letters, composer: LetterComposer(app: app, letters: letters), account: account
     )
+    private var dockBadge: DockBadge?
     private let network = NetworkWatcher()
     private var isQuitting = false
     private var hasReplied = false
@@ -112,6 +113,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         ZoomCommands.handleKeys(for: settings)
         account.letters = letters
+        dockBadge = DockBadge(letters: letters) { NSApp.dockTile.badgeLabel = $0 }
         startWatchingForSync()
         app.open()
         account.restore()
