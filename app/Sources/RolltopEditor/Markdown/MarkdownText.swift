@@ -33,21 +33,15 @@ public enum MarkdownText {
             let start = row.length
             row.append(NSAttributedString(string: contents, attributes: attributes))
             if let line {
-                var index = 0
-                while index < line.count {
-                    let run = line.styles[index]
-                    var next = index + 1
-                    while next < line.count, line.styles[next] == run { next += 1 }
-                    if run != .plain {
-                        var styled = looks.look(of: run, in: line, on: look) as! [NSAttributedString.Key: Any]
-                        styled[.paragraphStyle] = attributes[.paragraphStyle]
-                        styled[.rowDecoration] = nil
-                        if let address = styled.removeValue(forKey: .markdownLinkDestination) as? String {
-                            styled[.link] = LinkPolicy.openableURL(for: address)
-                        }
-                        row.setAttributes(styled, range: NSRange(location: start + index, length: next - index))
+                line.forEachRun { run, inline in
+                    if inline == .plain { return }
+                    var styled = looks.look(of: inline, in: line, on: look) as! [NSAttributedString.Key: Any]
+                    styled[.paragraphStyle] = attributes[.paragraphStyle]
+                    styled[.rowDecoration] = nil
+                    if let address = styled.removeValue(forKey: .markdownLinkDestination) as? String {
+                        styled[.link] = LinkPolicy.openableURL(for: address)
                     }
-                    index = next
+                    row.setAttributes(styled, range: NSRange(location: start + run.lowerBound, length: run.count))
                 }
             }
             text.append(row)

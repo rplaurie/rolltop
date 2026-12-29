@@ -264,20 +264,13 @@ final class MarkdownDocument {
         } while position.row < rows.count && position.shownStart < NSMaxRange(range)
     }
 
-    /// The parts of the rows that `range` on screen touches that are code, in order.
+    /// The parts of the rows that `range` on screen touches that are code, in order. Some can touch.
     func code(in range: NSRange) -> [NSRange] {
         var code: [NSRange] = []
         forEachRow(in: range) { row, block, text in
             if case .code = block.kind { return code.append(row) }
-            guard let text else { return }
-            var start: Int?
-            for index in 0...text.count {
-                let isCode = index < text.count && text.styles[index][.code]
-                if isCode, start == nil { start = index }
-                if !isCode, let from = start {
-                    code.append(NSRange(location: row.location + from, length: index - from))
-                    start = nil
-                }
+            text?.forEachRun { run, style in
+                if style[.code] { code.append(NSRange(location: row.location + run.lowerBound, length: run.count)) }
             }
         }
         return code

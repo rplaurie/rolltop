@@ -204,6 +204,18 @@ struct LineText {
         return low
     }
 
+    /// Goes through the parts that look the same, in order, without making an array of them.
+    func forEachRun(_ body: (_ range: Range<Int>, _ style: InlineStyle) -> Void) {
+        var start = 0
+        while start < count {
+            let style = styles[start]
+            var end = start + 1
+            while end < count, styles[end] == style { end += 1 }
+            body(start..<end, style)
+            start = end
+        }
+    }
+
     /// The word that has letters on both sides of `index`.
     func word(around index: Int) -> Range<Int>? {
         func isWord(_ index: Int) -> Bool {

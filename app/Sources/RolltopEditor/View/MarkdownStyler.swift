@@ -58,15 +58,10 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
             let look = looks.look(of: block)
             var location = range.location
             if let text {
-                var index = 0
-                while index < text.count {
-                    let style = text.styles[index]
-                    var next = index + 1
-                    while next < text.count, text.styles[next] == style { next += 1 }
-                    let runEnd = min(range.location + next, end)
+                text.forEachRun { run, style in
+                    let runEnd = min(range.location + run.upperBound, end)
                     set(looks.look(of: style, in: text, on: look), from: location, to: runEnd, in: storage)
                     location = runEnd
-                    index = next
                 }
             }
             set(look.text, from: location, to: end, in: storage)

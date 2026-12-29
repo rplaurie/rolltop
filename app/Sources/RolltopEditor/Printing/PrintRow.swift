@@ -66,16 +66,10 @@ struct PrintRow: @unchecked Sendable {
             var text = NSAttributedString(string: string, attributes: base)
             if let line {
                 let styledText = NSMutableAttributedString(attributedString: text)
-                var index = 0
-                while index < line.count {
-                    let run = line.styles[index]
-                    var next = index + 1
-                    while next < line.count, line.styles[next] == run { next += 1 }
-                    if run != .plain, let styled = looks.look(of: run, in: line, on: look) as? Attributes {
-                        let direction = base[.paragraphStyle] as! NSParagraphStyle
-                        styledText.setAttributes(printed(styled, direction), range: NSRange(location: index, length: next - index))
-                    }
-                    index = next
+                line.forEachRun { run, inline in
+                    guard inline != .plain, let styled = looks.look(of: inline, in: line, on: look) as? Attributes else { return }
+                    let direction = base[.paragraphStyle] as! NSParagraphStyle
+                    styledText.setAttributes(printed(styled, direction), range: NSRange(run))
                 }
                 text = styledText
             }
