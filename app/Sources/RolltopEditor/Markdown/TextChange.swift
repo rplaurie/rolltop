@@ -115,5 +115,17 @@ struct TextChange {
 extension String {
     /// Whether both have the same bytes. `==` also accepts "é" for "e" with an accent
     /// after it, but the vault doesn't.
-    public func isIdentical(to other: String) -> Bool { utf8.elementsEqual(other.utf8) }
+    ///
+    /// This is quick for Swift's own strings, also long ones. It's slow for one that AppKit
+    /// made, such as `NSTextView.string`. `MarkdownTextView.nativeText` is quick.
+    public func isIdentical(to other: String) -> Bool {
+        let result = utf8.withContiguousStorageIfAvailable { a in
+            other.utf8.withContiguousStorageIfAvailable { b in
+                guard a.count == b.count else { return false }
+                guard let start = a.baseAddress, let otherStart = b.baseAddress, start != otherStart else { return true }
+                return memcmp(start, otherStart, a.count) == 0
+            }
+        }
+        return (result ?? nil) ?? utf8.elementsEqual(other.utf8)
+    }
 }

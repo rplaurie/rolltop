@@ -16,7 +16,7 @@ struct VaultTree {
     init() {}
 
     init(reading vault: any VaultProtocol) throws {
-        for entry in try vault.entries().sorted(by: { NoteOrder.titlesAscend($0, $1) }) {
+        for entry in try vault.entries() {
             entries[entry.id] = entry
             children[entry.parentId, default: []].append(entry)
         }
@@ -27,10 +27,14 @@ struct VaultTree {
     var folders: [FolderNode] { folders(in: nil) }
 
     private func folders(in parent: UUID?) -> [FolderNode] {
-        (children[parent] ?? []).filter { $0.kind == .folder }.map {
+        // Only the folders: comparing titles as the Finder does is slow, and every list sorts
+        // its notes itself.
+        (children[parent] ?? []).filter { $0.kind == .folder }.sorted { NoteOrder.titlesAscend($0, $1) }.map {
             FolderNode(id: $0.id, title: $0.title, children: folders(in: $0.id))
         }
     }
+
+    var hasNotes: Bool { entries.values.contains { $0.kind == .note } }
 
     /// Every note, in no particular order.
     var allNotes: [Entry] {

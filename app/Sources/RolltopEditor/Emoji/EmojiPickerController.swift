@@ -13,13 +13,16 @@ final class EmojiPickerController: NSObject {
         self.textView = textView
     }
 
+    /// The text view's text itself. `string` would copy all of it with every key.
+    private var text: NSString { textView.textStorage?.mutableString ?? "" }
+
     // MARK: - Following the text view
 
     /// Call after `inserted` was typed.
     func didType(_ inserted: String) {
         guard !textView.hasMarkedText() else { return end() }
         if inserted.hasSuffix(":"),
-           let edit = EmojiPicker.completion(in: textView.string as NSString, selection: textView.selectedRange()) {
+           let edit = EmojiPicker.completion(in: text, selection: textView.selectedRange()) {
             insert(edit)
         } else {
             update(isTyping: true)
@@ -42,7 +45,7 @@ final class EmojiPickerController: NSObject {
 
     private func update(isTyping: Bool) {
         let wasActive = picker.isActive
-        picker.update(text: textView.string as NSString, selection: textView.selectedRange(), isTyping: isTyping)
+        picker.update(text: text, selection: textView.selectedRange(), isTyping: isTyping)
         if wasActive || picker.isActive { show() }
     }
 

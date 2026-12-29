@@ -93,4 +93,22 @@ import Testing
         app.open()
         #expect(app.notes === notes)
     }
+
+    @MainActor
+    @Test func theAppOpensInTheBackground() async throws {
+        let keys = MemoryKeyStore()
+        keys.isDenied = true
+        let app = AppModel(opener: opener(keys))
+        await app.openInBackground()
+        guard case .failed(.keyStore) = app.state else { return #expect(Bool(false), "expected a failure") }
+
+        keys.isDenied = false
+        // A second one while the first still runs doesn't open the vault again.
+        async let first: Void = app.openInBackground()
+        async let second: Void = app.openInBackground()
+        _ = await (first, second)
+        let notes = try #require(app.notes)
+        await app.openInBackground()
+        #expect(app.notes === notes)
+    }
 }

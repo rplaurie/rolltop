@@ -325,17 +325,7 @@ impl Vault {
     /// Every note and folder, in no particular order. Unlike several calls of `children`,
     /// this can't mix the states before and after a sync's changes.
     pub fn entries(&self) -> Result<Vec<Entry>, VaultError> {
-        let vault = self.lock()?;
-        let mut found = vault.list_children(None)?;
-        let mut next = 0;
-        while let Some(entry) = found.get(next) {
-            if entry.kind == core::Kind::Folder {
-                let children = vault.list_children(Some(entry.id))?;
-                found.extend(children);
-            }
-            next += 1;
-        }
-        Ok(entries(found))
+        Ok(entries(self.lock()?.entries()))
     }
 
     /// The `limit` most recently edited notes across all folders, newest first.
@@ -362,6 +352,8 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
+
     use super::*;
 
     #[test]
@@ -381,8 +373,8 @@ mod tests {
             vault.children(Some(folder.id)).unwrap()[0].kind,
             EntryKind::Note
         );
-        let all: Vec<_> = vault.entries().unwrap().iter().map(|e| e.id).collect();
-        assert_eq!(all, [folder.id, note.id]);
+        let all: HashSet<_> = vault.entries().unwrap().iter().map(|e| e.id).collect();
+        assert_eq!(all, HashSet::from([folder.id, note.id]));
         assert!(matches!(
             vault.move_entry(folder.id, Some(folder.id)),
             Err(VaultError::Cycle { .. })

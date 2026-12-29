@@ -23,9 +23,10 @@ extension MarkdownTextView {
         else { return change() }
         place.character = newPlace(place.character)
         change()
-        // TextKit only estimates the height of text it hasn't laid out, and the
-        // view's height limits scrolling, so both have to be right first.
-        layout.ensureLayout(for: layout.documentRange)
+        // TextKit only estimates the height of text it hasn't laid out, and the view's height
+        // limits scrolling, so both have to be right first, down to the end of what will be
+        // visible. Laying out the rest of a long note too would take far longer.
+        layOut(to: place.character, andBelow: clipView.bounds.height)
         let height = layout.usageBoundsForTextContainer.maxY + 2 * textContainerInset.height
         setFrameSize(NSSize(width: frame.width, height: max(height.rounded(.up), clipView.bounds.height)))
         guard let line = lineFrame(at: place.character) else { return }
@@ -37,6 +38,19 @@ extension MarkdownTextView {
         readingPlace = place
         readingPlace?.scrolledTo = clipView.bounds.minY
         readingPlace?.textLength = textStorage?.length ?? 0
+    }
+
+    /// Lays out the text from the start to a character, and then as much as fits in `height`.
+    private func layOut(to character: Int, andBelow height: CGFloat) {
+        guard let layout = textLayoutManager,
+              let location = layout.location(layout.documentRange.location, offsetBy: character),
+              let above = NSTextRange(location: layout.documentRange.location, end: location)
+        else { return }
+        layout.ensureLayout(for: above)
+        // A place at the start or between lines may leave out the character's own line.
+        layout.ensureLayout(for: NSTextRange(location: location))
+        guard let line = lineFrame(at: character) else { return }
+        layout.ensureLayout(for: CGRect(x: 0, y: line.minY - textContainerOrigin.y, width: frame.width, height: 2 * height))
     }
 
     /// The place kept last time, if the reader is still there. Finding it afresh each

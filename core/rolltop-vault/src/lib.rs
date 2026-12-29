@@ -24,8 +24,11 @@ mod merge;
 mod search;
 pub mod sync;
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
+use std::num::NonZero;
 use std::path::Path;
+use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rolltop_crypto::{CryptoError, RecordKey, open_record, reseal_record, seal_record};
@@ -38,7 +41,7 @@ pub use uuid;
 
 use crate::history::History;
 use crate::mail::{ContactPart, LetterPart, Mail};
-use crate::search::SearchIndex;
+use crate::search::{SearchIndex, Words};
 
 /// Most bytes of UTF-8 text a note may hold, title and body together (1 MiB).
 /// Folder titles have the same limit.
@@ -512,32 +515,49 @@ impl Vault {
         Ok(resealed)
     }
 
-    /// Decrypts every record into the in-memory tree and search index.
+    /// Decrypts every record into the in-memory tree and search index. The user waits for
+    /// this at launch, so all processor cores take part in it.
     fn load(&mut self) -> Result<()> {
         let mut stmt = self
             .conn
             .prepare("SELECT id, kind, version, ciphertext FROM records")?;
-        let mut loaded = Vec::new();
         let mut rows = stmt.query([])?;
-        while let Some(row) = rows.next()? {
-            let id_bytes: Vec<u8> = row.get(0)?;
-            let Ok(id) = Uuid::from_slice(&id_bytes) else {
-                continue;
-            };
-            let kind: String = row.get(1)?;
-            let version: i64 = row.get(2)?;
-            let sealed: Vec<u8> = row.get(3)?;
-            match decrypt_payload(&self.key, id, &kind, version, &sealed) {
-                Ok((payload, version)) => match payload.kind.in_tree() {
+        let mut loaded = Vec::new();
+        loop {
+            // Not all at once, or a big vault would be in memory twice.
+            let mut batch = Vec::new();
+            let mut size = 0;
+            while size < LOAD_BATCH_BYTES {
+                let Some(row) = rows.next()? else { break };
+                let id_bytes: Vec<u8> = row.get(0)?;
+                let Ok(id) = Uuid::from_slice(&id_bytes) else {
+                    continue;
+                };
+                let sealed: Vec<u8> = row.get(3)?;
+                size += sealed.len();
+                batch.push(StoredRecord {
+                    id,
+                    kind: row.get(1)?,
+                    version: row.get(2)?,
+                    sealed,
+                });
+            }
+            if batch.is_empty() {
+                break;
+            }
+            for (id, record) in read_records(&self.key, &batch) {
+                match record {
                     // A borrow of `self.conn` is still in use, so not `Vault::show`.
-                    Some(kind) => {
-                        self.index.insert(id, &payload.title, &payload.body);
-                        self.nodes.insert(id, Node::new(kind, &payload, version));
+                    Some(ReadRecord::InTree(node, words)) => {
+                        self.index.insert_words(id, words);
+                        self.nodes.insert(id, node);
                     }
-                    None => loaded.push((id, payload, version)),
-                },
-                Err(_) => {
-                    self.unreadable.insert(id);
+                    Some(ReadRecord::Mail(payload, version)) => {
+                        loaded.push((id, payload, version));
+                    }
+                    None => {
+                        self.unreadable.insert(id);
+                    }
                 }
             }
         }
@@ -937,6 +957,13 @@ impl Vault {
         self.new_id = Box::new(new_id);
     }
 
+    /// Every note and folder, in no particular order.
+    pub fn entries(&self) -> Vec<Entry> {
+        (self.nodes.iter())
+            .map(|(id, node)| self.entry(*id, node))
+            .collect()
+    }
+
     /// Lists the notes and folders directly inside `parent_id`, or at the top level
     /// if `None`: folders first, then by title, ignoring case.
     pub fn list_children(&self, parent_id: Option<Uuid>) -> Result<Vec<Entry>> {
@@ -981,7 +1008,10 @@ impl Vault {
             .into_iter()
             .filter_map(|(id, score)| self.nodes.get(&id).map(|n| (score, self.entry(id, n))))
             .collect();
-        hits.sort_by(|(sa, a), (sb, b)| sb.cmp(sa).then_with(|| title_order(a, b)));
+        // Comparing titles in lowercase is slow, so each is made only once.
+        hits.sort_by_cached_key(|(score, entry)| {
+            (Reverse(*score), entry.title.to_lowercase(), entry.id)
+        });
         hits.into_iter().map(|(_, e)| e).collect()
     }
 
@@ -1006,6 +1036,58 @@ fn sort_entries(entries: &mut [Entry]) {
         let folder_first = (a.kind != Kind::Folder).cmp(&(b.kind != Kind::Folder));
         folder_first.then_with(|| title_order(a, b))
     });
+}
+
+/// How much ciphertext [`Vault::load`] reads before it decrypts it.
+const LOAD_BATCH_BYTES: usize = 16 * 1024 * 1024;
+
+/// A row of the table of records.
+struct StoredRecord {
+    id: Uuid,
+    kind: String,
+    version: i64,
+    sealed: Vec<u8>,
+}
+
+/// What [`Vault::load`] needs of a record. The text of a note isn't kept.
+enum ReadRecord {
+    InTree(Node, Words),
+    Mail(Payload, u64),
+}
+
+/// Decrypts records on several threads. `None` stands for a damaged one.
+fn read_records(key: &RecordKey, records: &[StoredRecord]) -> Vec<(Uuid, Option<ReadRecord>)> {
+    let read = |record: &StoredRecord| {
+        let decrypted =
+            decrypt_payload(key, record.id, &record.kind, record.version, &record.sealed);
+        let record_read = decrypted
+            .ok()
+            .map(|(payload, version)| match payload.kind.in_tree() {
+                Some(kind) => ReadRecord::InTree(
+                    Node::new(kind, &payload, version),
+                    Words::of(&payload.title, &payload.body),
+                ),
+                None => ReadRecord::Mail(payload, version),
+            });
+        (record.id, record_read)
+    };
+    let threads = thread::available_parallelism()
+        .map_or(1, NonZero::get)
+        .min(8);
+    // A thread takes longer to start than a few notes take to read.
+    let share = records.len().div_ceil(threads).max(32);
+    if records.len() <= share {
+        return records.iter().map(read).collect();
+    }
+    thread::scope(|scope| {
+        let parts: Vec<_> = (records.chunks(share))
+            .map(|part| scope.spawn(move || part.iter().map(read).collect::<Vec<_>>()))
+            .collect();
+        parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("reading a record doesn't panic"))
+            .collect()
+    })
 }
 
 /// Seals `payload` as the version after `previous` (`None` for a new record) and stores it.

@@ -17,6 +17,16 @@ cargo run --quiet -p uniffi-bindgen -- \
   generate --library target/release/librolltop_ffi.a \
   --language swift --out-dir "$out"
 
+# UniFFI's way to read a number looks up generic types at run time, for every number. Copying
+# the bytes directly makes long lists, such as all notes, arrive several times faster.
+slow='let _ = withUnsafeMutableBytes(of: &value, { reader.data.copyBytes(to: $0, from: range)})'
+fast='reader.data.withUnsafeBytes { source in withUnsafeMutableBytes(of: &value) { $0.copyMemory(from: UnsafeRawBufferPointer(rebasing: source[range])) } }'
+if [[ "$(grep -cF "$slow" "$out/RolltopCore.swift")" != 1 ]]; then
+  echo "UniFFI now reads numbers differently. Check whether scripts/build-core.sh still has to replace that." >&2
+  exit 1
+fi
+slow="$slow" fast="$fast" perl -pi -e 's/\Q$ENV{slow}\E/$ENV{fast}/' "$out/RolltopCore.swift"
+
 # SwiftPM doesn't notice when only the library changed, and would keep an app or
 # tests linked to the old one. A constant with its hash makes it link them again;
 # a comment wouldn't, because it doesn't change the compiled file.

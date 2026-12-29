@@ -55,6 +55,25 @@ import Testing
         #expect(model.listSelection == nil)
     }
 
+    /// Drawing a long list takes many milliseconds, so this has to be rare.
+    @Test func theListIsDrawnAgainOnlyWhenItChanges() throws {
+        let note = try vault.add("a")
+        _ = try vault.add("b")
+        let model = makeModel()
+        let before = model.listChanges
+        model.takeInSyncedChanges()
+        model.moveSelection(by: 1)
+        model.openNote(note)
+        try type("c", into: model)
+        #expect(model.save())
+        #expect(model.listChanges == before)
+
+        // The hidden list has the new title already, but has to be drawn with it now.
+        model.closeNote()
+        #expect(model.notes.map(\.title) == ["b", "c"])
+        #expect(model.listChanges > before)
+    }
+
     @Test func buildsTheFolderTree() throws {
         let work = try vault.addFolder("Work")
         let old = try vault.addFolder("Old", in: work)

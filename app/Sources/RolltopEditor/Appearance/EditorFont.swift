@@ -1,5 +1,6 @@
 import AppKit
 import CoreText
+import Synchronization
 
 /// The writing fonts bundled with the app. The raw values are saved in the
 /// user's settings, so don't change them.
@@ -58,7 +59,27 @@ public enum EditorFont: String, CaseIterable, Identifiable, Sendable {
     }
 
     /// `face` at `size`, or the system font if the bundled file can't be read.
+    ///
+    /// Lists ask for the same few fonts for every row, so they are kept.
     public func font(_ face: Face = .regular, size: CGFloat) -> NSFont {
+        let key = FontKey(font: self, face: face, size: size)
+        return Self.fonts.withLock { fonts in
+            if let font = fonts[key] { return font }
+            let font = makeFont(face, size: size)
+            fonts[key] = font
+            return font
+        }
+    }
+
+    private struct FontKey: Hashable {
+        let font: EditorFont
+        let face: Face
+        let size: CGFloat
+    }
+
+    private static let fonts = Mutex<[FontKey: NSFont]>([:])
+
+    private func makeFont(_ face: Face, size: CGFloat) -> NSFont {
         guard let descriptor = Self.descriptors[url(face)] else {
             return .systemFont(ofSize: size, weight: face.isBold ? .bold : .regular)
         }

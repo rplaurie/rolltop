@@ -2,6 +2,7 @@
 import { bindings, defineConfig, exports } from "cf/config";
 
 const name = "rolltop";
+const dbId = "54597c5b-c770-414e-986a-e326f0ba1b3f";
 
 export default defineConfig({
   worker: {
@@ -23,14 +24,11 @@ export default defineConfig({
 
     env: {
       ASSETS: bindings.assets(),
-      // Accounts, devices, prekeys and vault records. Add the database's `id`
-      // before the first deploy; see "Deploy the Worker" in the README.
-      // Its migrations are in ./migrations.
-      DB: bindings.d1({ name }),
+      // Accounts, devices, prekeys and vault records.
+      DB: bindings.d1({ name, id: dbId }),
       // One Mailbox per account.
       MAILBOX: bindings.durableObject({ worker: name, exportName: "Mailbox" }),
     },
-
     exports: {
       Mailbox: exports.durableObject({ storage: "sqlite" }),
     },

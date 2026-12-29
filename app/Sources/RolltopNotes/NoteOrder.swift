@@ -50,21 +50,24 @@ public struct NoteOrder: Equatable, Sendable {
         switch key {
         case .edited: sorted(notes, by: \.editedAt)
         case .created: sorted(notes, by: \.createdAt)
-        case .title: notes.sorted { Self.titlesAscend($0, $1, reversed: isReversed) }
+        case .title:
+            notes.indices.sorted { Self.titlesAscend(notes[$0], notes[$1], reversed: isReversed) }.map { notes[$0] }
         }
     }
 
     /// Equal dates are sorted by title from A to Z, whichever way the dates go.
     /// So are the notes without a date, after all others.
     private func sorted(_ notes: [Entry], by date: (Entry) -> Date?) -> [Entry] {
-        notes.sorted { a, b in
-            switch (date(a), date(b)) {
+        // Sorting moves everything many times, and entries are slow to copy. Numbers aren't.
+        let dates = notes.map { date($0)?.timeIntervalSinceReferenceDate }
+        return notes.indices.sorted { a, b in
+            switch (dates[a], dates[b]) {
             case (let a?, let b?) where a != b: (a > b) != isReversed
             case (_?, nil): true
             case (nil, _?): false
-            default: Self.titlesAscend(a, b)
+            default: Self.titlesAscend(notes[a], notes[b])
             }
-        }
+        }.map { notes[$0] }
     }
 
     /// Compares titles as they are shown, the way the Finder sorts names. Equal

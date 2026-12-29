@@ -27,6 +27,8 @@ public struct EditorStyle: Equatable {
     public var verticalInset: CGFloat
 
     let bodyFont: NSFont
+    /// The width of an average character of the body font.
+    let averageCharacterWidth: CGFloat
 
     public init(
         typeface: EditorFont = .standard,
@@ -57,6 +59,8 @@ public struct EditorStyle: Equatable {
         self.minimumHorizontalInset = minimumHorizontalInset
         self.verticalInset = verticalInset
         bodyFont = typeface.font(size: textSize)
+        let sample = "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz " as NSString
+        averageCharacterWidth = sample.size(withAttributes: [.font: bodyFont]).width / CGFloat(sample.length)
     }
 
     public static var standard: EditorStyle { EditorStyle() }
@@ -85,10 +89,4 @@ public struct EditorStyle: Equatable {
 
     /// The width of a full text column, in points.
     public var textWidth: CGFloat { averageCharacterWidth * columnWidth }
-
-    /// The width of an average character of the body font.
-    var averageCharacterWidth: CGFloat {
-        let sample = "abcdefghijklmnopqrstuvwxyz abcdefghijklmnopqrstuvwxyz " as NSString
-        return sample.size(withAttributes: [.font: bodyFont]).width / CGFloat(sample.length)
-    }
 }

@@ -30,9 +30,11 @@ struct RootView: View {
     }
 
     private func retry() {
-        app.open()
-        // It may be sealed with the key that couldn't be read before.
-        if account.account.signedInName == nil { account.restore() }
+        Task {
+            await app.openInBackground()
+            // It may be sealed with the key that couldn't be read before.
+            if account.account.signedInName == nil { account.restore() }
+        }
     }
 }
 

@@ -161,9 +161,15 @@ private struct LetterRow: View {
     }
 }
 
-/// Only the highlight of `paperRow` shows that a row is a button.
+/// Besides the highlight of `paperRow`, a row gets darker as soon as the mouse button is down.
 private struct RowButtonStyle: ButtonStyle {
-    func makeBody(configuration: Configuration) -> some View { configuration.label }
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label.background {
+            RoundedRectangle(cornerRadius: 10)
+                .fill(Color(nsColor: Palette.text))
+                .opacity(configuration.isPressed ? 0.07 : 0)
+        }
+    }
 }
 
 /// What can be done with a letter, for menus and for the open letter.

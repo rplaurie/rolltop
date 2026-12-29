@@ -26,6 +26,20 @@ import Testing
         #expect(makeTextView("").textLayoutManager != nil)
     }
 
+    @Test(arguments: ["", "a", "Žluťoučký kůň\r\n\t\0👩‍👩‍👧 e\u{301} 漢字", String(repeating: "é👍", count: 50_000)])
+    func givesItsTextAsANativeString(text: String) {
+        let native = makeTextView(text).nativeText
+        #expect(native.utf8.elementsEqual(text.utf8))
+        #expect(native.utf8.withContiguousStorageIfAvailable { _ in true } == true)
+    }
+
+    @Test func givesItsTextAlsoWithHalfAnEmoji() {
+        let textView = makeTextView("")
+        let half = NSString(characters: [0x61, 0xD83D, 0x62], length: 3)
+        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: half as String)
+        #expect(textView.nativeText == "a\u{FFFD}b")
+    }
+
     @Test func stylesWhileKeepingTheSource() {
         let textView = makeTextView("# Title\n**bold** [l](https://x.com)")
         #expect(textView.string == "# Title\n**bold** [l](https://x.com)")

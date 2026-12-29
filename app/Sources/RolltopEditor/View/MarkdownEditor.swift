@@ -85,6 +85,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         textView.hasTitle = hasTitle
         textView.isEditable = isEditable
         textView.string = shownText
+        context.coordinator.shownText = shownText
         // Moves the caret out of the title's mark.
         textView.setSelectedRange(textView.selectedRange())
         textView.textStorage.map { textView.styler?.restyleAll($0) }
@@ -107,10 +108,12 @@ public struct MarkdownEditor: NSViewRepresentable {
         controller?.textView = textView
         textView.setStyle(style)
         let text = shownText
-        if textView.string != text, !textView.hasMarkedText() {
+        // This runs with every key, so it must not read the whole text from the text view.
+        if !text.isIdentical(to: context.coordinator.shownText), !textView.hasMarkedText(), !textView.shows(text) {
             let selection = textView.selectedRange()
             textView.emojiPicker?.end()
             textView.string = text
+            context.coordinator.shownText = text
             let length = (text as NSString).length
             let location = min(selection.location, length)
             textView.setSelectedRange(NSRange(location: location, length: min(selection.length, length - location)))
@@ -121,6 +124,9 @@ public struct MarkdownEditor: NSViewRepresentable {
     @MainActor
     public final class Coordinator: NSObject, NSTextViewDelegate {
         var text: Binding<String>
+        /// What the text view shows, as one of Swift's own strings. After an edit it's the
+        /// very string that the binding got, so comparing the two takes no time.
+        var shownText = ""
         /// The editor's own undo stack. By default a text view uses its
         /// window's, so undo would reach into a previously shown document.
         private let undoManager = UndoManager()
@@ -134,10 +140,9 @@ public struct MarkdownEditor: NSViewRepresentable {
         }
 
         public func textDidChange(_ notification: Notification) {
-            guard let textView = notification.object as? MarkdownTextView, !textView.isTakingInText else { return }
-            if text.wrappedValue != textView.string {
-                text.wrappedValue = textView.string
-            }
+            guard let textView = notification.object as? MarkdownTextView else { return }
+            shownText = textView.nativeText
+            if !textView.isTakingInText, !shownText.isIdentical(to: text.wrappedValue) { text.wrappedValue = shownText }
         }
     }
 }

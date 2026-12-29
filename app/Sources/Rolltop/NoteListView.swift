@@ -7,6 +7,9 @@ import SwiftUI
 ///
 /// This isn't a `List`, because a click opens a note while the arrow keys only
 /// move the highlight, and a `List` reports both as the same change.
+///
+/// Its body goes through all notes, so it must not read what changes often, such as the
+/// highlight. The rows and `HighlightReveal` read that themselves.
 struct NoteListView: View {
     let model: NotesModel
     /// The editor's look. The list shares its font and the place of its text.
@@ -35,15 +38,8 @@ struct NoteListView: View {
                         .padding(.top, 56)
                         .padding(.bottom, 20)
                         .id(Self.top)
-                    ForEach(model.notes, id: \.id) { note in
-                        NoteRow(
-                            model: model,
-                            note: note,
-                            dates: NoteDates(now: now).descriptions(of: note),
-                            font: font,
-                            isSelected: note.id == model.listSelection,
-                            send: send
-                        )
+                    ForEach(ListedNotes(notes: model.notes, change: model.listChanges), id: \.id) { note in
+                        NoteRow(model: model, note: note, now: now, font: font, send: send)
                     }
                 }
                 .frame(maxWidth: style.textWidth + 2 * NoteRow.inset)
@@ -56,13 +52,7 @@ struct NoteListView: View {
             .focusEffectDisabled()
             .focused(focusedPane, equals: .noteList)
             .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat], action: handleKey)
-            .onChange(of: model.listSelection) { reveal(in: proxy) }
-            .onChange(of: model.openNoteID) { reveal(in: proxy) }
-            .onChange(of: model.order) { reveal(in: proxy) }
-            .onChange(of: model.renamingID) { old, new in
-                // The new name or edited date may have moved the note.
-                if new == nil, old == model.listSelection { reveal(in: proxy) }
-            }
+            .background(HighlightReveal(model: model, proxy: proxy, top: Self.top))
         }
         .overlay {
             switch EmptyNoteList(model) {
@@ -107,16 +97,6 @@ struct NoteListView: View {
         return .handled
     }
 
-    /// Scrolls to the highlighted note, only as far as needed to see it.
-    private func reveal(in proxy: ScrollViewProxy) {
-        guard let id = model.listSelection else { return }
-        if id == model.notes.first?.id {
-            proxy.scrollTo(Self.top, anchor: .top)
-        } else {
-            proxy.scrollTo(id)
-        }
-    }
-
     private var title: String {
         if model.isSearching { return "Search" }
         switch model.sidebarSelection {
@@ -125,6 +105,48 @@ struct NoteListView: View {
         case .folder: return model.selectedFolderTitle
         // `MailboxView` has these.
         case .inbox, .sent: return ""
+        }
+    }
+}
+
+/// The notes for `ForEach`. SwiftUI compares them several times for each change, and this
+/// makes that a comparison of two numbers.
+private struct ListedNotes: RandomAccessCollection, Equatable {
+    let notes: [Entry]
+    let change: Int
+
+    var startIndex: Int { notes.startIndex }
+    var endIndex: Int { notes.endIndex }
+    subscript(position: Int) -> Entry { notes[position] }
+
+    static func == (a: Self, b: Self) -> Bool { a.change == b.change }
+}
+
+/// Keeps the highlighted note in view.
+private struct HighlightReveal: View {
+    let model: NotesModel
+    let proxy: ScrollViewProxy
+    /// The id of what is above the first note.
+    let top: String
+
+    var body: some View {
+        Color.clear
+            .onChange(of: model.listSelection) { reveal() }
+            .onChange(of: model.openNoteID == nil) { if model.openNoteID == nil { reveal() } }
+            .onChange(of: model.order) { reveal() }
+            .onChange(of: model.renamingID) { old, new in
+                // The new name or edited date may have moved the note.
+                if new == nil, old == model.listSelection { reveal() }
+            }
+    }
+
+    /// Scrolls to the highlighted note, only as far as needed to see it.
+    private func reveal() {
+        guard let id = model.listSelection else { return }
+        if id == model.notes.first?.id {
+            proxy.scrollTo(top, anchor: .top)
+        } else {
+            proxy.scrollTo(id)
         }
     }
 }
@@ -179,12 +201,14 @@ struct NoteRow: View {
 
     let model: NotesModel
     let note: Entry
-    let dates: [String]
+    /// Decides which dates are "today".
+    let now: Date
     let font: EditorFont
-    let isSelected: Bool
     let send: ((UUID) -> Void)?
 
     var body: some View {
+        let isSelected = model.listSelection == note.id
+        let dates = NoteDates(now: now).descriptions(of: note)
         VStack(alignment: .leading, spacing: 5) {
             EditableTitle(model: model, id: note.id, title: note.title)
                 .textFieldStyle(.plain)

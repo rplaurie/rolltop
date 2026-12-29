@@ -115,8 +115,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         account.letters = letters
         dockBadge = DockBadge(letters: letters) { NSApp.dockTile.badgeLabel = $0 }
         startWatchingForSync()
-        app.open()
-        account.restore()
+        Task {
+            await app.openInBackground()
+            // The session is sealed with the vault's key.
+            account.restore()
+        }
     }
 
     /// Call this before the account is restored, which starts the first sync.

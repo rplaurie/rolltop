@@ -84,7 +84,22 @@ public final class NotesModel {
     public private(set) var sidebarHighlight: SidebarItem = .allNotes
 
     /// The notes in the note list: the selected folder's, or the search results.
-    public private(set) var notes: [Entry] = []
+    public private(set) var notes: [Entry] {
+        get {
+            _ = listChanges
+            return listed
+        }
+        set {
+            listed = newValue
+            listChanges += 1
+        }
+    }
+    /// Goes up with each change of `notes` that has to show, so that views don't compare
+    /// thousands of entries to find out.
+    public private(set) var listChanges = 0
+    @ObservationIgnored private var listed: [Entry] = []
+    /// Whether `listed` has changed without `listChanges` going up, while a note hid the list.
+    @ObservationIgnored private var isListOutdated = false
     /// How All Notes and the folders are sorted. Other lists have their own order.
     public private(set) var order: NoteOrder
     /// The note list's highlighted row. While a note is open, that note's, unless
@@ -206,7 +221,7 @@ public final class NotesModel {
     public var isLetterOpen: Bool { isMailboxShown && openNoteID == nil && mailbox.openLetter != nil }
 
     /// Whether there is any note at all.
-    var hasNotes: Bool { !vault.recentNotes(limit: 1).isEmpty }
+    var hasNotes: Bool { tree.hasNotes }
 
     public var selectedFolder: UUID? {
         if case .folder(let id) = sidebarSelection { return id }
@@ -306,7 +321,12 @@ public final class NotesModel {
     }
 
     private func reloadList() {
-        notes = listedNotes()
+        let new = listedNotes()
+        // Most syncs change nothing in the list, and then it needn't be drawn again.
+        if isListOutdated || new != listed {
+            isListOutdated = false
+            notes = new
+        }
         if let openNoteID {
             // It has the highlight for when the user returns to the list. If it was
             // moved out of the list, another note has.
@@ -402,9 +422,12 @@ public final class NotesModel {
             }
             // The list is sorted again when the user returns to it.
             tree.update(saved)
-            if let index = notes.firstIndex(where: { $0.id == openNoteID }) {
-                notes[index].title = saved.title
-                notes[index].editedAt = saved.editedAt
+            // Not through `notes`: the open note hides the list, and drawing it again would
+            // hold up the typing.
+            if let index = listed.firstIndex(where: { $0.id == openNoteID }) {
+                isListOutdated = true
+                listed[index].title = saved.title
+                listed[index].editedAt = saved.editedAt
             }
             return true
         } catch {

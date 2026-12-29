@@ -1,3 +1,4 @@
+import RolltopCore
 import RolltopEditor
 import RolltopNotes
 import SwiftUI
@@ -197,6 +198,32 @@ struct MainWindow: View {
         }
     }
 
+    /// The open letter, if it's one from someone else.
+    private func received(_ open: MailboxModel.OpenLetter?) -> LetterEntry? {
+        if case .letter(let letter)? = open?.row, letter.mailbox == .inbox { return letter }
+        return nil
+    }
+
+    /// Whether it has been sent or received. One that waits has its buttons above its text.
+    private func isLetter(_ open: MailboxModel.OpenLetter?) -> Bool {
+        if case .letter? = open?.row { return true }
+        return false
+    }
+
+    private func reply() {
+        if let letter = received(model.mailbox.openLetter) { letterActions?.compose(.reply(letter)) }
+    }
+
+    /// Whether an open note's buttons fit above the main pane, with New Note next to them.
+    private var hasRoomForButtons: Bool { pane.width == 0 || pane.width >= 680 }
+
+    /// The buttons on the left keep their places while the list shows, and only can't be seen.
+    /// If they came and went with the note, AppKit would add their views again each time, which
+    /// took longer than everything else about opening a note. In a narrow window they do come
+    /// and go, or they would push New Note into the menu for what doesn't fit.
+    ///
+    /// The ones on the right always come and go. They share their glass with New Note, and AppKit
+    /// updates the glass of the others only when an item comes or goes.
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         if #available(macOS 26, *) {
@@ -205,65 +232,76 @@ struct MainWindow: View {
         } else {
             sidebarToggle
         }
-        if model.openNoteID != nil {
-            ToolbarItem(placement: .navigation) {
-                Button { model.closeNote() } label: {
-                    Label("Close Note", systemImage: "chevron.left")
-                }
-                .help("Back to the list (⌘[)")
+        let hasNote = model.openNoteID != nil
+        let letter = model.isLetterOpen && letterActions != nil ? model.mailbox.openLetter : nil
+        ToolbarItem(placement: .navigation) {
+            Button { if hasNote { model.closeNote() } else { model.mailbox.closeLetter() } } label: {
+                Label(hasNote ? "Close Note" : "Close Letter", systemImage: "chevron.left")
             }
-            ToolbarItemGroup {
-                MarkdownToolbar(controller: controller)
-            }
+            .help("Back to the list (⌘[)")
+            .invisible(!hasNote && letter == nil)
         }
-        if model.isLetterOpen, let open = model.mailbox.openLetter, let letterActions {
-            ToolbarItem(placement: .navigation) {
-                Button { model.mailbox.closeLetter() } label: {
-                    Label("Close Letter", systemImage: "chevron.left")
-                }
-                .help("Back to the list (⌘[)")
-            }
-            if case .letter(let letter) = open.row {
-                ToolbarItemGroup {
-                    if letter.mailbox == .inbox {
-                        Button { letterActions.compose(.reply(letter)) } label: {
-                            Label("Reply", systemImage: "arrowshape.turn.up.left")
-                        }
-                        .help("Reply (⌘R)")
-                    }
-                    Button { model.mailbox.requestDeletion(of: open.row) } label: {
-                        Label("Delete Letter", systemImage: "trash")
-                    }
-                    .help("Delete the letter (⌘⌫)")
-                }
-            }
+        .glass(hasNote || letter != nil)
+        .hidden(!hasNote && letter == nil && !hasRoomForButtons)
+        ToolbarItemGroup {
+            MarkdownToolbar(controller: controller).invisible(!hasNote)
         }
+        .glass(hasNote)
+        // A letter's own buttons need the room.
+        .hidden(letter != nil || (!hasNote && !hasRoomForButtons))
+        ToolbarItem {
+            Button { reply() } label: {
+                Label("Reply", systemImage: "arrowshape.turn.up.left")
+            }
+            .help("Reply (⌘R)")
+        }
+        .hidden(received(letter) == nil)
+        ToolbarItem {
+            Button { if let letter { model.mailbox.requestDeletion(of: letter.row) } } label: {
+                Label("Delete Letter", systemImage: "trash")
+            }
+            .help("Delete the letter (⌘⌫)")
+        }
+        .hidden(!isLetter(letter))
         ToolbarItem { Spacer() }
-        if let note = model.openNoteID, let letterActions {
-            ToolbarItem {
-                Button { letterActions.compose(.note(note)) } label: {
-                    Label("Send…", systemImage: "paperplane")
-                }
-                .help("Send as a letter (⌘⇧D)")
+        ToolbarItem {
+            Button { if let note = model.openNoteID { letterActions?.compose(.note(note)) } } label: {
+                Label("Send…", systemImage: "paperplane")
             }
+            .help("Send as a letter (⌘⇧D)")
         }
-        if model.openNoteID != nil {
-            ToolbarItem {
-                Button { focusMode.toggle() } label: {
-                    Label(
-                        focusMode.isOn ? "Leave Focus Mode" : "Enter Focus Mode",
-                        systemImage: focusMode.isOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
-                    )
-                }
-                .help("Focus mode (⌘⇧F)")
+        .hidden(!hasNote || letterActions == nil)
+        ToolbarItem {
+            Button { focusMode.toggle() } label: {
+                Label(
+                    focusMode.isOn ? "Leave Focus Mode" : "Enter Focus Mode",
+                    systemImage: focusMode.isOn ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right"
+                )
             }
+            .help("Focus mode (⌘⇧F)")
         }
+        .hidden(!hasNote)
         ToolbarItem {
             Button { model.createNote(in: model.selectedFolder) } label: {
                 Label("New Note", systemImage: "square.and.pencil")
             }
             .help("New note (⌘N)")
         }
+    }
+}
+
+private extension View {
+    /// Leaves its place empty.
+    func invisible(_ isInvisible: Bool) -> some View {
+        opacity(isInvisible ? 0 : 1).disabled(isInvisible).accessibilityHidden(isInvisible)
+    }
+}
+
+private extension ToolbarContent {
+    /// Whether macOS 26 draws its glass behind this.
+    @ToolbarContentBuilder
+    func glass(_ isShown: Bool) -> some ToolbarContent {
+        if #available(macOS 26, *) { sharedBackgroundVisibility(isShown ? .automatic : .hidden) } else { self }
     }
 }
 

@@ -57,6 +57,38 @@ public final class AppModel {
         }
     }
 
+    /// Does the same as `open` without holding up the app, which a big vault or a question
+    /// from the Keychain would.
+    public func openInBackground() async {
+        guard notes == nil, !isChangingKey else { return }
+        // Shows the failure, too.
+        _ = await openDetached { opener throws(VaultOpenError) in try opener.openVault() }
+    }
+
+    /// Opens the vault on another thread and shows the result. Returns why it didn't open.
+    private func openDetached(
+        _ open: @escaping @Sendable (VaultOpener) throws(VaultOpenError) -> OpenedVault
+    ) async -> VaultOpenError? {
+        isChangingKey = true
+        let opener = opener
+        let result = await Task.detached { () -> Result<OpenedVault, VaultOpenError> in
+            do throws(VaultOpenError) {
+                return .success(try open(opener))
+            } catch {
+                return .failure(error)
+            }
+        }.value
+        isChangingKey = false
+        switch result {
+        case .success(let opened):
+            show(opened)
+            return nil
+        case .failure(let error):
+            show(error)
+            return error
+        }
+    }
+
     private func show(_ opened: OpenedVault) {
         vault = opened.vault
         lock = opened.lock
@@ -145,23 +177,8 @@ public final class AppModel {
     /// Opens locked notes. Needs no connection.
     func unlock(password: String) async throws(VaultOpenError) {
         guard lockedName != nil, !isChangingKey else { return }
-        isChangingKey = true
-        let opener = opener
-        let result = await Task.detached { () -> Result<OpenedVault, VaultOpenError> in
-            do throws(VaultOpenError) {
-                return .success(try opener.openVault(password: password))
-            } catch {
-                return .failure(error)
-            }
-        }.value
-        isChangingKey = false
-        switch result {
-        case .success(let opened):
-            show(opened)
-        case .failure(let error):
-            show(error)
-            throw error
-        }
+        let failure = await openDetached { opener throws(VaultOpenError) in try opener.openVault(password: password) }
+        if let failure { throw failure }
     }
 
     /// Saves the open note, closes the vault and forgets its key. Returns false, with the

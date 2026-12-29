@@ -1,0 +1,245 @@
+import AppKit
+import RolltopCore
+@testable import Rolltop
+@testable import RolltopEditor
+@testable import RolltopNotes
+import SwiftUI
+import Testing
+
+/// Time limits for what people do most, in the real window with a very big vault.
+///
+/// Run them with `scripts/test-performance.sh`. The ordinary test run skips them, because the
+/// limits are for a release build on a Mac that isn't busy. AGENTS.md says what to do when one
+/// fails.
+@MainActor
+@Suite(.serialized, .enabled(if: SampleVault.cache != nil))
+struct PerformanceTests {
+    // MARK: The vault
+
+    @Test func openingTheVault() throws {
+        let sample = try SampleVault()
+        defer { sample.remove() }
+        // This one runs in the background.
+        var vault: Vault!
+        try measure("open the vault, off the main thread", limit: 400, runs: 4) { _ in
+            vault = nil
+            vault = try Vault.open(path: sample.path, key: SampleVault.key)
+        }
+        let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
+        measure("make the notes model", limit: 20) { _ in _ = NotesModel(vault: vault, defaults: defaults) }
+        try measure("read all entries", limit: 12) { _ in _ = try vault.entries() }
+        measure("search for a letter", limit: 16) { _ in _ = vault.search(query: "a") }
+    }
+
+    // MARK: The list
+
+    @Test func theList() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let model = app.model, folders = app.sample.folders
+        try await app.measure("select a folder", limit: 45) { model.selectSidebar(.folder(folders[$0])) }
+        try await app.measure("select all notes", limit: 50, before: { model.selectSidebar(.folder(folders[$0])) }) { _ in
+            model.selectSidebar(.allNotes)
+        }
+        try await app.measure("arrow key in the list", limit: 12, runs: 24) { _ in model.moveSelection(by: 1) }
+        try await app.measure("sort the list", limit: 55, runs: 6) { _ in model.sort(by: .title) }
+        try await app.measure("type in the search field", limit: 55, before: { _ in model.searchText = "n" }) { _ in
+            model.searchText = "no"
+        }
+        model.searchText = ""
+        try await app.measureFrames("scroll the list", limit: 20) { list in
+            for i in 0..<40 {
+                try await list.step { app.scrollList(to: CGFloat(i) * 300) }
+            }
+        }
+    }
+
+    // MARK: Notes
+
+    @Test func openingNotes() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let model = app.model, notes = app.sample.notes
+        try await app.measure("open a note", limit: 90, before: { _ in model.closeNote() }) { model.openNote(notes[$0 * 100]) }
+        try await app.measure("go to another note", limit: 65) { model.openNote(notes[$0 * 100 + 1]) }
+        try await app.measure("close a note", limit: 65, before: { model.openNote(notes[$0 * 100]) }) { _ in model.closeNote() }
+        try await app.measure("create a note", limit: 90, runs: 6, before: { _ in model.closeNote() }) { _ in
+            model.createNote(in: nil)
+        }
+    }
+
+    @Test func writing() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        app.model.openNote(app.sample.notes[1])
+        try await app.measureWriting("a note", typing: 12, saving: 20)
+        try await app.measure("take in synced changes", limit: 45) { _ in app.model.takeInSyncedChanges() }
+    }
+
+    @Test func writingInALongNote() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        app.model.openNote(app.sample.longNote)
+        try await app.measureWriting("a very long note", typing: 25, saving: 40)
+        for (place, limit) in [("end", 150.0), ("start", 65.0)] {
+            if place == "start" { try app.moveCursor(to: 0) }
+            try await app.settle()
+            try await app.measure("zoom a very long note, \(place)", limit: limit, runs: 6) {
+                app.settings.textSize = 18 + Double($0 % 2)
+            }
+        }
+    }
+
+    // MARK: Moving parts
+
+    @Test func animations() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let sidebar = app.model.sidebar
+        for (place, note) in [("list", nil), ("note", app.sample.notes[1])] {
+            if let note { app.model.openNote(note) }
+            try await app.settle()
+            try await app.measureFrames("slide the sidebar, \(place)", limit: 70) { frames in
+                for isShown in [false, true] {
+                    try await frames.step(lasting: .milliseconds(500)) { sidebar.isShown = isShown }
+                }
+            }
+            try await app.measure("drag the sidebar's edge, \(place)", limit: 45) { sidebar.resize(to: 200 + CGFloat($0 * 4)) }
+            try await app.measure("resize the window, \(place)", limit: 45) { app.resize(width: 1000 - CGFloat($0) * 20) }
+        }
+    }
+}
+
+// MARK: Measuring
+
+/// The time that counts for a limit. Other apps can only make an action slower, so this looks
+/// at the fastest quarter of the runs.
+private func typical(_ times: [Duration]) -> Duration { times.sorted()[times.count / 4] }
+
+private func check(_ name: String, _ time: Duration, limit: Double, _ location: SourceLocation) {
+    let milliseconds = time / .milliseconds(1)
+    let number = String(format: "%6.1f", milliseconds)
+    print("PERF \(name.padding(toLength: 40, withPad: " ", startingAt: 0)) \(number) ms   limit \(Int(limit)) ms")
+    #expect(milliseconds <= limit, "\(name) took \(number) ms", sourceLocation: location)
+}
+
+/// Checks the time of something that runs without the window.
+@MainActor
+private func measure(
+    _ name: String, limit: Double, runs: Int = 8, location: SourceLocation = #_sourceLocation, _ action: (Int) throws -> Void
+) rethrows {
+    let times = try (0..<runs).map { run in try ContinuousClock().measure { try action(run) } }
+    check(name, typical(times), limit: limit, location)
+}
+
+/// The main window with the big vault.
+@MainActor
+private final class TestApp {
+    /// Times each step of a longer movement.
+    @MainActor
+    final class Frames {
+        fileprivate let watch: MainThreadWatch
+        fileprivate var times: [Duration] = []
+        fileprivate init(_ watch: MainThreadWatch) { self.watch = watch }
+
+        func step(lasting time: Duration = .milliseconds(30), _ action: () throws -> Void) async throws {
+            times.append(try await watch.longestStretch(for: time, of: action))
+        }
+    }
+
+    let sample: SampleVault
+    let model: NotesModel
+    let settings: AppearanceSettings
+    private let window: KeyWindow
+    private let watch = MainThreadWatch()
+
+    init() async throws {
+        sample = try SampleVault()
+        let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
+        model = NotesModel(vault: try Vault.open(path: sample.path, key: SampleVault.key), defaults: defaults)
+        settings = AppearanceSettings(defaults: defaults, setAppearance: { _ in })
+        window = try await KeyWindow.open(
+            MainWindow(model: model, settings: settings, focusMode: FocusMode()), width: 1100, height: 720
+        )
+        window.styleMask.insert([.fullSizeContentView, .resizable])
+        resize(width: 1100)
+        model.selectSidebar(.allNotes)
+        try await settle()
+    }
+
+    func close() {
+        watch.stop()
+        window.close()
+        sample.remove()
+    }
+
+    func settle() async throws {
+        for _ in 0..<5 { try await window.settle() }
+    }
+
+    func resize(width: CGFloat) { window.setContentSize(NSSize(width: width, height: 720)) }
+
+    func scrollList(to y: CGFloat) {
+        func scrollViews(in view: NSView) -> [NSScrollView] {
+            (view as? NSScrollView).map { [$0] } ?? view.subviews.flatMap(scrollViews)
+        }
+        let list = scrollViews(in: window.contentView!).max { $0.documentHeight < $1.documentHeight }!
+        list.contentView.scroll(to: NSPoint(x: 0, y: y))
+        list.reflectScrolledClipView(list.contentView)
+    }
+
+    /// Checks how long an action, and showing its result, holds up the main thread.
+    func measure(
+        _ name: String, limit: Double, runs: Int = 12, location: SourceLocation = #_sourceLocation,
+        before prepare: ((Int) -> Void)? = nil, _ action: (Int) throws -> Void
+    ) async throws {
+        var times: [Duration] = []
+        for run in 0..<runs {
+            if let prepare {
+                prepare(run)
+                try await Task.sleep(for: .milliseconds(60))
+            }
+            times.append(try await watch.longestStretch { try action(run) })
+        }
+        check(name, typical(times), limit: limit, location)
+    }
+
+    /// Checks the longest hold-up during a movement. Goes through it three times.
+    func measureFrames(
+        _ name: String, limit: Double, location: SourceLocation = #_sourceLocation, _ movement: (Frames) async throws -> Void
+    ) async throws {
+        var longest: [Duration] = []
+        for _ in 0..<3 {
+            let frames = Frames(watch)
+            try await movement(frames)
+            longest.append(frames.times.max()!)
+        }
+        check(name, longest.min()!, limit: limit, location)
+    }
+
+    func moveCursor(to character: Int) throws {
+        let editor = try #require(window.firstResponder as? MarkdownTextView)
+        editor.setSelectedRange(NSRange(location: character, length: 0))
+        editor.scrollRangeToVisible(editor.selectedRange())
+    }
+
+    /// Checks typing and saving near the start and at the end of the open note.
+    func measureWriting(_ name: String, typing: Double, saving: Double, location: SourceLocation = #_sourceLocation) async throws {
+        try await settle()
+        let editor = try #require(window.firstResponder as? MarkdownTextView)
+        for (place, character) in [("start", 50), ("end", editor.nativeText.utf16.count - 10)] {
+            try moveCursor(to: character)
+            try await settle()
+            func type() { editor.insertText("x", replacementRange: editor.selectedRange()) }
+            try await measure("type in \(name), \(place)", limit: typing, runs: 24, location: location) { _ in type() }
+            try await measure("save \(name), \(place)", limit: saving, runs: 8, location: location) { _ in
+                type()
+                #expect(model.save())
+            }
+        }
+    }
+}
+
+private extension NSScrollView {
+    var documentHeight: CGFloat { documentView?.frame.height ?? 0 }
+}
