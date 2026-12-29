@@ -123,3 +123,15 @@ section ol {
 section li {
   margin-top: 0.4rem;
 }
+
+.pricing dl {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.4rem 1.25rem;
+  margin: 1rem 0;
+}
+
+.pricing dt {
+  color: var(--text);
+  font-weight: 700;
+}
