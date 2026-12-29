@@ -140,7 +140,7 @@ import Testing
         try await arrive([letter("One"), letter("Two")])
         let old = try notes
         try #require(mail.vault).mail = [letter("Other")]
-        try await mac.app.useVaultKey(Data(repeating: 3, count: 32))
+        _ = try await mac.app.useVaultKey(Data(repeating: 3, count: 32))
         try await settle()
         #expect(try notes !== old)
         #expect(tile.label == "1")

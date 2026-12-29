@@ -232,13 +232,15 @@ public final class AccountModel {
             end(session)
             self.session = nil
         }
+        let uncheckedReason: String?
         do {
-            try await app.useVaultKey(signedIn.vaultKey, lock: lock)
+            uncheckedReason = try await app.useVaultKey(signedIn.vaultKey, lock: lock)
         } catch {
             end(signedIn.session)
             throw error
         }
         try keep(signedIn.session)
+        if let uncheckedReason { throw AccountFailure.lockNotChecked(.password, uncheckedReason) }
     }
 
     /// Changes the password. Signs out the user's other Macs.
@@ -286,7 +288,7 @@ public final class AccountModel {
             }
             if let session { end(session) }
             session = nil
-            if let uncheckedReason { throw AccountFailure.lockNotChecked(uncheckedReason) }
+            if let uncheckedReason { throw AccountFailure.lockNotChecked(.off, uncheckedReason) }
         }
     }
 
@@ -304,7 +306,9 @@ public final class AccountModel {
         // The lock goes first. After a crash in between, the user signs in again with the new
         // password, which is better than to have to unlock with the old one.
         do {
-            if let lock, app.lock != nil { try app.setLock(lock) }
+            if let lock, app.lock != nil, let uncheckedReason = try app.setLock(lock) {
+                failure = .lockNotChecked(.password, uncheckedReason)
+            }
         } catch {
             failure = .lockNotChanged(error.message)
         }
@@ -342,12 +346,15 @@ public final class AccountModel {
             } catch {
                 throw AccountFailure.keychain(error.localizedDescription)
             }
+            let uncheckedReason: String?
             do {
-                try app.setLock(lock)
+                uncheckedReason = try app.setLock(lock)
             } catch {
+                // The lock is still off.
                 try? store.save(.open(session))
                 throw error
             }
+            if let uncheckedReason { throw AccountFailure.lockNotChecked(.on, uncheckedReason) }
         }
     }
 
@@ -357,7 +364,7 @@ public final class AccountModel {
             let uncheckedReason = try await app.removeLock(password: password)
             // If this fails, `restore` tries again.
             if let session { try? store.save(form(of: session)) }
-            if let uncheckedReason { throw AccountFailure.lockNotChecked(uncheckedReason) }
+            if let uncheckedReason { throw AccountFailure.lockNotChecked(.off, uncheckedReason) }
         }
     }
 

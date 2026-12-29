@@ -121,6 +121,129 @@ import Testing
         }
     }
 
+    enum Change: CaseIterable {
+        case turnOn, turnOff, changePassword, signInAgain, newAccount, move, resetOnLockScreen
+    }
+
+    /// A Mac that is ready for `change`, with the password "old".
+    private func prepare(_ change: Change) async throws -> TestMac {
+        let mac = try TestMac(), account = mac.flow.account
+        try mac.write("A note")
+        if change == .move {
+            // Notes with another key than the one of the account that they join.
+            try await account.startSignUp(name: "Grace", address: "address", password: "old")
+            try await account.finishSignUp()
+            mac.client.vaultKey = try #require(mac.keys.key)
+        } else {
+            try await account.signIn(name: "Ada", address: "address", password: "old")
+        }
+        if change != .turnOn { try await account.turnOnLock(password: "old") }
+        switch change {
+        case .newAccount:
+            mac.client.error = .SessionEnded
+            try? await account.changePassword(current: "old", new: "?")
+            mac.client.error = nil
+            try await account.startSignUp(name: "Grace", address: "address", password: "new")
+        case .move:
+            mac.client.accountID = "other"
+            try? await account.signIn(name: "Ada", address: "address", password: "new")
+            #expect(account.waitingName == "Ada")
+        case .resetOnLockScreen:
+            return try mac.relaunched()
+        default:
+            break
+        }
+        return mac
+    }
+
+    private func make(_ change: Change, on account: AccountModel) async throws(AccountFailure) {
+        switch change {
+        case .turnOn: try await account.turnOnLock(password: "old")
+        case .turnOff: try await account.turnOffLock(password: "old")
+        case .changePassword: try await account.changePassword(current: "old", new: "new")
+        case .signInAgain: try await account.signIn(name: "Ada", address: "address", password: "new")
+        case .newAccount: try await account.finishSignUp()
+        case .move: try await account.joinNotes()
+        case .resetOnLockScreen:
+            try await account.resetPassword(name: "Ada", address: "address", recoveryKey: "words", newPassword: "new")
+        }
+    }
+
+    /// The Keychain fails at every call, once or from then on, also when a key is read back.
+    /// The app goes on, and what it shows is what the next launch finds. Signing out then
+    /// leaves notes without a lock.
+    @Test(arguments: Change.allCases, [true, false])
+    func theLockIsShownAsItIsAfterAFailure(change: Change, onlyOneCallFails: Bool) async throws {
+        var unchecked = 0
+        for call in 0... {
+            var hasFailed = false
+            for signsOut in [false, true] {
+                let context: Comment = "call \(call), signs out: \(signsOut)"
+                let mac = try await prepare(change), account = mac.flow.account
+                mac.keys.failingCalls = call..<(onlyOneCallFails ? call + 1 : .max)
+                let failure: AccountFailure?
+                do throws(AccountFailure) {
+                    try await make(change, on: account)
+                    failure = nil
+                } catch {
+                    failure = error
+                }
+                hasFailed = mac.keys.hasFailed
+                mac.keys.failingCalls = 0..<0
+                if case .lockNotChecked = failure { unchecked += 1 }
+
+                let isOn = account.isLockOn, isOff = account.isLockOff, name = account.signedInName
+                if !hasFailed { #expect(failure == nil && isOn == (change != .turnOff), context) }
+                // The token is readable only while the lock is off.
+                if isOn { #expect(mac.store.session == nil, context) }
+                // The passwords that open the lock as the app shows it.
+                let passwords = ["old", "new"].filter { password in
+                    mac.app.lock.map { mac.app.opener.opens($0, password: password) } ?? true
+                }
+                // Notes that take the account's new password are not left without the account.
+                if mac.app.lock != nil, passwords == ["new"] { #expect(name != nil, context) }
+                if signsOut {
+                    guard name != nil else { continue }
+                    try await account.signOut()
+                    #expect(account.isLockOff && account.signedInName == nil, context)
+                    let next = try mac.relaunched()
+                    #expect(next.app.notes?.notes.map(\.title) == ["A note"], context)
+                    #expect(next.flow.account.isLockOff && next.flow.account.signedInName == nil, context)
+                    continue
+                }
+
+                let next = try mac.relaunched()
+                let asksForPassword = next.app.lockedName != nil
+                if isOn || isOff {
+                    #expect(isOn == asksForPassword && isOff != asksForPassword, context)
+                } else {
+                    // Then the window says that the Keychain can't be read.
+                    guard case .failed(.keyStore) = mac.app.state else { return #expect(Bool(false), context) }
+                }
+                if asksForPassword {
+                    var opened: [String] = []
+                    for password in passwords where next.app.notes == nil {
+                        if await next.flow.unlock(password: password) == nil { opened.append(password) }
+                    }
+                    #expect(opened.count == 1, context)
+                    // With the lock shown, exactly its password opens the notes.
+                    if mac.app.lock != nil { #expect(opened == passwords, context) }
+                }
+                #expect(next.app.notes?.notes.map(\.title) == ["A note"], context)
+                #expect(next.flow.account.isLockOn == asksForPassword, context)
+                // While the notes can't be opened, the app doesn't know who is signed in.
+                if mac.app.notes != nil { #expect(next.flow.account.signedInName == name, context) }
+                #expect(isPlainKeyStored(in: next.keys) != asksForPassword && next.keys.nextKey == nil, context)
+                if name != nil { #expect((next.store.session == nil) == asksForPassword, context) }
+            }
+            // There was no call left to fail.
+            if !hasFailed { break }
+        }
+        // Moving the notes opens them again, which reads the key.
+        let isChecked = change == .move || change == .resetOnLockScreen
+        #expect(unchecked == (isChecked ? 0 : 2))
+    }
+
     /// The session is sealed first. If the app quits right then, the lock is still off.
     @Test func aSealedSessionOpensWithoutTheLock() async throws {
         try await signIn()
@@ -349,7 +472,7 @@ import Testing
             switch (calls, deletesSession) {
             case (0, _): #expect(failure.map { if case .lockStillOn = $0 { true } else { false } } == true)
             case (_, false): #expect(failure == .onlyLockTurnedOff("Access denied."))
-            case (1, true): #expect(failure == .lockNotChecked("Access denied."))
+            case (1, true): #expect(failure == .lockNotChecked(.off, "Access denied."))
             default: #expect(failure == nil)
             }
 
@@ -415,6 +538,38 @@ import Testing
         #expect(mac.flow.failure?.contains("couldn’t check") == true)
         #expect(account.isLockOff)
         #expect(try mac.relaunched().flow.account.isLockOff)
+    }
+
+    /// The same when turning it on or changing its password.
+    @Test(arguments: [AccountFlow.Screen.turnOnLock, .changePassword, .signIn])
+    func aNewLockThatCantBeChecked(screen: AccountFlow.Screen) async throws {
+        try await signIn()
+        if screen != .turnOnLock { try await account.turnOnLock(password: "first password") }
+        mac.flow.open(screen)
+        mac.flow.address = "address"
+        mac.flow.password = screen == .signIn ? "new password" : "first password"
+        mac.flow.newPassword = "new password"
+        mac.flow.repeatedPassword = "new password"
+        let password = screen == .turnOnLock ? "first password" : "new password"
+        // The call that reads back the current key.
+        mac.keys.failingCalls = screen == .turnOnLock ? 5..<6 : 4..<5
+        mac.flow.submit()
+        await mac.waitUntilIdle()
+        #expect(mac.keys.hasFailed)
+        let outcome: AccountFlow.Outcome = switch screen {
+        case .turnOnLock: .lockOn
+        case .changePassword: .passwordChanged
+        default: .signedIn
+        }
+        #expect(mac.flow.screen == .done(outcome))
+        #expect(mac.flow.failure?.contains("couldn’t check") == true)
+        #expect(account.isLockOn && !account.isLockOff)
+        #expect(!isSessionReadable)
+
+        let next = try mac.relaunched()
+        expectLocked(next)
+        #expect(await next.flow.unlock(password: password) == nil)
+        #expect(next.flow.account.signedInName == "Ada")
     }
 
     /// The password was changed on another Mac, for example. The app finds out from a sync,

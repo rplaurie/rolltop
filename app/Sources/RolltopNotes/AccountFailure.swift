@@ -15,9 +15,9 @@ public enum AccountFailure: Error, Equatable {
     case keychain(String)
     /// It worked, but the local lock still takes the password from before.
     case lockNotChanged(String)
-    /// It worked, and the Keychain has taken the key without the lock, but the key couldn't be
-    /// read back.
-    case lockNotChecked(String)
+    /// It worked, and the Keychain has taken the key with this change to the local lock, but the
+    /// key couldn't be read back.
+    case lockNotChecked(LockChange, String)
     /// The lock couldn't be turned off, so the user is still signed in.
     case lockStillOn(String)
     /// Signing out has turned off the lock, but the user is still signed in.
@@ -35,6 +35,10 @@ public enum AccountFailure: Error, Equatable {
     /// Letters couldn't be turned off, so the user is still signed in.
     case letters(LettersError)
 
+    public enum LockChange: Sendable {
+        case on, off, password
+    }
+
     public var message: String {
         switch self {
         case .account(let error): Self.message(for: error)
@@ -45,7 +49,11 @@ public enum AccountFailure: Error, Equatable {
         case .keychain(let reason): "Rolltop can’t use the “Rolltop account” item in your Keychain. \(reason)"
         case .lockNotChanged(let reason):
             "This worked, but on this Mac, your notes still unlock with the password from before. To change that, sign in again. \(reason)"
-        case .lockNotChecked(let reason):
+        case .lockNotChecked(.on, let reason):
+            "The lock was turned on, but Rolltop couldn’t check that in your Keychain. To be sure, quit Rolltop and see whether it asks for your password when you open it again. \(reason)"
+        case .lockNotChecked(.password, let reason):
+            "The lock on this Mac now takes your account’s current password, but Rolltop couldn’t check that in your Keychain. If you had another password before, keep it until Rolltop has opened with the current one. \(reason)"
+        case .lockNotChecked(.off, let reason):
             "The lock was turned off, but Rolltop couldn’t check that in your Keychain. Keep your password until Rolltop has opened without it. \(reason)"
         case .lockStillOn(let reason):
             "You’re still signed in, and the lock is still on. \(reason)"

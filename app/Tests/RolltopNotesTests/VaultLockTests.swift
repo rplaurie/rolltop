@@ -57,7 +57,7 @@ private let otherKey = Data(repeating: 3, count: 32)
         try makeVault(key: oldKey)
         let keys = MemoryKeyStore(key: oldKey)
         let lock = try lock(oldKey, "old")
-        try opener(keys).setLock(lock)
+        #expect(try opener(keys).setLock(lock, replacing: nil) == nil)
         #expect(keys.key == lock.stored)
         #expect(keys.key?.range(of: oldKey) == nil)
         #expect(keys.nextKey == nil)
@@ -69,7 +69,7 @@ private let otherKey = Data(repeating: 3, count: 32)
         // Another way to know the key, without the password.
         #expect(try opener(keys).openVault(known: [lock]).lock == lock)
 
-        try opener(keys).removeLock(lock)
+        #expect(try opener(keys).removeLock(lock) == nil)
         #expect(keys.key == oldKey)
         #expect(try opens(keys, password: nil))
     }
@@ -113,10 +113,10 @@ private let otherKey = Data(repeating: 3, count: 32)
         // As the app does, which has the vault open before most steps.
         func current() throws -> LockedKey { try lock(oldKey, "old") }
         switch step {
-        case .turnOn: try opener(keys).setLock(lock(oldKey, "old"))
-        case .changePassword: try opener(keys).setLock(lock(oldKey, "new"))
+        case .turnOn: _ = try opener(keys).setLock(lock(oldKey, "old"), replacing: nil)
+        case .changePassword: _ = try opener(keys).setLock(lock(oldKey, "new"), replacing: current())
         case .move: try opener(keys).changeKey(to: newKey, known: current(), lock: lock(newKey, "new", name: "Grace"))
-        case .turnOff: try opener(keys).removeLock(current())
+        case .turnOff: _ = try opener(keys).removeLock(current())
         case .bringBack: try opener(keys).changeKey(to: oldKey, lock: lock(oldKey, "new"))
         }
     }
@@ -194,8 +194,53 @@ private let otherKey = Data(repeating: 3, count: 32)
     @Test func aLeftoverIsNoObstacle() throws {
         try makeVault(key: oldKey)
         let keys = MemoryKeyStore(key: try lock(oldKey, "old").stored, nextKey: try lock(oldKey, "older").stored)
-        try opener(keys).setLock(lock(oldKey, "new"))
+        #expect(try opener(keys).setLock(lock(oldKey, "new"), replacing: lock(oldKey, "old")) == nil)
         #expect(try opens(keys, password: "new"))
+    }
+
+    /// Turning the lock on or off, or changing its password, has either happened, checked or
+    /// not, or it hasn't. It never throws after it has happened.
+    @Test(arguments: [Step.turnOn, .changePassword, .turnOff], [true, false])
+    func aFailureTellsWhatTheStoreHolds(step: Step, onlyOneCallFails: Bool) throws {
+        var unchecked = 0
+        for call in 0... {
+            let keys = try start(step), before = keys.key
+            keys.failingCalls = call..<(onlyOneCallFails ? call + 1 : .max)
+            let old = try lock(oldKey, "old"), new = try lock(oldKey, "new")
+            let after = switch step {
+            case .turnOn: old.stored
+            case .changePassword: new.stored
+            default: oldKey
+            }
+            do {
+                let reason = switch step {
+                case .turnOn: try opener(keys).setLock(old, replacing: nil)
+                case .changePassword: try opener(keys).setLock(new, replacing: old)
+                default: try opener(keys).removeLock(old)
+                }
+                #expect(keys.key == after, "\(call)")
+                if reason != nil {
+                    unchecked += 1
+                    // The next key was read back, so it stays until the current one is.
+                    #expect(keys.nextKey == (step == .turnOff ? nil : after), "\(call)")
+                }
+            } catch {
+                #expect(keys.key == before, "\(call)")
+            }
+            if !keys.hasFailed { break }
+        }
+        #expect(unchecked == 1)
+    }
+
+    /// The next key may be the only one that opens the vault, if the last change wasn't checked.
+    @Test func theNextKeyStaysUntilTheCurrentOneIsRight() throws {
+        try makeVault(key: oldKey)
+        let old = try lock(oldKey, "old"), damaged = Data("damaged".utf8)
+        let keys = MemoryKeyStore(key: damaged, nextKey: old.stored)
+        #expect(throws: VaultOpenError.self) { try opener(keys).setLock(lock(oldKey, "new"), replacing: old) }
+        #expect(keys.key == damaged && keys.nextKey == old.stored)
+        #expect(try opens(keys, password: "old"))
+        #expect(keys.key == old.stored)
     }
 
     /// Only the key of these notes gets past a forgotten password.

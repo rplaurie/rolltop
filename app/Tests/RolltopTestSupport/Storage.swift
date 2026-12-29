@@ -30,6 +30,12 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
     /// If set, the app is gone after this many more calls. The last one takes effect.
     var callsUntilCrash: Int?
     private(set) var hasCrashed = false
+    /// These calls fail and change nothing, counted from when this is set. The others work.
+    var failingCalls = 0..<0 {
+        didSet { (calls, hasFailed) = (0, false) }
+    }
+    private var calls = 0
+    private(set) var hasFailed = false
     private(set) var saves = 0
 
     init(key: Data? = nil, nextKey: Data? = nil) {
@@ -42,6 +48,11 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
 
     private func call<T>(_ body: () throws -> T) throws -> T {
         if isDenied || hasCrashed { throw Denied() }
+        calls += 1
+        if failingCalls.contains(calls - 1) {
+            hasFailed = true
+            throw Denied()
+        }
         if callsUntilCrash == 0 {
             hasCrashed = true
             throw Denied()

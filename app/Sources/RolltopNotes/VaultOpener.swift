@@ -87,6 +87,10 @@ struct OpenedVault: Sendable {
 ///
 /// Turning it off replaces the current key in place, in one step, and takes no password: the
 /// notes are open then, so the app has the plain key.
+///
+/// The store can take a new current key and then not let it be read back. The change has
+/// happened then. So `setLock` and `removeLock` don't throw, but return why it couldn't be
+/// checked. A next key stays until the current one has been read.
 public struct VaultOpener: Sendable {
     public let vaultURL: URL
     private let keyStore: any VaultKeyStore
@@ -223,31 +227,31 @@ public struct VaultOpener: Sendable {
     /// Whether the password opens `lock`. Takes about half a second.
     func opens(_ lock: LockedKey, password: String) -> Bool { unwrap(lock.stored, password: password) == lock.key }
 
-    /// Turns the lock on, or changes its password. The vault must have opened with
-    /// `lock.key`, and can stay open.
-    func setLock(_ lock: LockedKey) throws(VaultOpenError) {
-        // The current key has opened the vault, so a next one is only a leftover.
-        try useStore { if try keyStore.loadNextKey() != nil { try keyStore.deleteNextKey() } }
+    /// Turns the lock on, or changes its password if `oldLock` is on. The vault must have opened
+    /// with `lock.key`, and can stay open.
+    ///
+    /// If this throws, the lock is as it was. If the store takes the locked key but then doesn't
+    /// let it be read back, the lock has changed, and this returns the reason.
+    func setLock(_ lock: LockedKey, replacing oldLock: LockedKey?) throws(VaultOpenError) -> String? {
+        if try useStore({ try keyStore.loadNextKey() }) != nil {
+            // It is only a leftover if the current key opens the vault. The last change may not
+            // have been checked.
+            guard try currentKey() == oldLock?.stored ?? lock.key else {
+                throw .keyStore("The key couldn’t be read back.")
+            }
+            try useStore { try keyStore.deleteNextKey() }
+        }
         // What is read back is, byte for byte, what the password has opened.
         try saveNext(lock.stored)
-        try makeCurrent(lock.stored)
+        return try replaceCurrent(with: lock.stored)
     }
 
     /// Turns the lock off. The vault must have opened with `lock`, and can stay open.
     ///
     /// If this throws, the lock is still on. If the store takes the plain key but then doesn't
     /// let it be read back, the lock is off, and this returns the reason.
-    @discardableResult
     func removeLock(_ lock: LockedKey) throws(VaultOpenError) -> String? {
-        try useStore { try keyStore.replaceKey(with: lock.key) }
-        let savedKey: Data?
-        do {
-            savedKey = try keyStore.loadKey()
-        } catch {
-            return error.localizedDescription
-        }
-        guard savedKey == lock.key else { throw .keyStore("The key couldn’t be read back.") }
-        return nil
+        try replaceCurrent(with: lock.key)
     }
 
     private func unwrap(_ stored: Data, password: String) -> Data? {
@@ -269,17 +273,27 @@ public struct VaultOpener: Sendable {
     /// Stores what opens the vault as the current key. If this fails, the next key is still
     /// there.
     private func makeCurrent(_ contents: Data) throws(VaultOpenError) {
-        let saved = try useStore {
-            if try keyStore.loadKey() == nil {
-                try keyStore.saveKey(contents)
-            } else {
-                try keyStore.replaceKey(with: contents)
-            }
-            return try keyStore.loadKey()
+        let isMissing = try currentKey() == nil
+        if let uncheckedReason = try replaceCurrent(with: contents, isMissing: isMissing) {
+            throw .keyStore(uncheckedReason)
+        }
+    }
+
+    /// Changes the current key in place, and then deletes the next one. If this throws, the
+    /// current key is as it was. If the store takes the new one but then doesn't let it be read
+    /// back, this returns the reason, and the next key is still there.
+    private func replaceCurrent(with contents: Data, isMissing: Bool = false) throws(VaultOpenError) -> String? {
+        try useStore { try isMissing ? keyStore.saveKey(contents) : keyStore.replaceKey(with: contents) }
+        let saved: Data?
+        do {
+            saved = try keyStore.loadKey()
+        } catch {
+            return error.localizedDescription
         }
         guard saved == contents else { throw .keyStore("The new key couldn’t be read back.") }
         // If this fails, the next launch tries again.
         try? keyStore.deleteNextKey()
+        return nil
     }
 
     /// A new key is made only when there is neither a key nor a vault file.
