@@ -249,7 +249,7 @@ public final class AccountFlow {
             switch failure {
             case nil:
                 finish(at: next)
-            case .sessionNotSaved, .lockNotChanged:
+            case .sessionNotSaved, .lockNotChanged, .lockNotChecked:
                 // It worked, apart from this.
                 finish(at: next)
                 fail(failure?.message ?? "")

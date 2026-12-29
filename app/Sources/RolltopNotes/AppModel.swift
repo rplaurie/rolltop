@@ -190,14 +190,23 @@ public final class AppModel {
         self.lock = lock
     }
 
-    /// Turns the lock off, if the password is right. The notes stay open.
-    func removeLock(password: String) async throws(VaultOpenError) {
-        guard let lock else { return }
+    /// Turns the lock off, if the password is right. The notes stay open. Returns what
+    /// `VaultOpener.removeLock` does.
+    func removeLock(password: String) async throws(VaultOpenError) -> String? {
+        guard let lock else { return nil }
         let opener = opener
         guard await Task.detached(operation: { opener.opens(lock, password: password) }).value else {
             throw .wrongPassword(name: lock.name)
         }
-        try opener.removeLock(lock)
+        return try removeLock()
+    }
+
+    /// Turns the lock off without asking for the password. That takes open notes.
+    func removeLock() throws(VaultOpenError) -> String? {
+        if let lockedName { throw .locked(name: lockedName) }
+        guard let lock else { return nil }
+        let uncheckedReason = try opener.removeLock(lock)
         self.lock = nil
+        return uncheckedReason
     }
 }

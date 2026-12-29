@@ -15,6 +15,13 @@ public enum AccountFailure: Error, Equatable {
     case keychain(String)
     /// It worked, but the local lock still takes the password from before.
     case lockNotChanged(String)
+    /// It worked, and the Keychain has taken the key without the lock, but the key couldn't be
+    /// read back.
+    case lockNotChecked(String)
+    /// The lock couldn't be turned off, so the user is still signed in.
+    case lockStillOn(String)
+    /// Signing out has turned off the lock, but the user is still signed in.
+    case onlyLockTurnedOff(String)
     /// The account's notes have another key than the ones here, so its recovery key couldn't
     /// open a lock.
     case otherKey
@@ -38,6 +45,12 @@ public enum AccountFailure: Error, Equatable {
         case .keychain(let reason): "Rolltop can’t use the “Rolltop account” item in your Keychain. \(reason)"
         case .lockNotChanged(let reason):
             "This worked, but on this Mac, your notes still unlock with the password from before. To change that, sign in again. \(reason)"
+        case .lockNotChecked(let reason):
+            "The lock was turned off, but Rolltop couldn’t check that in your Keychain. Keep your password until Rolltop has opened without it. \(reason)"
+        case .lockStillOn(let reason):
+            "You’re still signed in, and the lock is still on. \(reason)"
+        case .onlyLockTurnedOff(let reason):
+            "The lock is off now, but you’re still signed in, because Rolltop can’t remove the “Rolltop account” item from your Keychain. Try to sign out again. \(reason)"
         case .otherKey:
             "The notes on this Mac are encrypted with another key than the ones in your account. Sign in again to fix this, then turn on the lock."
         case .busy: "Rolltop is still busy with your account. Try again in a moment."

@@ -107,7 +107,7 @@ struct AccountWindow: View {
         case .signOut:
             title("Sign out?")
             text("Your notes stay on this Mac, and you can go on writing. To sign in again, you need your name, address and password.")
-            if flow.account.isLockOn { text("Rolltop still asks for this password when it opens. You can turn that off in Settings.") }
+            if flow.account.isLockOn { text("Signing out also turns off the lock. From then on, the notes on this Mac open without a password.") }
             if flow.letters?.isTurnedOn == true { lettersAfterSigningOut }
             footer("Sign Out")
         case .turnOnLock:

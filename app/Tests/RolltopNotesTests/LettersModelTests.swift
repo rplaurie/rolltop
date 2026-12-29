@@ -276,6 +276,46 @@ import Testing
         #expect(!flow.turnsOffLetters)
     }
 
+    /// Letters go first, then the lock, and then the session.
+    @Test func signingOutWithLettersAndTheLock() async throws {
+        mac.store.session = session("token")
+        let key = try #require(mac.keys.key)
+        mac.client.vaultKey = key
+        _ = letters
+        try account.restore()
+        try await idle()
+        try await account.turnOnLock(password: "password")
+        try await idle()
+        let flow = mac.flow
+        flow.open(.signOut)
+        flow.turnsOffLetters = true
+        flow.password = "password"
+        mail.passwordError = .Offline(message: "")
+        flow.submit()
+        await mac.waitUntilIdle()
+        #expect(account.isLockOn && account.signedInName == "Ada")
+        #expect(letters.isTurnedOn)
+
+        // Letters are off, but the lock isn't.
+        mail.passwordError = nil
+        mac.keys.isDenied = true
+        flow.submit()
+        await mac.waitUntilIdle()
+        #expect(mail.removed == [1])
+        #expect(flow.failure?.contains("the lock is still on") == true)
+        #expect(account.isLockOn && account.signedInName == "Ada")
+        #expect(!letters.isTurnedOn)
+
+        // What is left needs neither the password nor a connection.
+        mail.passwordError = .Offline(message: "")
+        mac.keys.isDenied = false
+        flow.submit()
+        await mac.waitUntilIdle()
+        #expect(flow.screen == .done(.signedOut) && flow.failure == nil)
+        #expect(account.isLockOff && mac.keys.key == key)
+        #expect(mac.store.account == nil)
+    }
+
     // MARK: What it says
 
     @Test func acceptingAKeySendsWhatWaited() async throws {

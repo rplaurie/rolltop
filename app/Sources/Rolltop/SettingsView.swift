@@ -44,8 +44,8 @@ struct SettingsView: View {
 
             LabeledContent("Account") { AccountSettings(flow: account) }
 
-            // Without an account there is no password to lock with.
-            if account.account.signedInName != nil || account.account.isLockOn {
+            // Not while the notes can't be opened: then it may not be known.
+            if account.account.signedInName != nil || account.account.isLockOn || account.account.isLockOff {
                 LabeledContent("Lock") { LockSettings(flow: account) }
                     .padding(.top, 12)
             }
@@ -103,13 +103,18 @@ private struct LockSettings: View {
     let flow: AccountFlow
     @Environment(\.openWindow) private var openWindow
 
+    private var state: String {
+        if flow.account.isLockOn { return "Rolltop asks for your account’s password when it opens." }
+        if flow.account.signedInName != nil { return "Rolltop can ask for your account’s password when it opens." }
+        return "The lock is off. To turn it on, sign in first."
+    }
+
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text(flow.account.isLockOn
-                ? "Rolltop asks for your account’s password when it opens."
-                : "Rolltop can ask for your account’s password when it opens.")
+            Text(state)
                 .foregroundStyle(Color(nsColor: Palette.secondaryText))
-            if flow.account.lockedName == nil {
+            // Without an account there is no password to lock with.
+            if flow.account.lockedName == nil, flow.account.isLockOn || flow.account.signedInName != nil {
                 Button(flow.account.isLockOn ? "Turn Off Lock…" : "Turn On Lock…") {
                     flow.open(flow.account.isLockOn ? .turnOffLock : .turnOnLock)
                     openWindow(id: AccountWindow.id)

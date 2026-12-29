@@ -85,7 +85,8 @@ struct OpenedVault: Sendable {
 /// | Moving, after that | old key and password | new key and password | the new password |
 /// | After the current key is replaced | new | new | the new password |
 ///
-/// Turning it off replaces the current key in place, in one step.
+/// Turning it off replaces the current key in place, in one step, and takes no password: the
+/// notes are open then, so the app has the plain key.
 public struct VaultOpener: Sendable {
     public let vaultURL: URL
     private let keyStore: any VaultKeyStore
@@ -233,12 +234,20 @@ public struct VaultOpener: Sendable {
     }
 
     /// Turns the lock off. The vault must have opened with `lock`, and can stay open.
-    func removeLock(_ lock: LockedKey) throws(VaultOpenError) {
-        let savedKey = try useStore {
-            try keyStore.replaceKey(with: lock.key)
-            return try keyStore.loadKey()
+    ///
+    /// If this throws, the lock is still on. If the store takes the plain key but then doesn't
+    /// let it be read back, the lock is off, and this returns the reason.
+    @discardableResult
+    func removeLock(_ lock: LockedKey) throws(VaultOpenError) -> String? {
+        try useStore { try keyStore.replaceKey(with: lock.key) }
+        let savedKey: Data?
+        do {
+            savedKey = try keyStore.loadKey()
+        } catch {
+            return error.localizedDescription
         }
         guard savedKey == lock.key else { throw .keyStore("The key couldn’t be read back.") }
+        return nil
     }
 
     private func unwrap(_ stored: Data, password: String) -> Data? {

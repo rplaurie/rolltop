@@ -9,8 +9,8 @@ import RolltopCore
 /// it. Signing in can also take two, if the notes on this Mac belong to another account:
 /// it then fails with `.otherAccount`, and `joinNotes` goes on.
 ///
-/// The methods throw what went wrong. Unless that is `.sessionNotSaved` or
-/// `.account(.Unconfirmed)`, the account is as it was.
+/// The methods throw what went wrong. Unless that is `.sessionNotSaved`, `.lockNotChanged`,
+/// `.lockNotChecked` or `.account(.Unconfirmed)`, the account is as it was.
 @MainActor
 @Observable
 public final class AccountModel {
@@ -72,6 +72,10 @@ public final class AccountModel {
 
     /// Whether Rolltop asks for the password when it opens.
     public var isLockOn: Bool { app.isLockOn }
+
+    /// Whether Rolltop opens without a password. If the notes couldn't be opened, that may not
+    /// be known, and both this and `isLockOn` are false.
+    public var isLockOff: Bool { app.notes != nil && !app.isLockOn }
 
     /// Reads who is signed in. Call it at launch, and after the notes have been unlocked.
     public func restore() throws(AccountFailure) {
@@ -255,16 +259,34 @@ public final class AccountModel {
         }
     }
 
-    /// Signs out on this Mac, also without a connection. The notes and their key stay.
+    /// Signs out on this Mac, also without a connection, and turns off the local lock. The
+    /// notes and their key stay. Only for the user: the lock stays on when the server ends a
+    /// session.
+    ///
+    /// The lock goes before the session. If the app quits in between, the notes open without
+    /// a password, the user is still signed in, and signing out again finishes it. The other
+    /// way round, only the password could finish it, on a Mac that no longer has the account.
+    /// Turning off letters comes before both, in `AccountFlow`: it needs the session, and may
+    /// fail without a connection.
     public func signOut() async throws(AccountFailure) {
         try await run {
+            let hadLock = app.lock != nil
+            let uncheckedReason: String?
+            do throws(VaultOpenError) {
+                uncheckedReason = try app.removeLock()
+            } catch {
+                throw AccountFailure.lockStillOn(error.message)
+            }
             do {
                 try store.delete()
             } catch {
-                throw AccountFailure.keychain(error.localizedDescription)
+                // If the app quits now, `restore` still opens the sealed session.
+                let reason = error.localizedDescription
+                throw hadLock ? AccountFailure.onlyLockTurnedOff(reason) : .keychain(reason)
             }
             if let session { end(session) }
             session = nil
+            if let uncheckedReason { throw AccountFailure.lockNotChecked(uncheckedReason) }
         }
     }
 
@@ -332,9 +354,10 @@ public final class AccountModel {
     /// Needs no connection.
     public func turnOffLock(password: String) async throws(AccountFailure) {
         try await run {
-            try await app.removeLock(password: password)
+            let uncheckedReason = try await app.removeLock(password: password)
             // If this fails, `restore` tries again.
             if let session { try? store.save(form(of: session)) }
+            if let uncheckedReason { throw AccountFailure.lockNotChecked(uncheckedReason) }
         }
     }
 
