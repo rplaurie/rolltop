@@ -376,7 +376,7 @@ pub struct Letters {
 }
 
 /// The vault for the calls that nobody has to be able to stop.
-struct Quick<'a>(&'a Vault);
+pub(crate) struct Quick<'a>(pub &'a Vault);
 
 impl SharedVault for Quick<'_> {
     fn with<T>(&self, work: impl FnOnce(&mut vault::Vault) -> T) -> Option<T> {

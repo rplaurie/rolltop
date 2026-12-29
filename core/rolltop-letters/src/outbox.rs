@@ -62,6 +62,19 @@ pub struct Waiting {
     pub may_be_sent: bool,
 }
 
+/// A letter in the outbox with its text, for an export of the vault.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unsent {
+    /// The recipient's name, as the user or the contact has it.
+    pub name: String,
+    pub title: String,
+    /// Markdown.
+    pub body: String,
+    pub written_at: SystemTime,
+    /// See [`Waiting`].
+    pub may_be_sent: bool,
+}
+
 /// What is stored of a letter to send.
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Entry {
@@ -178,6 +191,28 @@ pub(crate) fn list(vault: &Vault, me: &AccountId) -> Result<Vec<(LetterId, Entry
         .collect();
     entries.sort_by_key(|(_, entry)| entry.written_at);
     Ok(entries)
+}
+
+/// The letters of every account that was used with this vault, oldest first. Leaves out
+/// damaged ones.
+pub(crate) fn unsent(vault: &Vault) -> Result<Vec<Unsent>> {
+    let items = vault.local_items(Area::Outbox, "")?;
+    let mut letters: Vec<_> = items
+        .into_iter()
+        .filter_map(|(_, stored)| {
+            let entry: Entry = serde_json::from_slice(&stored).ok()?;
+            let contents = entry.read_contents().ok()?;
+            Some(Unsent {
+                name: entry.name,
+                title: contents.title,
+                body: contents.body,
+                written_at: UNIX_EPOCH + Duration::from_millis(entry.written_at),
+                may_be_sent: entry.may_be_sent,
+            })
+        })
+        .collect();
+    letters.sort_by_key(|letter| letter.written_at);
+    Ok(letters)
 }
 
 /// The writer of a letter.

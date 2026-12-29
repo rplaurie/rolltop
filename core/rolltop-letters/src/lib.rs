@@ -85,7 +85,7 @@ use rolltop_wire::{ApiError, Identity, RuleError};
 use crate::exchange::{Run, State};
 use crate::outbox::Writer;
 
-pub use crate::outbox::{Status, To, Waiting};
+pub use crate::outbox::{Status, To, Unsent, Waiting};
 pub use crate::server::Server;
 pub use crate::trust::KeyChange;
 
@@ -227,6 +227,12 @@ fn seconds(time: SystemTime) -> u64 {
 
 fn with<T>(vault: &impl SharedVault, work: impl FnOnce(&mut Vault) -> Result<T>) -> Result<T> {
     vault.with(work).ok_or(Error::Closed)?
+}
+
+/// Every letter in the vault that hasn't been sent, oldest first. Needs no account: letters
+/// of one that the user has signed out of are in it too.
+pub fn unsent_letters(vault: &impl SharedVault) -> Result<Vec<Unsent>> {
+    with(vault, |vault| outbox::unsent(vault))
 }
 
 impl Letters {

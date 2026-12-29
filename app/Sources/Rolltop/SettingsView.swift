@@ -2,10 +2,11 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The Settings window: font, text size, theme and account. Changes apply at once.
+/// The Settings window: font, text size, theme, account and export. Changes apply at once.
 struct SettingsView: View {
     @Bindable var settings: AppearanceSettings
     let account: AccountFlow
+    let export: ExportModel
 
     var body: some View {
         Form {
@@ -49,6 +50,10 @@ struct SettingsView: View {
                 LabeledContent("Lock") { LockSettings(flow: account) }
                     .padding(.top, 12)
             }
+
+            Divider().padding(.vertical, 12)
+
+            LabeledContent("Export") { ExportSettings(model: export) }
         }
         .padding(24)
         .frame(width: 420)

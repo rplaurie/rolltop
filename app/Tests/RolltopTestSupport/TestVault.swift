@@ -14,6 +14,12 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     var people: [Contact] = []
     /// Edited dates to report instead of the vault's, until the note's next edit.
     var editedAt: [UUID: Date] = [:]
+    /// The same for both dates, for as long as the vault is open.
+    var dates: [UUID: (created: Date?, edited: Date?)] = [:]
+    /// Called before a note is read.
+    var onNote: (UUID) -> Void = { _ in }
+    /// Thrown when these notes are read.
+    var noteErrors: [UUID: any Error] = [:]
 
     init(_ vault: Vault) { self.vault = vault }
 
@@ -48,7 +54,13 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         if let moveError { throw moveError }
         return try vault.moveEntry(id: id, parentId: parentId)
     }
-    func note(id: UUID) throws -> Note { try vault.note(id: id) }
+    func note(id: UUID) throws -> Note {
+        onNote(id)
+        if let error = noteErrors[id] { throw error }
+        var note = try vault.note(id: id)
+        if let dates = dates[id] { (note.createdAt, note.editedAt) = dates }
+        return note
+    }
     func recentNotes(limit: UInt32) -> [Entry] {
         if editedAt.isEmpty { return vault.recentNotes(limit: limit) }
         let notes = vault.recentNotes(limit: .max).map(dated)
@@ -81,6 +93,7 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     private func dated(_ entry: Entry) -> Entry {
         var entry = entry
         if let date = editedAt[entry.id] { entry.editedAt = date }
+        if let dates = dates[entry.id] { (entry.createdAt, entry.editedAt) = dates }
         return entry
     }
 

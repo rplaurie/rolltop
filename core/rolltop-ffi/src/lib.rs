@@ -1,6 +1,7 @@
 //! UniFFI surface of the Rolltop core. Swift sees only what this crate exports.
 
 mod account;
+mod export;
 mod letters;
 mod live;
 mod lock;
@@ -10,6 +11,7 @@ mod vault;
 pub use account::{
     AccountClient, AccountError, AccountField, AccountSession, PendingSignUp, SignedIn,
 };
+pub use export::{UnsentLetter, unsent_letters};
 pub use letters::{
     Contact, KeyChange, Letter, LetterEntry, LetterMailbox, LetterRecipient, LetterStatus, Letters,
     LettersError, LettersReport, MacWithLetters, WaitingLetter,

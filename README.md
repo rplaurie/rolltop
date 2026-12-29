@@ -208,6 +208,16 @@ A Mac's private letter keys, its sessions and letters that haven't been sent are
 
 [`rolltop_letters`](core/rolltop-letters/src/lib.rs) documents what a letter contains, what happens after a lost connection, and the limits. To try it with several accounts, run `scripts/test-server.sh`.
 
+## Export
+
+"Export Everything…" in Settings saves all notes and letters as Markdown files in one .zip file. It works without an account and offline, but not while the notes are locked. **The file isn't encrypted**, which the app says first: anyone who gets it can read it.
+
+- `Notes/` has the notes in their folders, also the empty ones, each exactly as it is stored. The files have the notes' dates.
+- `Inbox/` and `Sent/` have the letters, with whom they are from or to and when above the text. Letters that haven't been sent yet are in `Sent/`, marked "(not sent)", also those of an account that has been signed out of.
+- The account, all keys and the settings aren't in it, so it can't replace a backup of the vault and its key.
+
+File names come from the titles, changed where macOS or Windows couldn't store them. Names that are taken get a number. [`Exporter`](app/Sources/RolltopNotes/Export/Exporter.swift) writes the .zip file in a private temporary folder on the same disk, and only a complete one takes its place. No other readable copy reaches the disk.
+
 ## Where notes are stored
 
 The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither.

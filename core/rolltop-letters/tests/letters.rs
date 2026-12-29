@@ -37,7 +37,18 @@ fn a_letter_and_a_reply() {
     set_up!(mail, time, ada, ben, a, b1, b2);
     a.write(&ben.by_address(), "Hello");
     assert_eq!(a.outbox()[0].status, Status::Waiting);
+    // An export finds it without the account, and with its text.
+    let unsent = rolltop_letters::unsent_letters(&a.mac).unwrap();
+    assert_eq!(unsent.len(), 1);
+    assert_eq!(unsent[0].name, a.outbox()[0].name);
+    assert_eq!(unsent[0].title, "Hello");
+    assert_eq!(
+        unsent[0].body,
+        a.letters.outbox_body(&a.mac, &a.outbox()[0].id).unwrap()
+    );
+    assert_eq!(unsent[0].written_at, a.outbox()[0].written_at);
     let report = a.exchange();
+    assert_eq!(rolltop_letters::unsent_letters(&a.mac).unwrap(), []);
     assert_eq!((report.sent.len(), report.contacts.len()), (1, 1));
     assert_eq!((a.sent(), a.outbox().len()), (vec!["Hello".into()], 0));
 

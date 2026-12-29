@@ -90,6 +90,33 @@ struct PerformanceTests {
         }
     }
 
+    // MARK: In the background
+
+    @Test func exporting() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let vault = app.vault, file = app.sample.directory.appending(path: "export.zip")
+        let export = { @Sendable in
+            _ = try Exporter.export(vault, unsent: { try unsentLetters(vault: vault) }, to: file)
+        }
+        var times: [Duration] = []
+        for _ in 0..<4 {
+            let start = ContinuousClock.now
+            try await Task.detached(operation: export).value
+            times.append(.now - start)
+        }
+        check("export everything, off the main thread", typical(times), limit: 3000, #_sourceLocation)
+
+        // The same as without an export, which takes turns with the window at using the vault.
+        app.model.openNote(app.sample.notes[1])
+        let exports = Task.detached { while !Task.isCancelled { try export() } }
+        try await app.measureWriting("a note while exporting", typing: 12, saving: 20)
+        app.model.closeNote()
+        try await app.measure("arrow key in the list while exporting", limit: 12, runs: 24) { _ in app.model.moveSelection(by: 1) }
+        exports.cancel()
+        _ = await exports.result
+    }
+
     // MARK: Moving parts
 
     @Test func animations() async throws {
@@ -148,6 +175,7 @@ private final class TestApp {
     }
 
     let sample: SampleVault
+    let vault: Vault
     let model: NotesModel
     let settings: AppearanceSettings
     private let window: KeyWindow
@@ -156,7 +184,8 @@ private final class TestApp {
     init() async throws {
         sample = try SampleVault()
         let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
-        model = NotesModel(vault: try Vault.open(path: sample.path, key: SampleVault.key), defaults: defaults)
+        vault = try Vault.open(path: sample.path, key: SampleVault.key)
+        model = NotesModel(vault: vault, defaults: defaults)
         settings = AppearanceSettings(defaults: defaults, setAppearance: { _ in })
         window = try await KeyWindow.open(
             MainWindow(model: model, settings: settings, focusMode: FocusMode()), width: 1100, height: 720

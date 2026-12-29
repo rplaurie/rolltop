@@ -50,7 +50,7 @@ struct RolltopApp: App {
         .restorationBehavior(.disabled)
         .commandsRemoved()
         Settings {
-            SettingsView(settings: appDelegate.settings, account: appDelegate.account)
+            SettingsView(settings: appDelegate.settings, account: appDelegate.account, export: appDelegate.export)
         }
     }
 }
@@ -94,6 +94,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private(set) lazy var letterParts = LetterParts(
         letters: letters, composer: LetterComposer(app: app, letters: letters), account: account
     )
+    private(set) lazy var export = ExportModel(app: app, composer: letterParts.composer)
     private var dockBadge: DockBadge?
     private let network = NetworkWatcher()
     private var isQuitting = false
@@ -185,6 +186,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         RunLoop.main.add(timer, forMode: .common)
         RunLoop.main.add(timer, forMode: .modalPanel)
         return .terminateLater
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        export.stopBeforeQuitting()
     }
 
     /// Ends what `terminateLater` began.
