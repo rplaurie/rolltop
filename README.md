@@ -355,6 +355,7 @@ Drag a note, a draft or a folder onto a folder to move it there, or onto All Not
 | ⌘⌫ | Delete the note or letter, or the folder if the navigation pane has the focus |
 | ⌘F | Search all notes; Return or ↓ goes to the results |
 | ⇧⌘D, ⌘R | Write a letter from the note, answer the letter |
+| ⌘L | Lock Rolltop, if the lock is on |
 | ⇧⌘F | Focus mode: only the text, centred in the window. Esc leaves it. |
 
 ## Writing
@@ -468,7 +469,7 @@ Signing up for an account keeps that key, and stores it on the server encrypted.
 
 ### The lock
 
-Someone with an account can make Rolltop ask for their password when it opens. It is off by default, and Settings turns it on. Lock Now in the Rolltop menu locks at once. The "Rolltop vault key" item then holds the key only encrypted with the password (Argon2id at the cost of signing in, with a random salt), and the "Rolltop account" item is encrypted with a key made from the vault key. Unlocking needs no connection. The letter keys are in the vault, so they are locked with it. [`VaultOpener`](app/Sources/RolltopNotes/VaultOpener.swift) documents what happens when a change is interrupted, and [`rolltop_client::lock`](core/rolltop-client/src/lock.rs) the format.
+Someone with an account can make Rolltop ask for their password when it opens. It is off by default, and Settings turns it on. Lock Now (⌘L) in the Rolltop menu locks at once. The "Rolltop vault key" item then holds the key only encrypted with the password (Argon2id at the cost of signing in, with a random salt), and the "Rolltop account" item is encrypted with a key made from the vault key. Unlocking needs no connection. The letter keys are in the vault, so they are locked with it. [`VaultOpener`](app/Sources/RolltopNotes/VaultOpener.swift) documents what happens when a change is interrupted, and [`rolltop_client::lock`](core/rolltop-client/src/lock.rs) the format.
 
 The password is the account's. A new one set on this Mac, or used here to sign in, also becomes the lock's. If it was changed on another Mac, the old one unlocks until then. A forgotten password takes the recovery key and a connection.
 

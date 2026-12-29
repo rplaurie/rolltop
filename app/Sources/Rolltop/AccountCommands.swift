@@ -32,6 +32,7 @@ struct AccountCommands: Commands {
             }
             if flow.account.isLockOn {
                 Button("Lock Now", action: lockNow)
+                    .keyboardShortcut("l")
                     .disabled(flow.account.lockedName != nil || flow.account.isWorking)
             }
         }
