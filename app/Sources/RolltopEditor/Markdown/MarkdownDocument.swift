@@ -8,8 +8,9 @@ import Foundation
 /// to its first and last row. The `===` or `---` that makes a heading belongs to the row above it.
 ///
 /// The source changes only through `apply`, which parses the lines around the change again.
-/// `DocumentEdits.swift` finds the change for an edit to what shows. Two kinds of places are used
-/// here, both in UTF-16 units: in the source, and "shown" ones in the text on screen.
+/// `DocumentEdits.swift` and the files that it names find the change for an edit to what shows. Two
+/// kinds of places are used here, both in UTF-16 units: in the source, and "shown" ones in the text
+/// on screen.
 final class MarkdownDocument {
     /// What a row is, apart from its text.
     struct Block: Equatable {
