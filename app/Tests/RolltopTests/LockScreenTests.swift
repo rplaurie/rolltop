@@ -70,6 +70,28 @@ import Testing
         #expect(!fields(in: window).contains { $0 is NSSecureTextField })
     }
 
+    /// The button comes after Unlock. A failure leads back to the password field.
+    @Test func unlockingWithTouchID() async throws {
+        try await mac.flow.account.turnOnTouchID(password: "password")
+        try mac.flow.account.lockNow()
+        let window = try await open()
+        defer { window.close() }
+        try await mac.wait { mac.flow.account.canUnlockWithTouchID }
+        try await window.settle()
+        mac.enclave.error = .notRecognized
+        for prompts in 1...2 {
+            try await type("", in: window)
+            #expect(mac.enclave.prompts == prompts - 1)
+            for _ in 0..<2 { try await window.press(.tab) }
+            try await window.press(.space)
+            try await mac.wait { mac.enclave.prompts == prompts }
+            try await window.settle()
+            mac.enclave.error = nil
+        }
+        await mac.waitUntilUnlocked(orFor: .seconds(10))
+        #expect(mac.app.notes?.notes.map(\.title) == ["A secret note"])
+    }
+
     @Test func otherWindowsCloseWhenTheNotesLock() async throws {
         let window = try await KeyWindow.open(Text("A letter").closesWhenLocked(mac.app), width: 200, height: 100)
         defer { window.close() }

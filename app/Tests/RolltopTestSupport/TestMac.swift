@@ -12,6 +12,8 @@ final class TestMac {
     var defaults: UserDefaults { settings.defaults }
     let keys: MemoryKeyStore
     let store: MemoryAccountStore
+    let enclave: FakeEnclave
+    let touchIDStore: MemoryTouchIDStore
     let client: FakeClient
     let app: AppModel
     let flow: AccountFlow
@@ -42,10 +44,10 @@ final class TestMac {
     private let wrapper: any PasswordWrapper
 
     /// Uses `client` for the server, or the stand-in. `wrapper` is for the local lock.
-    convenience init(client: (any AccountClientProtocol)? = nil, wrapper: any PasswordWrapper = QuickWrapper()) throws {
+    convenience init(client: (any AccountClientProtocol)? = nil, wrapper: any PasswordWrapper = QuickWrapper(isSalted: true)) throws {
         try self.init(
             directory: TemporaryDirectory(), settings: SettingsDomain(), keys: MemoryKeyStore(),
-            store: MemoryAccountStore(), fake: FakeClient(), client: client, wrapper: wrapper
+            store: MemoryAccountStore(), enclave: FakeEnclave(), touchIDStore: MemoryTouchIDStore(), fake: FakeClient(), client: client, wrapper: wrapper
         )
     }
 
@@ -56,7 +58,8 @@ final class TestMac {
         store.account = self.store.account
         let isFake = clientInUse is FakeClient
         let mac = try TestMac(
-            directory: directory, settings: settings, keys: keys.relaunched(), store: store, fake: client,
+            directory: directory, settings: settings, keys: keys.relaunched(), store: store,
+            enclave: enclave.relaunched(), touchIDStore: MemoryTouchIDStore(copy: touchIDStore.copy), fake: client,
             client: isFake ? nil : clientInUse, wrapper: wrapper
         )
         mac.flow.restore()
@@ -65,17 +68,19 @@ final class TestMac {
 
     private init(
         directory: TemporaryDirectory, settings: SettingsDomain, keys: MemoryKeyStore, store: MemoryAccountStore,
-        fake: FakeClient, client: (any AccountClientProtocol)?, wrapper: any PasswordWrapper
+        enclave: FakeEnclave, touchIDStore: MemoryTouchIDStore, fake: FakeClient, client: (any AccountClientProtocol)?, wrapper: any PasswordWrapper
     ) throws {
         self.directory = directory
         self.settings = settings
         self.keys = keys
         self.store = store
+        self.enclave = enclave
+        self.touchIDStore = touchIDStore
         self.client = fake
         self.wrapper = wrapper
         app = AppModel(opener: VaultOpener(
             vaultURL: directory.url.appending(path: "vault.sqlite"), keyStore: keys, wrapper: wrapper
-        ))
+        ), touchID: TouchIDUnlock(enclave: enclave, store: touchIDStore))
         app.open()
         clientInUse = client ?? fake
         flow = AccountFlow(account: AccountModel(

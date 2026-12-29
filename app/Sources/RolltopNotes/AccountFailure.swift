@@ -34,6 +34,8 @@ public enum AccountFailure: Error, Equatable {
     case cancelled
     /// Letters couldn't be turned off, so the user is still signed in.
     case letters(LettersError)
+    /// Touch ID didn't unlock the notes, or couldn't be turned on or off.
+    case touchID(TouchIDFailure)
 
     public enum LockChange: Sendable {
         case on, off, password
@@ -64,6 +66,7 @@ public enum AccountFailure: Error, Equatable {
         case .busy: "Rolltop is still busy with your account. Try again in a moment."
         case .otherAccount: "The notes on this Mac belong to another account."
         case .cancelled: "This was cancelled."
+        case .touchID(let failure): failure.message
         case .letters(.WrongPassword): LettersError.WrongPassword.message
         case .letters(let error): "Letters are still on, and you’re still signed in. \(error.message) You can also sign out without turning them off."
         }

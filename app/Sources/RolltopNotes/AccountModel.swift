@@ -77,6 +77,21 @@ public final class AccountModel {
     /// be known, and both this and `isLockOn` are false.
     public var isLockOff: Bool { app.notes != nil && !app.isLockOn }
 
+    /// Whether Touch ID opens the lock too. It may not be usable right now.
+    public var isTouchIDOn: Bool { app.isTouchIDOn }
+
+    /// Whether the lock screen can offer Touch ID now.
+    public var canUnlockWithTouchID: Bool { app.lockedName != nil && app.isTouchIDOn && app.isTouchIDUsable }
+
+    /// Whether Settings can offer it: only for a lock that is on and open.
+    public var canTurnOnTouchID: Bool { app.lock != nil && !app.isTouchIDOn && app.isTouchIDUsable }
+
+    /// Why Touch ID has turned itself off.
+    public var touchIDNotice: String? { app.touchIDNotice?.message }
+
+    /// Finds out whether Touch ID can be used now. Call it when that may have changed.
+    public func refreshTouchID() { app.refreshTouchID() }
+
     /// Reads who is signed in. Call it at launch, and after the notes have been unlocked.
     public func restore() throws(AccountFailure) {
         // Nothing may use the account now, and most likely nothing can read it either.
@@ -371,8 +386,32 @@ public final class AccountModel {
     /// Opens locked notes, and then reads who is signed in with `restore`. Needs no
     /// connection.
     func unlock(password: String) async throws(AccountFailure) {
-        try await run { try await app.unlock(password: password) }
+        try await run {
+            // The user has gone on without it.
+            app.cancelTouchID()
+            try await app.unlock(password: password)
+        }
     }
+
+    /// Shows the Touch ID prompt and then does what `unlock` does. While the prompt is open,
+    /// everything else still works, and makes this throw `.touchID(.superseded)`.
+    func unlockWithTouchID() async throws(AccountFailure) {
+        guard !isWorking else { throw .busy }
+        let key: LockedKey
+        do {
+            key = try await app.askForTouchID()
+        } catch {
+            throw .touchID(error)
+        }
+        try await run { try await app.unlock(with: key) }
+    }
+
+    /// Lets Touch ID open the lock too. Takes the lock's password, but no connection.
+    public func turnOnTouchID(password: String) async throws(AccountFailure) {
+        try await run { try await app.turnOnTouchID(password: password) }
+    }
+
+    public func turnOffTouchID() async throws(TouchIDFailure) { try await app.turnOffTouchID() }
 
     /// Saves the open note and locks the notes now. Nothing syncs until they are unlocked,
     /// because that takes the session.

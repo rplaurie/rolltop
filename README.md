@@ -232,7 +232,27 @@ The password is the account's. A new one set on this Mac, or used here to sign i
 
 Signing out turns the lock off, without a connection or the password: from then on, the notes open without one. If the server ends the session instead, for example because the password was changed on another Mac, the lock stays on. [`AccountModel.signOut`](app/Sources/RolltopNotes/AccountModel.swift) documents what happens when signing out is interrupted.
 
-What the lock doesn't do:
+### Touch ID
+
+While the lock is on, Settings can also let Touch ID unlock the notes. That is off by default, and turning it on takes the password. The lock screen then has a button for it, and always the password too. The prompt never opens by itself. If Touch ID is cancelled, fails or can't be used, for example with the lid closed, the password still works.
+
+A Keychain item that takes a fingerprint would need an Apple Developer account. So the app makes a key in the Mac's Secure Enclave that works only with a fingerprint enrolled at that time, and encrypts the vault key to it. The result is the file `touch-id.json` beside the vault, which only the user can read and which backups are asked to leave out. It is an extra: the Keychain items stay as they are, and losing the file never matters. [`TouchIDUnlock`](app/Sources/RolltopNotes/TouchID.swift) documents it.
+
+Touch ID turns itself off, and the file is deleted, when:
+
+- **the lock changes:** it is turned off, the user signs out or signs in again, the notes move to another account's key, or the password is changed or replaced with the recovery key. The app accepts the file only for the exact lock it was made for, so this also holds if the file can't be deleted.
+- **the fingerprints on the Mac change.** The Secure Enclave then refuses the key for good.
+- **a fingerprint is accepted, but the file turns out to be damaged,** twice in a row. If the Secure Enclave only refuses to use the key, that may pass, so Touch ID stays on. The password works, and Settings can turn Touch ID off.
+
+The user can then turn it on again with the password.
+
+What Touch ID adds to the limits below:
+
+- Anyone with a fingerprint on this Mac can open the notes.
+- The key in the Secure Enclave isn't tied to Rolltop, because the app isn't signed by a known developer. Any program that runs as the user can show a Touch ID prompt with its own text, and gets the vault key if the user agrees.
+- The vault key stays the same, and a Secure Enclave key can't be deleted from a list. Someone with an old copy of the file can still decrypt it, with a program of their own, on this Mac and with an enrolled finger, until the fingerprints change. The file is of no use on another Mac.
+
+### What the lock doesn't do
 
 - Someone with the Mac's files and keychain still sees the user's name, the account's random id, and how many notes, folders and letters there are, with their sizes.
 - They can guess passwords as fast as they can run Argon2id, and a right guess is also the account's password. Only a good password helps.

@@ -18,12 +18,12 @@ public final class AccountFlow {
         case changePassword
         case signOut
         /// The local lock.
-        case turnOnLock, turnOffLock
+        case turnOnLock, turnOffLock, turnOnTouchID
         case done(Outcome)
     }
 
     public enum Outcome: Sendable {
-        case signedUp, signedIn, passwordReset, passwordChanged, signedOut, lockOn, lockOff
+        case signedUp, signedIn, passwordReset, passwordChanged, signedOut, lockOn, lockOff, touchIDOn
     }
 
     public enum Field: Hashable, Sendable {
@@ -76,6 +76,8 @@ public final class AccountFlow {
     private var task: Task<Void, Never>?
     /// The server may have created the account without the app hearing of it.
     private var accountMayExist = false
+    /// Whether the last thing done has changed the lock, and so turned off Touch ID.
+    public private(set) var hasTurnedOffTouchID = false
     /// Where joining the notes leads.
     public private(set) var outcomeOfJoining = Outcome.signedIn
 
@@ -104,6 +106,20 @@ public final class AccountFlow {
     public func unlock(password: String) async -> String? {
         do {
             try await account.unlock(password: password)
+        } catch {
+            return error.message
+        }
+        restore()
+        return nil
+    }
+
+    /// Opens locked notes with Touch ID, as `unlock` does. Returns why it didn't work, or nil
+    /// if there is nothing to say.
+    public func unlockWithTouchID() async -> String? {
+        do {
+            try await account.unlockWithTouchID()
+        } catch .touchID(.superseded) {
+            return nil
         } catch {
             return error.message
         }
@@ -222,6 +238,9 @@ public final class AccountFlow {
         case .turnOffLock:
             guard isPasswordTyped() else { return }
             run(then: .done(.lockOff)) { [self] () async throws(AccountFailure) in try await account.turnOffLock(password: password) }
+        case .turnOnTouchID:
+            guard isPasswordTyped() else { return }
+            run(then: .done(.touchIDOn)) { [self] () async throws(AccountFailure) in try await account.turnOnTouchID(password: password) }
         case .done:
             break
         }
@@ -236,6 +255,7 @@ public final class AccountFlow {
     }
 
     private func run(then next: Screen, _ work: @escaping () async throws(AccountFailure) -> Void) {
+        let hadTouchID = account.isTouchIDOn
         task = Task {
             var failure: AccountFailure?
             do throws(AccountFailure) {
@@ -246,6 +266,8 @@ public final class AccountFlow {
             // The window has closed, and may be open again with something else.
             guard !Task.isCancelled else { return }
             task = nil
+            // Without a lock there is nothing to open with it.
+            hasTurnedOffTouchID = hadTouchID && !account.isTouchIDOn && account.isLockOn
             switch failure {
             case nil:
                 finish(at: next)
@@ -309,7 +331,8 @@ public final class AccountFlow {
             fail(failure.message, in: .password)
         case (.changePassword, .account(.WrongPassword)):
             fail("The current password is wrong.", in: .password)
-        case (.turnOnLock, .account(.WrongPassword)), (.turnOffLock, .vault(.wrongPassword)):
+        case (.turnOnLock, .account(.WrongPassword)), (.turnOffLock, .vault(.wrongPassword)),
+             (.turnOnTouchID, .vault(.wrongPassword)):
             fail(VaultOpenError.wrongPassword(name: "").message, in: .password)
         case (.changePassword, .account(.SessionEnded)):
             clearPasswords()

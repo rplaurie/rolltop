@@ -169,6 +169,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
         guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app.notes) else { return .terminateCancel }
+        app.cancelTouchID()
         // Quitting a second time doesn't wait.
         guard sync.hasWorkBeforeQuitting, !isQuitting else { return .terminateNow }
         isQuitting = true

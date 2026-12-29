@@ -106,6 +106,7 @@ private struct AccountSettings: View {
 /// Whether Rolltop asks for the password when it opens.
 private struct LockSettings: View {
     let flow: AccountFlow
+    @State private var touchIDFailure: String?
     @Environment(\.openWindow) private var openWindow
 
     private var state: String {
@@ -124,9 +125,41 @@ private struct LockSettings: View {
                     flow.open(flow.account.isLockOn ? .turnOffLock : .turnOnLock)
                     openWindow(id: AccountWindow.id)
                 }
+                touchID
             }
         }
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .refreshesTouchID(flow.account)
+    }
+
+    /// Only while the lock is on and this Mac has Touch ID. The lid may be closed now, though.
+    @ViewBuilder private var touchID: some View {
+        if flow.account.isTouchIDOn {
+            Text("Touch ID unlocks your notes too.")
+                .foregroundStyle(Color(nsColor: Palette.secondaryText))
+            Button("Turn Off Touch ID") {
+                Task {
+                    do throws(TouchIDFailure) {
+                        try await flow.account.turnOffTouchID()
+                        touchIDFailure = nil
+                    } catch {
+                        touchIDFailure = error.message
+                    }
+                }
+            }
+            if let touchIDFailure { Text(touchIDFailure).textSelection(.enabled) }
+        } else {
+            if let notice = flow.account.touchIDNotice {
+                Text(notice).foregroundStyle(Color(nsColor: Palette.secondaryText))
+            }
+            if flow.account.canTurnOnTouchID {
+                Button("Turn On Touch ID…") {
+                    touchIDFailure = nil
+                    flow.open(.turnOnTouchID)
+                    openWindow(id: AccountWindow.id)
+                }
+            }
+        }
     }
 }

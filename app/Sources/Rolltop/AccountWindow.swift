@@ -121,6 +121,12 @@ struct AccountWindow: View {
             text("Rolltop then opens without a password. The key to your notes goes back to this Mac’s Keychain.")
             currentPasswordField("Password")
             footer("Turn Off Lock")
+        case .turnOnTouchID:
+            title("Unlock with Touch ID?")
+            text("The lock screen then takes a fingerprint too. Your password always works as well.")
+            text("Anyone whose fingerprint is on this Mac can then open your notes. If the fingerprints or the lock’s password change, Touch ID turns itself off.")
+            currentPasswordField("Password")
+            footer("Turn On Touch ID")
         case .done(let outcome): done(outcome)
         case nil: EmptyView()
         }
@@ -254,6 +260,12 @@ struct AccountWindow: View {
         case .lockOff:
             title("The lock is off")
             text("Rolltop opens without a password.")
+        case .touchIDOn:
+            title("Touch ID is on")
+            text("The next time your notes are locked, you can unlock them with a fingerprint.")
+        }
+        if flow.hasTurnedOffTouchID {
+            text("The lock has changed with this, so Touch ID no longer opens it. You can turn it on again in Settings.")
         }
         failure
         PaperButton(title: "Done", font: font, size: size, action: leave)
@@ -266,7 +278,7 @@ struct AccountWindow: View {
     private var firstFocus: Focus {
         switch flow.screen {
         case .signUp, .signIn, .resetPassword: .field(.name)
-        case .changePassword, .turnOnLock, .turnOffLock: .field(.password)
+        case .changePassword, .turnOnLock, .turnOffLock, .turnOnTouchID: .field(.password)
         case .confirmation: .field(.word(0))
         default: .mainButton
         }
@@ -378,7 +390,7 @@ struct AccountWindow: View {
         case .confirmation: "Creating account…"
         case .signOut: "Signing out…"
         case .changePassword, .resetPassword: "Setting password…"
-        case .turnOnLock, .turnOffLock: "Checking password…"
+        case .turnOnLock, .turnOffLock, .turnOnTouchID: "Checking password…"
         default: "Signing in…"
         }
     }

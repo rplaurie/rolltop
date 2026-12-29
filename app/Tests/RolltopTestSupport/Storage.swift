@@ -37,6 +37,7 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
     private var calls = 0
     private(set) var hasFailed = false
     private(set) var saves = 0
+    private(set) var mainThreadCalls = 0
 
     init(key: Data? = nil, nextKey: Data? = nil) {
         self.key = key
@@ -47,6 +48,7 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
     func relaunched() -> MemoryKeyStore { MemoryKeyStore(key: key, nextKey: nextKey) }
 
     private func call<T>(_ body: () throws -> T) throws -> T {
+        if Thread.isMainThread { mainThreadCalls += 1 }
         if isDenied || hasCrashed { throw Denied() }
         calls += 1
         if failingCalls.contains(calls - 1) {
@@ -125,12 +127,18 @@ final class MemoryAccountStore: AccountStore, @unchecked Sendable {
     }
 }
 
-/// Stands in for Argon2id, which is slow on purpose.
+/// Stands in for Argon2id, which is slow on purpose. With a salt, it never gives
+/// the same twice, like the real one.
 struct QuickWrapper: PasswordWrapper {
-    func wrap(_ key: Data, password: String) throws -> Data { Data("\(password)|".utf8) + key.reversed() }
+    var isSalted = false
+    private static let saltLength = 36
+
+    func wrap(_ key: Data, password: String) throws -> Data {
+        Data("\(isSalted ? UUID().uuidString : "")\(password)|".utf8) + key.reversed()
+    }
 
     func unwrap(_ wrapped: Data, password: String) -> Data? {
-        let prefix = Data("\(password)|".utf8)
-        return wrapped.starts(with: prefix) ? Data(wrapped.dropFirst(prefix.count).reversed()) : nil
+        let prefix = Data("\(password)|".utf8), locked = wrapped.dropFirst(isSalted ? Self.saltLength : 0)
+        return locked.starts(with: prefix) ? Data(locked.dropFirst(prefix.count).reversed()) : nil
     }
 }

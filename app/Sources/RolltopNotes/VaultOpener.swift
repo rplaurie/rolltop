@@ -115,8 +115,8 @@ public struct VaultOpener: Sendable {
     public func open() throws(VaultOpenError) -> Vault { try openVault().vault }
 
     /// Opens the vault as `open` does, also if it is locked. A locked key opens with the
-    /// `password`, which takes a moment, or if it is one of the `known` ones. A password
-    /// isn't the only way to know a key: Touch ID could be another.
+    /// `password`, which takes a moment, or if it is one of the `known` ones. `TouchIDUnlock`
+    /// is another way to know a key.
     func openVault(password: String? = nil, known: [LockedKey] = []) throws(VaultOpenError) -> OpenedVault {
         let nextKey = try useStore { try keyStore.loadNextKey() }
         let failure: VaultOpenError

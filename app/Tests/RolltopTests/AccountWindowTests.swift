@@ -120,6 +120,18 @@ import Testing
         try await wait("typed password", in: window) { flow.password == "secret" }
     }
 
+    @Test func turningOnTouchIDWithTheKeyboard() async throws {
+        try await flow.account.signIn(name: "Ada", address: "address", password: "password")
+        try await flow.account.turnOnLock(password: "password")
+        let window = try await open(.turnOnTouchID)
+        defer { window.close() }
+        try await type("password", inField: 0, in: window)
+        try await wait("typed password", in: window) { flow.password == "password" }
+        try await window.press(.return)
+        try await wait("end", in: window) { flow.screen == .done(.touchIDOn) }
+        #expect(flow.account.isTouchIDOn)
+    }
+
     @Test func closingAsksOnlyWhileARecoveryKeyWouldBeLost() async throws {
         let closing = Closing()
         let window = try await open(.signUp, closing: closing)
