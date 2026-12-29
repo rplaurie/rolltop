@@ -68,6 +68,9 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
     private(set) var mainThreadCalls = 0
     /// If set, every call waits for it, before it does anything.
     var slowAnswer: SlowAnswer?
+    /// Runs before the first step of moving the vault to another key, off the main thread. If it
+    /// throws, the vault stays with its key.
+    var beforeMove: @Sendable () throws -> Void = {}
 
     init(key: Data? = nil, nextKey: Data? = nil) {
         self.key = key
@@ -118,6 +121,7 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
     }
 
     func saveNextKey(_ key: Data) throws {
+        try beforeMove()
         try call {
             try require(nextKey == nil)
             nextKey = key

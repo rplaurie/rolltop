@@ -69,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? LiveConnection(client: client, session: $0)
     }
     /// Has the number of unread letters, too.
-    private(set) lazy var letters = LettersModel(app: app, account: account.account, sync: sync) { [client] in
+    private(set) lazy var letters = LettersModel(app: app, account: account.account) { [client] in
         try? Letters(client: client, vault: $0, session: $1)
     }
     private(set) lazy var letterParts = LetterParts(
@@ -100,6 +100,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         ZoomCommands.handleKeys(for: settings)
         account.letters = letters
+        AccountEvents.connect(app: app, account: account.account, sync: sync, letters: letters, composer: letterParts.composer)
         dockBadge = DockBadge(letters: letters) { NSApp.dockTile.badgeLabel = $0 }
         startWatchingForSync()
         Task { await account.openNotes() }

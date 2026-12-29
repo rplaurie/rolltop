@@ -42,7 +42,7 @@ public final class AppModel {
     @ObservationIgnored var takeInDraft: () -> Void = {} {
         didSet { notes?.takeInDraft = takeInDraft }
     }
-    /// Called when the user has locked the notes.
+    /// Called when the user has locked the notes. `AccountEvents` sets this and the next one.
     @ObservationIgnored var onLock: () -> Void = {}
     /// Called when the vault has opened, also if it was open before.
     @ObservationIgnored var onOpen: () -> Void = {}

@@ -69,8 +69,8 @@ public final class SyncModel {
     /// Called when letters may be waiting on the server.
     @ObservationIgnored var onLetters: () -> Void = {}
 
-    /// Make this before the account is restored. It then starts by itself. `connect` opens
-    /// a live connection.
+    /// Does nothing until `AccountEvents.connect` tells it about the notes and the account.
+    /// `connect` opens a live connection.
     public init(
         app: AppModel,
         account: AccountModel,
@@ -85,9 +85,6 @@ public final class SyncModel {
         self.connect = connect
         self.scheduler = scheduler
         retry = RetryTimer(scheduler: scheduler, jitter: jitter)
-        app.onOpen = { [weak self] in self?.notesDidOpen() }
-        account.onChange = { [weak self] in self?.accountDidChange() }
-        if app.notes != nil { notesDidOpen() }
     }
 
     /// Nil without an account, or without open notes.
@@ -148,14 +145,21 @@ public final class SyncModel {
         start(.resume)
     }
 
-    private func notesDidOpen() {
+    /// The notes have opened, also if they were open before with another key.
+    func notesDidOpen() {
         app.notes?.onChange = { [weak self] in self?.notesDidChange() }
         updateLiveConnection()
         start(.resume)
     }
 
-    private func accountDidChange() {
+    /// The session may have changed, or a change of the account has begun or ended.
+    func accountDidChange() {
         defer { updateLiveConnection() }
+        // A session that comes back after the lock is tried again, as after a launch.
+        if deadSession != nil, deadSession != account.session {
+            deadSession = nil
+            outcome = nil
+        }
         if request.session != account.session { request.abandon() }
         if account.session == nil {
             cancelEditTimers()
@@ -163,10 +167,6 @@ public final class SyncModel {
             outcome = nil
             hasUnsentChanges = false
             return
-        }
-        if deadSession != nil, deadSession != account.session {
-            deadSession = nil
-            outcome = nil
         }
         if !account.isWorking { start(.resume) }
     }

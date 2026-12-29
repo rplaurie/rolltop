@@ -17,31 +17,35 @@ final class TestMac {
     let client: FakeClient
     let app: AppModel
     let flow: AccountFlow
-    /// Set this before `sync` is used.
+    /// Set this before `sync`, `letters` or `composer` is used, like the next three.
     var scheduler: any Scheduler = TaskScheduler()
-    /// How much longer than usual `sync` and `letters` wait. Set this before they are used.
+    /// How much longer than usual `sync` and `letters` wait.
     var jitter = 1.0...1.0
-    /// The time for `letters`. Set this before that is used.
+    /// The time for `letters`.
     var now: () -> Date = { .now }
-    /// Opens a live connection. Set this before `sync` is used too.
+    /// Opens a live connection.
     var connect: (AccountSession) -> (any LiveConnectionProtocol)? = { _ in nil }
-    /// Nothing syncs until a test uses this.
-    private(set) lazy var sync = SyncModel(
-        app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: jitter
-    )
     let mail = FakeLetters()
     /// Gives the letters of a session. Set this before `letters` is used.
     lazy var makeLetters: (Vault, AccountSession) -> (any LettersProtocol)? = { [mail] _, _ in mail }
-    /// Nothing is exchanged until a test uses this.
-    private(set) lazy var letters: LettersModel = {
+    /// What the app connects when it launches. Nothing syncs, and no letters are exchanged,
+    /// until a test uses one of them.
+    private lazy var models = {
         let letters = LettersModel(
-            app: app, account: flow.account, sync: sync, make: { [unowned self] in makeLetters($0, $1) },
+            app: app, account: flow.account, make: { [unowned self] in makeLetters($0, $1) },
             scheduler: scheduler, defaults: settings.defaults, jitter: jitter, now: now
         )
+        let composer = LetterComposer(app: app, letters: letters, scheduler: scheduler)
+        let sync = SyncModel(
+            app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: jitter
+        )
         flow.letters = letters
-        return letters
+        AccountEvents.connect(app: app, account: flow.account, sync: sync, letters: letters, composer: composer)
+        return (sync: sync, letters: letters, composer: composer)
     }()
-    private(set) lazy var composer = LetterComposer(app: app, letters: letters, scheduler: scheduler)
+    var sync: SyncModel { models.sync }
+    var letters: LettersModel { models.letters }
+    var composer: LetterComposer { models.composer }
     private let clientInUse: any AccountClientProtocol
     private let wrapper: any PasswordWrapper
 

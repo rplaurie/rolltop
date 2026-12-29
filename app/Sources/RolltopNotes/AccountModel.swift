@@ -25,7 +25,7 @@ public final class AccountModel {
         }
     }
     @ObservationIgnored private var sessionChanges = 0
-    /// Called when `session` may have changed, and when `isWorking` has.
+    /// Called when `session` may have changed, and when `isWorking` has. `AccountEvents` sets this.
     @ObservationIgnored var onChange: () -> Void = {}
     /// The 24 words to show, while a sign-up waits for the user to save them.
     public private(set) var recoveryKey: String?

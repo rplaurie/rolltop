@@ -513,6 +513,33 @@ import Testing
         #expect(composer.name == " Ben ")
     }
 
+    /// A reply says whom it goes to by itself, so nothing else would keep it from being sent.
+    @Test func aLetterOnItsWayNeverGoesOutFromAnotherAccount() async throws {
+        mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
+        mac.letters.macDidWake()
+        try await mac.wait { mac.letters.needsPassword && mac.letters.isIdle }
+        let gate = Gate()
+        mail.onTurnOn = { await gate.wait() }
+        composer.start(.reply(letter("Hello").entry))
+        composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
+        composer.askToSend()
+        composer.password = "password"
+        composer.send()
+        try await mac.wait { !mail.passwords.isEmpty }
+
+        let account = mac.flow.account
+        try await account.signOut()
+        mac.client.accountID = "other"
+        try await account.signIn(name: "Cleo", address: "address", password: "password")
+        try await mac.wait { mac.letters.isIdle }
+        gate.open()
+        for _ in 0..<20 { await Task.yield() }
+        try await mac.wait { !composer.isSending }
+        #expect(mail.written.isEmpty)
+        // The text is still there, for the user to decide.
+        #expect(composer.text == "# Re: Hello\n\nHi" && composer.canEdit && composer.password.isEmpty)
+    }
+
     @Test func aWaitingLetterWithoutATitleStaysWithoutOne() throws {
         let id = try mail.write(to: .person(name: "Bne", address: "221B Baker Street"), title: "", body: "Dear Ben")
         mail.waiting[0].status = .noSuchPerson

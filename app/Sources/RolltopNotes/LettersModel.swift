@@ -96,12 +96,11 @@ public final class LettersModel {
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let now: () -> Date
 
-    /// Make this before the account is restored, like `sync`, which also tells it about new
-    /// letters. `make` gives the letters of a session.
+    /// Does nothing until `AccountEvents.connect` tells it about the notes and the account.
+    /// `make` gives the letters of a session.
     public init(
         app: AppModel,
         account: AccountModel,
-        sync: SyncModel,
         make: @escaping (Vault, AccountSession) -> (any LettersProtocol)?,
         scheduler: any Scheduler = TaskScheduler(),
         defaults: UserDefaults = .standard,
@@ -114,19 +113,6 @@ public final class LettersModel {
         retry = RetryTimer(scheduler: scheduler, jitter: jitter)
         self.defaults = defaults
         self.now = now
-        // `sync` listens to these two already, and comes first.
-        app.onOpen = { [weak self, onOpen = app.onOpen] in
-            onOpen()
-            self?.notesDidOpen()
-        }
-        account.onChange = { [weak self, onChange = account.onChange] in
-            // First, because the vault may be about to get another account's key.
-            self?.stopIfSessionChanged()
-            onChange()
-            self?.accountDidChange()
-        }
-        sync.onLetters = { [weak self] in self?.start() }
-        if app.notes != nil { notesDidOpen() }
     }
 
     // MARK: What to show
@@ -346,7 +332,11 @@ public final class LettersModel {
         return false
     }
 
-    private func notesDidOpen() {
+    /// Something may be waiting on the server.
+    func lettersMayHaveArrived() { start() }
+
+    /// The notes have opened, also if they were open before with another key.
+    func notesDidOpen() {
         if let mailbox = app.notes?.mailbox {
             mailbox.readWaiting = { [weak self] id in
                 guard let self else { throw LettersError.NotFound }
@@ -368,11 +358,13 @@ public final class LettersModel {
         refresh()
     }
 
-    private func stopIfSessionChanged() {
+    /// Comes before everything else that a change of the account leads to.
+    func stopIfSessionChanged() {
         if request.session != account.session { abandon() }
     }
 
-    private func accountDidChange() {
+    /// The session may have changed, or a change of the account has begun or ended.
+    func accountDidChange() {
         if deadSession != account.session { deadSession = nil }
         let isNewSession = account.session != session
         if isNewSession {
@@ -524,7 +516,9 @@ public final class LettersModel {
     private func exchangeOnce() async {
         // What the user has just done shows before the server's answer changes it.
         await reading?.value
-        guard let current = currentLetters() else { return }
+        // Whoever asked until now gets this one. If the account is changing by now, it asks again.
+        isNextWanted = false
+        guard canExchange(for: nil), let current = currentLetters() else { return }
         let report = await request.run(for: current.session) { [weak self] in
             self?.hasNewLetters = true
             self?.refresh()

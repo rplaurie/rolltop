@@ -147,12 +147,16 @@ final class FakeLive: LiveConnectionProtocol, Sendable {
     private let updates = AsyncStream.makeStream(of: LiveUpdate.self)
     let checks = Mutex(0)
     let isClosed = Mutex(false)
+    private let onClose: @Sendable () -> Void
+
+    init(onClose: @escaping @Sendable () -> Void = {}) { self.onClose = onClose }
 
     func send(_ update: LiveUpdate) { updates.continuation.yield(update) }
     func next() async -> LiveUpdate? { await updates.stream.first { _ in true } }
     func checkNow() { checks.withLock { $0 += 1 } }
     func close() {
         isClosed.withLock { $0 = true }
+        onClose()
         updates.continuation.finish()
     }
 }

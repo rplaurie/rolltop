@@ -397,6 +397,44 @@ import Testing
         #expect(exchanges == before + 1)
     }
 
+    /// The first look at the outbox takes so long that everything asks for an exchange meanwhile.
+    @Test func aSlowLookAtTheOutboxStartsNothingTwice() async throws {
+        let slow = SlowAnswer()
+        mail.onRead = { slow.wait() }
+        mac.store.session = session("token")
+        _ = letters
+        try await account.restore()
+        try await mac.wait { slow.isAwaited }
+        letters.macDidWake()
+        mac.sync.onLetters()
+        #expect(exchanges == 0)
+        slow.answer()
+        try await idle()
+        #expect(exchanges == 1)
+    }
+
+    /// The same while the account changes. Nothing may start before that is done.
+    @Test func aSlowLookAtTheOutboxStartsNothingWhileTheAccountChanges() async throws {
+        try await launch()
+        let slowOutbox = SlowAnswer(), slowKeychain = SlowAnswer()
+        mail.onRead = { slowOutbox.wait() }
+        letters.retry(UUID())
+        try await mac.wait { slowOutbox.isAwaited }
+        try await account.signOut()
+        mac.client.accountID = "other"
+        mac.store.slowAnswer = slowKeychain
+        async let signedIn: Void = account.signIn(name: "Ben", address: "address", password: "password")
+        try await mac.wait { slowKeychain.isAwaited }
+        let reads = mail.reads.withLock { $0 }
+        slowOutbox.answer()
+        try await mac.wait { mail.reads.withLock { $0 } > reads && letters.isIdle }
+        #expect(exchanges == 1)
+        slowKeychain.answer()
+        try await signedIn
+        try await idle()
+        #expect(exchanges == 2)
+    }
+
     // MARK: Passwords and Macs
 
     @Test func turningOnLetters() async throws {
@@ -427,9 +465,8 @@ import Testing
         #expect(letters.notices(for: .inbox) == [.addedMacs([2, 3])])
         #expect(letters.notices(for: .sent) == [.addedMacs([2, 3])])
         // After a relaunch.
-        let sync = mac.sync
-        let next = LettersModel(app: mac.app, account: account, sync: sync, make: { [mail] _, _ in mail }, scheduler: scheduler, defaults: mac.defaults)
-        account.onChange()
+        let next = LettersModel(app: mac.app, account: account, make: { [mail] _, _ in mail }, scheduler: scheduler, defaults: mac.defaults)
+        next.accountDidChange()
         #expect(next.notices(for: .inbox) == [.addedMacs([2, 3])])
         try await letters.removeMac(3, password: "password")
         #expect(mail.removed == [3])

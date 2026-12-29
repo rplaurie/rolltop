@@ -115,20 +115,6 @@ public final class LetterComposer {
         self.app = app
         self.letters = letters
         self.scheduler = scheduler
-        app.onLock = { [weak self] in
-            self?.addressees = [:]
-            self?.sentAddressees = [:]
-        }
-        letters.onAccountChange = { [weak self] in self?.forgetAddressees() }
-        letters.onRefresh = { [weak self] in
-            guard let self, !sentAddressees.isEmpty else { return }
-            sentAddressees = sentAddressees.filter {
-                switch self.letters.delivery(of: $0.key) {
-                case .waiting, .unknown: true
-                case .sent, .discarded: false
-                }
-            }
-        }
     }
 
     public var isSending: Bool { task != nil }
@@ -288,6 +274,17 @@ public final class LetterComposer {
         addressees[id] = Addressee(recipient: recipient, name: name, address: address)
     }
 
+    /// Forgets whom the letters were for that have left the outbox.
+    func outboxDidRefresh() {
+        guard !sentAddressees.isEmpty else { return }
+        sentAddressees = sentAddressees.filter {
+            switch letters.delivery(of: $0.key) {
+            case .waiting, .unknown: true
+            case .sent, .discarded: false
+            }
+        }
+    }
+
     private func address(to addressee: Addressee) {
         name = addressee.name
         address = addressee.address
@@ -297,8 +294,11 @@ public final class LetterComposer {
     }
 
     /// Forgets everyone that a letter was for, also in the letter that is open now. They are
-    /// nobody else's business who uses this Mac with another account.
-    private func forgetAddressees() {
+    /// nobody else's business who uses this Mac with another account, or finds it locked. A
+    /// letter that hasn't been sent yet stays here: another account must not send it.
+    func forgetAddressees() {
+        task?.cancel()
+        task = nil
         addressees = [:]
         sentAddressees = [:]
         name = ""
