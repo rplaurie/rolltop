@@ -52,8 +52,8 @@ private final class OpenEditor {
     }
 
     /// What a right click on the first `word` shows: AppKit selects the word and makes a menu,
-    /// and the editor adapts that. AppKit's part doesn't work in a debug build, where TextKit
-    /// stops at the first paragraph with any subclass of `NSTextContentStorage` in Swift.
+    /// and the editor adapts that. AppKit's part is imitated here, so that its guesses and other
+    /// items don't matter.
     private func menu(on word: String, in editor: OpenEditor) -> NSMenu {
         editor.view.setSelectedRange((editor.view.string as NSString).range(of: word))
         let menu = NSMenu()

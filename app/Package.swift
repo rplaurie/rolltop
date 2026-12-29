@@ -26,10 +26,13 @@ let package = Package(
             // Security: the Rust core asks macOS whether to trust a server.
             linkerSettings: [.unsafeFlags(["-L", rustLibDir]), .linkedFramework("Security")]
         ),
+        // The part of the editor that has to be in Objective-C.
+        .target(name: "RolltopTextKit", linkerSettings: [.linkedFramework("AppKit")]),
         // The Markdown note editor. Its parsing and editing logic is plain
         // Swift, so RolltopEditorTests covers it without a UI.
         .target(
             name: "RolltopEditor",
+            dependencies: ["RolltopTextKit"],
             resources: [
                 .copy("Resources/emoji.json"),
                 .copy("Resources/gemoji-LICENSE.txt"),

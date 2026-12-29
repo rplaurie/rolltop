@@ -9,12 +9,6 @@ import Testing
     private func open(_ text: String, _ style: EditorStyle) async throws -> (KeyWindow, MarkdownTextView) {
         let textView = MarkdownTextView(usingTextLayoutManager: true)
         textView.configure(style: style)
-        #if DEBUG
-        // In a debug build, TextKit stops at the first paragraph with `LongLineContentStorage`, and
-        // then no cursor shows at all. These texts have no long lines.
-        textView.textLayoutManager?.replace(NSTextContentStorage())
-        textView.textStorage?.delegate = textView.styler
-        #endif
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.documentView = textView

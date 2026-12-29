@@ -1,4 +1,5 @@
 import AppKit
+import RolltopTextKit
 
 /// Text storage content whose very long lines TextKit lays out in pieces.
 ///
@@ -9,7 +10,7 @@ import AppKit
 ///
 /// The text itself doesn't change. A new line on screen starts with each piece, as if the
 /// text wrapped there. Lines up to `MarkdownParser.longestStyledLine` are TextKit's as ever.
-final class LongLineContentStorage: NSTextContentStorage {
+final class LongLineContentStorage: ReplacingContentStorage {
     /// The longest piece, in UTF-16 units: a bit less than a screenful.
     static let pieceLength = 2000
 
@@ -24,26 +25,20 @@ final class LongLineContentStorage: NSTextContentStorage {
     /// Those that the last edit replaced. Its layout may not be gone yet.
     private var replaced: [Paragraph] = []
 
-    override func enumerateTextElements(
-        from location: NSTextLocation?, options: NSTextContentManager.EnumerationOptions = [], using block: (NSTextElement) -> Bool
-    ) -> NSTextLocation? {
-        super.enumerateTextElements(from: location, options: options) { element in
-            guard let range = element.elementRange, let start = offset(of: range.location), let end = offset(of: range.endLocation),
-                  isLong(NSRange(location: start, length: end - start))
-            else { return block(element) }
-            let pieces = pieces(of: NSRange(location: start, length: end - start))
-            let from = location.flatMap(offset)
-            if options.contains(.reverse) {
-                for piece in pieces.reversed() where piece.range.location < from ?? .max {
-                    guard block(piece) else { return false }
-                }
-            } else {
-                for piece in pieces where NSMaxRange(piece.range) > from ?? 0 {
-                    guard block(piece) else { return false }
-                }
-            }
-            return true
+    override func elements(
+        inPlaceOf element: NSTextElement, from location: NSTextLocation?, reverse: Bool, used: UnsafeMutablePointer<NSRange>
+    ) -> [NSTextElement]? {
+        guard let range = element.elementRange, let start = offset(of: range.location), let end = offset(of: range.endLocation),
+              isLong(NSRange(location: start, length: end - start))
+        else { return nil }
+        let pieces = pieces(of: NSRange(location: start, length: end - start))
+        guard let from = location.flatMap(offset) else { return pieces }
+        if reverse {
+            used.pointee = NSRange(0..<(pieces.lastIndex { $0.range.location < from }.map { $0 + 1 } ?? 0))
+        } else {
+            used.pointee = NSRange((pieces.firstIndex { NSMaxRange($0.range) > from } ?? pieces.count)..<pieces.count)
         }
+        return pieces
     }
 
     override func processEditing(

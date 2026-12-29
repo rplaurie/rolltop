@@ -128,11 +128,16 @@ final class LongLineEditor {
         func undoManager(for view: NSTextView) -> UndoManager? { manager }
     }
 
-    init(_ text: String) {
+    /// With `plain`, TextKit's own class has the text, which lays out long lines whole.
+    init(_ text: String, plain: Bool = false) {
         window.isReleasedWhenClosed = false
         let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 900, height: 700))
         window.contentView = scrollView
         view.configure(style: .standard)
+        if plain {
+            view.textLayoutManager?.replace(NSTextContentStorage())
+            view.textStorage?.delegate = view.styler
+        }
         view.delegate = undo
         view.frame = scrollView.bounds
         scrollView.documentView = view
@@ -142,6 +147,22 @@ final class LongLineEditor {
     func show() {
         view.layoutSubtreeIfNeeded()
         view.textLayoutManager?.textViewportLayoutController.layoutViewport()
+    }
+
+    /// How far down the text is laid out, without laying out more, and what TextKit takes for visible.
+    var shown: (bottom: CGFloat, range: NSRange?) {
+        guard let layout = view.textLayoutManager else { return (0, nil) }
+        var bottom: CGFloat = 0
+        layout.enumerateTextLayoutFragments(from: layout.documentRange.location) { fragment in
+            guard fragment.state == .layoutAvailable else { return false }
+            bottom = fragment.layoutFragmentFrame.maxY
+            return true
+        }
+        let start = layout.documentRange.location
+        let range = layout.textViewportLayoutController.viewportRange.map {
+            NSRange(layout.offset(from: start, to: $0.location)..<layout.offset(from: start, to: $0.endLocation))
+        }
+        return (bottom, range)
     }
 
     /// The ranges and heights that all of the text is laid out in.
@@ -224,6 +245,36 @@ final class LongLineEditor {
     func otherScriptsAreNormal(sentence: String) {
         let text = String(repeating: sentence, count: 6000 / sentence.utf16.count)
         #expect(LongLineEditor(text).layout.count == 1)
+    }
+
+    /// TextKit stops after the first paragraph if something copies the block that it goes
+    /// through them with. See `ReplacingContentStorage`.
+    @Test func allVisibleTextIsLaidOut() {
+        let lines = (1...200).map { "Line \($0)" }.joined(separator: "\n")
+        let editor = LongLineEditor(lines), plain = LongLineEditor(lines, plain: true)
+        editor.show()
+        plain.show()
+        #expect(editor.shown.bottom >= editor.view.visibleRect.maxY)
+        #expect(editor.shown.bottom == plain.shown.bottom)
+        #expect(editor.shown.range != nil && editor.shown.range == plain.shown.range)
+    }
+
+    /// Also around a long line, and from further down.
+    @Test func allVisibleTextIsLaidOutAroundALongLine() throws {
+        let text = "one\ntwo\n" + prose(20_000) + "\n" + (1...200).map { "Line \($0)" }.joined(separator: "\n")
+        let editor = LongLineEditor(text), view = editor.view
+        editor.show()
+        #expect(editor.shown.bottom >= view.visibleRect.maxY)
+        #expect(try #require(editor.shown.range).location == 0)
+        for word in ["Line 1\n", "Line 100\n"] {
+            let place = (text as NSString).range(of: word)
+            view.scrollRangeToVisible(place)
+            editor.show()
+            let range = try #require(editor.shown.range)
+            #expect(NSLocationInRange(place.location, range))
+            let first = try #require(view.lineFrame(at: range.location)), last = try #require(view.lineFrame(at: NSMaxRange(range) - 1))
+            #expect(first.minY <= view.visibleRect.minY && last.maxY >= view.visibleRect.maxY)
+        }
     }
 
     /// The arrow keys go through every character, also from one piece to the next.
