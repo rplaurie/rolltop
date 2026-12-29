@@ -146,6 +146,38 @@ import Testing
         #expect(text.registeredDraggedTypes.isEmpty)
     }
 
+    /// Only as far as needed, and not at all when something else changes.
+    @Test func theListFollowsTheHighlightAndOtherwiseKeepsItsPlace() async throws {
+        try await signIn()
+        vault.mail = (0..<60).map { letter("Letter \($0)", date: .now.addingTimeInterval(-100 * Double($0))) }
+        notes.takeInSyncedChanges()
+        let window = try await openMailbox()
+        defer { window.close() }
+        let list = try #require(views(NSScrollView.self, in: window).first)
+        func place() -> CGFloat { list.contentView.bounds.minY }
+        let top = place(), mailbox = notes.mailbox
+        mailbox.select(mailbox.rows[1].id)
+        try await window.settle()
+        #expect(place() == top)
+        mailbox.select(mailbox.rows[40].id)
+        try await mac.wait { place() > top + 500 }
+        try await window.settle()
+        let shown = place()
+
+        // One is read on another Mac, and the last one is deleted there.
+        vault.mail[39].entry.isRead = true
+        vault.mail.removeLast()
+        notes.takeInSyncedChanges()
+        try await window.settle()
+        #expect(place() == shown && mailbox.selection == mailbox.rows[40].id)
+        mailbox.requestDeletion(of: mailbox.rows[40])
+        mailbox.confirmDeletion()
+        try await window.settle()
+        #expect(place() == shown && mailbox.rows[40].title == "Letter 41" && mailbox.selection == mailbox.rows[40].id)
+        mailbox.moveSelection(by: -40)
+        try await mac.wait { place() == top }
+    }
+
     @Test func aLetterWithoutATitleIsShownAsItWasWritten() async throws {
         try await signIn()
         let untitled = letter("", body: "Dear *Ada*,\n\nhello")

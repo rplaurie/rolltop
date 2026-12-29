@@ -213,6 +213,44 @@ struct PerformanceTests {
         try await app.measure("open a draft", limit: 45, before: { _ in composer.stop() }) { composer.start(.draft(ids[$0 * 10])) }
     }
 
+    /// As many letters as there are notes. `TestVault` gives them to the app in place of the core, which
+    /// has them in memory too.
+    @Test func aBigMailbox() async throws {
+        let mail = (0..<5000).map { i in
+            let isSent = i % 5 < 2, title = i % 3 == 0 ? "" : "Letter \(i)"
+            return letter(
+                title, from: "Person \(i % 300)", in: isSent ? .sent : .inbox, body: "Dear Ada, this is letter \(i). It rained again.",
+                isRead: i % 2 == 0, date: .now.addingTimeInterval(-3600 * Double(i))
+            )
+        }
+        let app = try await TestApp(hasAccount: true, mail: mail)
+        defer { app.close() }
+        let model = app.model, mailbox = model.mailbox, vault = try #require(app.madeUp)
+        try await app.measure("open the Inbox, 3,000 letters", limit: 45, before: { _ in model.selectSidebar(.allNotes) }) { _ in
+            model.selectSidebar(.inbox)
+        }
+        try await app.measure("arrow key in the Inbox", limit: 12, runs: 24) { _ in mailbox.moveSelection(by: 1) }
+        let last = mailbox.rows.count - 1
+        mailbox.select(mailbox.rows[last].id)
+        try await app.settle()
+        // This one scrolls too.
+        try await app.measure("arrow key at the end of the Inbox", limit: 20, runs: 24) { _ in mailbox.moveSelection(by: -1) }
+        try await app.measure("take in a sync without letters", limit: 16) { _ in mailbox.reload() }
+        try await app.measure("take in a new letter", limit: 45, before: { i in
+            vault.mail.insert(letter("New \(i)", date: .now), at: 0)
+        }) { _ in mailbox.reload() }
+        let unread = mailbox.rows.filter(\.isUnread).map(\.id)
+        try await app.measure("open an unread letter", limit: 90, before: { _ in mailbox.closeLetter() }) { mailbox.open(unread[$0 * 100]) }
+        try await app.measure("close it", limit: 65, before: { mailbox.open(unread[$0 * 100]) }) { _ in mailbox.closeLetter() }
+        // Without the question before it, whose panel takes much longer to close.
+        mailbox.closeLetter()
+        try await app.settle()
+        try await app.measure("delete a letter", limit: 45) {
+            mailbox.requestDeletion(of: mailbox.rows[$0 * 10])
+            mailbox.confirmDeletion()
+        }
+    }
+
     @Test func writingLetters() async throws {
         let app = try await TestApp(hasAccount: true)
         defer { app.close() }
@@ -469,6 +507,8 @@ private final class TestApp {
     let settings: AppearanceSettings
     /// Has the account and the letters, if they were asked for.
     let mac: TestMac?
+    /// Has the letters, if some were given.
+    let madeUp: TestVault?
     private let window: KeyWindow
     private let watch = MainThreadWatch()
 
@@ -487,17 +527,19 @@ private final class TestApp {
             try await mac.wait { mac.letters.isIdle }
             vault = try #require(mac.app.vault)
             if mail.isEmpty {
+                madeUp = nil
                 model = try #require(mac.app.notes)
             } else {
-                let vault = TestVault(vault)
-                vault.mail = mail
-                model = NotesModel(vault: vault, defaults: defaults)
+                let madeUp = TestVault(vault)
+                madeUp.mail = mail
+                self.madeUp = madeUp
+                model = NotesModel(vault: madeUp, defaults: defaults)
             }
             self.mac = mac
         } else {
             vault = try Vault.openReadingTitles(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
             model = NotesModel(vault: vault, defaults: defaults)
-            mac = nil
+            (mac, madeUp) = (nil, nil)
         }
         settings = AppearanceSettings(defaults: defaults, setAppearance: { _ in })
         window = try await KeyWindow.open(

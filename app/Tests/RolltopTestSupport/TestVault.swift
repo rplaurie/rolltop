@@ -78,7 +78,7 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     func changeKey(newKey: Data) throws { try vault.changeKey(newKey: newKey) }
     func close() { vault.close() }
     func letters(mailbox: LetterMailbox) throws -> [LetterEntry] {
-        mail.map(\.entry).filter { $0.mailbox == mailbox }.sorted { $0.date > $1.date }
+        mail.lazy.map(\.entry).filter { $0.mailbox == mailbox }.sorted { $0.date > $1.date }
     }
     func letter(id: UUID) throws -> Letter {
         guard let letter = mail.first(where: { $0.entry.id == id }) else { throw VaultError.NotFound(id: id) }

@@ -68,7 +68,7 @@ import Testing
     @Test func aLetterThatWaits() throws {
         let waiting = waitingLetter("Later", to: "Ben")
         notes.mailbox.readWaiting = { _ in "# Later\n\nText" }
-        notes.mailbox.waiting = [waiting]
+        notes.mailbox.waiting = { [waiting] }
         try open("Later", in: .sent)
         #expect(text()?.facts == ["From: Ada", "To: Ben", "Written: today", "Not sent yet"])
     }

@@ -344,8 +344,9 @@ public final class LettersModel {
             }
             mailbox.discardWaiting = { [weak self] id in try self?.discard(id) }
             mailbox.onSync = { [weak self] in self?.didSync() }
+            mailbox.waiting = { [weak self] in self?.waiting ?? [] }
             // After a move to another key, these are other notes with the same outbox.
-            mailbox.waiting = waiting
+            mailbox.reloadWaiting()
         }
         refresh()
         start(.mac)
@@ -478,8 +479,10 @@ public final class LettersModel {
     }
 
     private func show(_ new: Outbox?) {
-        if new != outbox { outbox = new }
-        app.notes?.mailbox.waiting = waiting
+        if new != outbox {
+            outbox = new
+            app.notes?.mailbox.reloadWaiting()
+        }
         // One that is tried again and comes back is news.
         let seen = seenReturned.intersection(waiting.filter(Self.needsUser).map(\.id))
         if seen != seenReturned { seenReturned = seen }

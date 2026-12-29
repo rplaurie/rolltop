@@ -5,6 +5,8 @@ import SwiftUI
 
 /// The Inbox, Drafts or Sent, in place of the note list. It looks and works like that one, but
 /// its rows can't be renamed, and only drafts can be dragged and moved.
+///
+/// As there, the body must not read what changes often, such as the highlight.
 struct MailboxView: View {
     let model: NotesModel
     let parts: LetterParts
@@ -21,7 +23,7 @@ struct MailboxView: View {
     private var actions: LetterActions { LetterActions(parts: parts, openWindow: openWindow) }
 
     var body: some View {
-        let rows = mailbox.rows
+        let rows = ListedLetters(rows: mailbox.rows, change: mailbox.listChanges)
         ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
@@ -37,10 +39,7 @@ struct MailboxView: View {
                     .padding(.bottom, 20)
                     .id(Self.top)
                     ForEach(rows) { row in
-                        LetterRow(
-                            row: row, model: model, actions: actions, dates: NoteDates(now: now), font: font,
-                            isSelected: row.id == mailbox.selection
-                        )
+                        LetterRow(row: row, model: model, actions: actions, now: now, font: font)
                     }
                     if rows.isEmpty { empty.padding(.top, 72) }
                 }
@@ -54,7 +53,7 @@ struct MailboxView: View {
             .focusEffectDisabled()
             .focused(focusedPane, equals: .noteList)
             .onKeyPress(keys: [.upArrow, .downArrow, .return], phases: [.down, .repeat], action: handleKey)
-            .onChange(of: mailbox.selection) { reveal(in: proxy) }
+            .background(HighlightReveal(mailbox: mailbox, proxy: proxy, top: Self.top))
         }
         .background(Color(nsColor: Palette.paper))
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged).receive(on: RunLoop.main)) { _ in
@@ -113,13 +112,23 @@ struct MailboxView: View {
         }
         return .handled
     }
+}
 
-    private func reveal(in proxy: ScrollViewProxy) {
-        guard let id = mailbox.selection else { return }
-        if id == mailbox.rows.first?.id {
-            proxy.scrollTo(Self.top, anchor: .top)
-        } else {
-            proxy.scrollTo(id)
+private struct ListedLetters: ListedRows {
+    let rows: [MailboxModel.Row]
+    let change: Int
+}
+
+/// Keeps the highlighted row in view.
+private struct HighlightReveal: View {
+    let mailbox: MailboxModel
+    let proxy: ScrollViewProxy
+    /// The id of what is above the first row.
+    let top: String
+
+    var body: some View {
+        Color.clear.onChange(of: mailbox.selection) {
+            proxy.reveal(mailbox.selection, first: mailbox.rows.first?.id, top: top)
         }
     }
 }
@@ -129,33 +138,38 @@ private struct LetterRow: View {
     let row: MailboxModel.Row
     let model: NotesModel
     let actions: LetterActions
-    let dates: NoteDates
+    /// Decides which dates are "today".
+    let now: Date
     let font: EditorFont
-    let isSelected: Bool
 
     private var mailbox: MailboxModel { model.mailbox }
+    private var isSelected: Bool { mailbox.selection == row.id }
 
     var body: some View {
-        if case .draft(let draft) = row {
-            // As a note's row, because a button can't be dragged.
-            content(copyOf: draft.conflictOf)
-                .paperRow(isSelected: isSelected)
-                .onTapGesture { open() }
-                .onDrag { DraggedEntry.provider(for: draft.id) } preview: { Text(row.shownTitle).lineLimit(1).padding(8) }
-                .contextMenu {
-                    Button("Open") { open() }
-                    MoveMenu(model: model, noteID: draft.id)
-                    LetterButtons(row: row, mailbox: mailbox, actions: actions)
-                }
-                .accessibilityElement(children: .combine)
-                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
-                .accessibilityAction { open() }
-        } else {
-            letter
+        // Always one view. With only the `if`, the lazy list makes every row, to count their
+        // views, and keeps them all.
+        VStack(spacing: 0) {
+            if case .draft(let draft) = row { self.draft(draft) } else { letter }
         }
     }
 
     private func open() { actions.open(row.id, in: mailbox) }
+
+    /// As a note's row, because a button can't be dragged.
+    private func draft(_ draft: DraftEntry) -> some View {
+        content(copyOf: draft.conflictOf)
+            .paperRow(isSelected: isSelected)
+            .onTapGesture { open() }
+            .onDrag { DraggedEntry.provider(for: draft.id) } preview: { Text(row.shownTitle).lineLimit(1).padding(8) }
+            .contextMenu {
+                Button("Open") { open() }
+                MoveMenu(model: model, noteID: draft.id)
+                LetterButtons(row: row, mailbox: mailbox, actions: actions)
+            }
+            .accessibilityElement(children: .combine)
+            .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+            .accessibilityAction { open() }
+    }
 
     private var letter: some View {
         Button { open() } label: { content().paperRow(isSelected: isSelected) }
@@ -187,7 +201,7 @@ private struct LetterRow: View {
             HStack(spacing: 16) {
                 if original != nil { ConflictLabel(whatWasEdited: "draft") }
                 if let person = person(row) { Text(person).lineLimit(1) }
-                Text(dates.description(of: row)).lineLimit(1)
+                Text(NoteDates(now: now).description(of: row)).lineLimit(1)
             }
             .font(Font(font.font(size: 12.5)))
             .foregroundStyle(Color(nsColor: Palette.secondaryText))

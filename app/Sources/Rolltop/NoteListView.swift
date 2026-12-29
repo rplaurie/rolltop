@@ -38,7 +38,7 @@ struct NoteListView: View {
                         .padding(.top, 56)
                         .padding(.bottom, 20)
                         .id(Self.top)
-                    ForEach(ListedNotes(notes: model.notes, change: model.listChanges), id: \.id) { note in
+                    ForEach(ListedNotes(rows: model.notes, change: model.listChanges), id: \.id) { note in
                         NoteRow(model: model, note: note, now: now, font: font, send: send)
                     }
                 }
@@ -109,15 +109,26 @@ struct NoteListView: View {
     }
 }
 
-/// The notes for `ForEach`. SwiftUI compares them several times for each change, and this
-/// makes that a comparison of two numbers.
-private struct ListedNotes: RandomAccessCollection, Equatable {
-    let notes: [Entry]
+private struct ListedNotes: ListedRows {
+    let rows: [Entry]
     let change: Int
+}
 
-    var startIndex: Int { notes.startIndex }
-    var endIndex: Int { notes.endIndex }
-    subscript(position: Int) -> Entry { notes[position] }
+/// The rows of a list for `ForEach`. SwiftUI compares them several times for each change, and
+/// this makes that a comparison of two numbers.
+///
+/// Each list has a type of its own for this, because SwiftUI goes through a generic one slower.
+protocol ListedRows: RandomAccessCollection, Equatable where Index == Int {
+    associatedtype Row
+    var rows: [Row] { get }
+    /// Goes up with each change of `rows`.
+    var change: Int { get }
+}
+
+extension ListedRows {
+    var startIndex: Int { rows.startIndex }
+    var endIndex: Int { rows.endIndex }
+    subscript(position: Int) -> Row { rows[position] }
 
     static func == (a: Self, b: Self) -> Bool { a.change == b.change }
 }
@@ -140,14 +151,15 @@ private struct HighlightReveal: View {
             }
     }
 
-    /// Scrolls to the highlighted note, only as far as needed to see it.
-    private func reveal() {
-        guard let id = model.listSelection else { return }
-        if id == model.notes.first?.id {
-            proxy.scrollTo(top, anchor: .top)
-        } else {
-            proxy.scrollTo(id)
-        }
+    private func reveal() { proxy.reveal(model.listSelection, first: model.notes.first?.id, top: top) }
+}
+
+extension ScrollViewProxy {
+    /// Scrolls to the highlighted row of a list, only as far as needed to see it. `top` is the id
+    /// of what is above the first row.
+    func reveal(_ id: UUID?, first: UUID?, top: String) {
+        guard let id else { return }
+        if id == first { scrollTo(top, anchor: .top) } else { scrollTo(id) }
     }
 }
 

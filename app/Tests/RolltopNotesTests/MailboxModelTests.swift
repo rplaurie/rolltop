@@ -25,6 +25,15 @@ import Testing
 
     private var titles: [String] { mailbox.rows.map(\.title) }
 
+    /// The title of the highlighted row.
+    private var highlighted: String? { mailbox.selection.flatMap(mailbox.row)?.title }
+
+    /// As `LettersModel` does it after a look at the outbox.
+    private func wait(for letters: [WaitingLetter]) {
+        mailbox.waiting = { letters }
+        mailbox.reloadWaiting()
+    }
+
     @Test func theSidebarChoosesTheList() throws {
         #expect(!notes.isMailboxShown)
         #expect(mailbox.rows.isEmpty)
@@ -99,7 +108,7 @@ import Testing
         let first = waitingLetter("First"), second = waitingLetter("Second", mayBeSent: true)
         mailbox.readWaiting = { _ in "# First" }
         mailbox.discardWaiting = { discarded.append($0) }
-        mailbox.waiting = [first, second]
+        wait(for: [first, second])
         notes.selectSidebar(.sent)
         #expect(titles == ["Second", "First", "Sent"])
         mailbox.requestDeletion(of: .waiting(second))
@@ -110,9 +119,86 @@ import Testing
         mailbox.confirmDeletion()
         #expect(discarded == [first.id])
         // It has been sent.
-        mailbox.waiting = []
+        wait(for: [])
         #expect(mailbox.openLetter == nil)
         #expect(titles == ["Sent"])
+    }
+
+    @Test func theArrowKeysStopAtTheEnds() {
+        notes.selectSidebar(.inbox)
+        mailbox.moveSelection(by: -1)
+        #expect(highlighted == "Old")
+        mailbox.moveSelection(by: 1)
+        #expect(highlighted == "Old")
+        mailbox.moveSelection(by: -1)
+        mailbox.moveSelection(by: -1)
+        #expect(highlighted == "New")
+        // Each list starts without a highlight.
+        notes.selectSidebar(.sent)
+        #expect(mailbox.selection == nil)
+        // An open letter has it.
+        notes.selectSidebar(.inbox)
+        mailbox.open(mailbox.rows[1].id)
+        mailbox.moveSelection(by: -1)
+        mailbox.select(mailbox.rows[0].id)
+        #expect(highlighted == "Old")
+    }
+
+    /// The list is drawn again when the number goes up.
+    @Test func theRowsAreMadeOnlyWhenTheyChange() throws {
+        notes.selectSidebar(.inbox)
+        let change = mailbox.listChanges
+        mailbox.moveSelection(by: 1)
+        notes.takeInSyncedChanges()
+        wait(for: [waitingLetter("Waiting")])
+        vault.mail.append(letter("Sent too", in: .sent))
+        notes.takeInSyncedChanges()
+        _ = try vault.vault.saveDraft(id: nil, loadedBody: "", title: "Draft", body: "# Draft", answers: nil)
+        mailbox.reloadDrafts()
+        #expect(mailbox.listChanges == change && titles == ["New", "Old"])
+        // They are there as soon as their list is.
+        notes.selectSidebar(.sent)
+        #expect(Set(titles) == ["Waiting", "Sent too", "Sent"] && titles.first == "Waiting")
+        notes.selectSidebar(.drafts)
+        #expect(titles == ["Draft"])
+        #expect(mailbox.listChanges == change + 2)
+    }
+
+    @Test func theHighlightStaysThroughASync() {
+        notes.selectSidebar(.inbox)
+        mailbox.select(mailbox.rows[1].id)
+        vault.mail.append(letter("Newest", date: .now.addingTimeInterval(10)))
+        notes.takeInSyncedChanges()
+        #expect(titles == ["Newest", "New", "Old"] && highlighted == "Old")
+        // Without the highlighted one, the row in its place has it, or else the last.
+        vault.mail.removeAll { $0.entry.title == "Old" }
+        notes.takeInSyncedChanges()
+        #expect(highlighted == "New")
+        vault.mail.removeAll { $0.entry.title == "Newest" }
+        notes.takeInSyncedChanges()
+        #expect(highlighted == "New")
+        vault.mail = []
+        notes.takeInSyncedChanges()
+        #expect(mailbox.rows.isEmpty && mailbox.selection == nil)
+    }
+
+    /// Whichever of them is sent, and in whatever order the vault and the outbox are read.
+    @Test(arguments: ["First", "Second"]) func theHighlightFollowsALetterThatIsSent(title: String) throws {
+        let waiting = [waitingLetter("First"), waitingLetter("Second")]
+        wait(for: waiting)
+        notes.selectSidebar(.sent)
+        let letter = try #require(waiting.first { $0.title == title })
+        mailbox.select(letter.id)
+        vault.mail.append(RolltopTestSupport.letter(title, in: .sent, date: .now.addingTimeInterval(1)))
+        mailbox.reload()
+        #expect(mailbox.selection == letter.id)
+        wait(for: waiting.filter { $0.id != letter.id })
+        #expect(titles.count == 3 && highlighted == title && mailbox.selection != letter.id)
+        // One that is taken back leaves the highlight to the next.
+        let other = try #require(waiting.first { $0.id != letter.id })
+        mailbox.select(other.id)
+        wait(for: [])
+        #expect(highlighted == title)
     }
 
     /// Letters can't be moved, renamed or deleted like notes.

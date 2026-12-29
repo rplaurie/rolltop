@@ -39,6 +39,7 @@ Run `scripts/test-performance.sh` after changing anything in `app/Sources` or `c
 - A view that goes through all notes must not read anything that changes often, such as the highlight, the open note or the search text. The row, or a small view of its own like `HighlightReveal`, reads that.
 - Don't give `ForEach`, `onChange` or a view's properties a long array to compare. Compare a number that goes up with each change, like `NotesModel.listChanges`.
 - Don't set an `@Observable` property to the value it already has. That redraws everything that reads it.
+- The body of a row in a lazy list must be one view, such as a stack. With an `if` at the top, SwiftUI makes all rows to count their views, and keeps them. See `LetterRow`.
 - Don't sort, filter, format dates or make fonts for all notes in `body`. Lists are lazy: do it in the row.
 - Don't let toolbar items come and go with the open note. Adding their views took longer than all the rest of opening a note. See `MainWindow.toolbar`.
 

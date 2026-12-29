@@ -22,7 +22,7 @@ struct LetterActions {
 
     /// Opens a row of a mailbox: a letter for reading, and a draft for writing.
     func open(_ id: UUID, in mailbox: MailboxModel) {
-        guard case .draft? = mailbox.rows.first(where: { $0.id == id }) else { return mailbox.open(id) }
+        guard case .draft? = mailbox.row(id) else { return mailbox.open(id) }
         mailbox.select(id)
         compose(.draft(id))
     }
