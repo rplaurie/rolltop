@@ -90,6 +90,44 @@ import Testing
         #expect(!text.contains("James"))
     }
 
+    /// Nothing that opens the vault or the account is in the file, nor who the others' accounts are.
+    @Test func noKeysOrAccounts() async throws {
+        let password = "a long password"
+        try await mac.flow.account.signIn(name: "Ada", address: "address", password: password)
+        let session = AccountSession(
+            name: "Ada", accountId: String(repeating: "B", count: 21) + "A", identity: String(repeating: "C", count: 42) + "A",
+            token: String(repeating: "D", count: 42) + "A"
+        )
+        let answered = String(repeating: "E", count: 21) + "A"
+        let vault = try #require(mac.app.vault)
+        let letters = try Letters(client: AccountClient(), vault: vault, session: session)
+        _ = try letters.write(to: .person(name: "Benjamin", address: "12 St James’s Square"), title: "Waiting", body: "# Waiting")
+        let answer = LetterAnswer(letter: UUID(), contact: UUID(), name: "Cleo", accountId: answered)
+        let draft = try vault.saveDraft(id: nil, loadedBody: "", title: "Draft", body: "# Draft", answers: answer).draft.entry.id
+        try mac.write("Note")
+        try await mac.flow.account.turnOnLock(password: password)
+        await model.export(to: file)
+        #expect(model.state == .finished(ExportSummary(notes: 1, letters: 2), file))
+
+        // The names and dates in the file aren't compressed, but the texts are.
+        let exported = try Data(contentsOf: file) + Data(contents("*").utf8)
+        for text in ["Note", "# Waiting", "# Draft", "Benjamin", "Cleo"] {
+            #expect(exported.range(of: Data(text.utf8)) != nil, "\(text)")
+        }
+        let stored = try #require(mac.store.account)
+        guard case .sealed(let sealed) = stored else { Issue.record("The account isn't locked"); return }
+        var secrets = [session.accountId, session.identity, session.token, answered, password, "James"].map { Data($0.utf8) }
+        for id in [answer.letter, try #require(answer.contact), draft] { secrets.append(Data(id.uuidString.utf8)) }
+        for data in [accountKey, try #require(mac.keys.key), sealed] + secrets {
+            let base64 = data.base64EncodedString().replacing("=", with: "")
+            let forms = [
+                data, Data(base64.utf8), Data(base64.replacing("+", with: "-").replacing("/", with: "_").utf8),
+                Data(data.map { String(format: "%02x", $0) }.joined().utf8),
+            ]
+            for form in forms { #expect(exported.range(of: form) == nil) }
+        }
+    }
+
     @Test func anOpenNoteThatCantBeSaved() async throws {
         mac.app.vault?.close()
         let vault = try TestVault(Vault.open(path: directory.url.appending(path: "v").path, key: Data(repeating: 1, count: 32)))

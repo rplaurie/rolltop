@@ -34,7 +34,7 @@ struct ExportSettings: View {
                         .textSelection(.enabled)
                     exportButton("Try Again…")
                 case .idle:
-                    note("Saves all notes and letters as Markdown files in one .zip file, which isn’t encrypted.")
+                    note("Saves all notes, letters and drafts as Markdown files in one .zip file, which isn’t encrypted.")
                     exportButton("Export Everything…")
                 }
             }
@@ -75,9 +75,9 @@ func exportWarning() -> NSAlert {
     alert.alertStyle = .warning
     alert.messageText = "The exported file isn’t encrypted"
     alert.informativeText = """
-        Anyone who gets the file can read all your notes and letters. Keep it somewhere safe, and delete it when you no longer need it.
+        Anyone who gets the file can read all your notes, letters and drafts. Keep it somewhere safe, and delete it when you no longer need it.
 
-        It contains your notes in their folders, and the letters in your Inbox and in Sent. Letters that haven’t been sent yet are marked.
+        It contains your notes in their folders, the letters in your Inbox and in Sent, and your drafts. Letters that are waiting to be sent are in it too, also those of an account that was signed out of on this Mac.
 
         It doesn’t contain your account, your keys, your contacts’ keys or your settings, so it isn’t a complete backup of Rolltop.
         """

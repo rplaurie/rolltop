@@ -79,7 +79,8 @@ import Testing
     @Test func theWarningSaysWhatMatters() {
         let alert = exportWarning()
         #expect(alert.messageText == "The exported file isn’t encrypted")
-        #expect(alert.informativeText.contains("Anyone who gets the file can read all your notes and letters."))
+        #expect(alert.informativeText.contains("Anyone who gets the file can read all your notes, letters and drafts."))
+        #expect(alert.informativeText.contains("an account that was signed out of on this Mac"))
         #expect(alert.buttons.map(\.title) == ["Export…", "Cancel"])
     }
 

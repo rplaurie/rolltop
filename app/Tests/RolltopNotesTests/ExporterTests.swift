@@ -296,6 +296,42 @@ import Testing
         _ = try unpack()
     }
 
+    /// Until it is complete, only the user can open it, and it isn't where the user will look.
+    @Test func theUnfinishedFileIsPrivate() throws {
+        _ = try vault.add("a")
+        let partial = PartialFile()
+        var checked = false
+        vault.onNote = { [file, directory] _ in
+            guard let folder = partial.folder else { return }
+            func attribute(_ key: FileAttributeKey, of url: URL) -> Int? {
+                (try? FileManager.default.attributesOfItem(atPath: url.path))?[key] as? Int
+            }
+            #expect(attribute(.posixPermissions, of: folder) == 0o700)
+            #expect(attribute(.posixPermissions, of: folder.appending(path: "export.zip")) == 0o600)
+            #expect(attribute(.systemNumber, of: folder) == attribute(.systemNumber, of: directory.url))
+            #expect((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) == ["export.zip"])
+            #expect(!folder.path.hasPrefix(directory.url.path))
+            #expect(!FileManager.default.fileExists(atPath: file.path))
+            checked = true
+        }
+        try export(by: partial)
+        #expect(checked)
+    }
+
+    /// The last step can fail too, here because a folder has the name.
+    @Test func aFileThatCantTakeItsPlace() throws {
+        _ = try vault.add("a")
+        let inside = file.appending(path: "kept")
+        try FileManager.default.createDirectory(at: file, withIntermediateDirectories: false)
+        try Data("kept".utf8).write(to: inside)
+        let partial = PartialFile()
+        var folder: URL?
+        vault.onNote = { _ in folder = partial.folder }
+        #expect(throws: ExportFailure.disk(.isDirectory)) { try export(by: partial) }
+        try expectGone(folder)
+        #expect(try String(contentsOf: inside, encoding: .utf8) == "kept")
+    }
+
     @Test func placesThatCantBeWritten() throws {
         _ = try vault.add("a")
         let folder = directory.url.appending(path: "locked")

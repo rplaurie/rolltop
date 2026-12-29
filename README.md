@@ -431,14 +431,20 @@ A letter is encrypted once, with a random key of its own, and the server stores 
 
 ## Export
 
-"Export Everything…" in the Account tab of Settings saves all notes and letters as Markdown files in one .zip file. It works without an account and offline, but not while the notes are locked. **The file isn't encrypted**, which the app says first: anyone who gets it can read it.
+"Export Everything…" in the Account tab of Settings saves all notes, letters and drafts as Markdown files in one .zip file. It works without an account and offline, but not while the notes are locked. **The file isn't encrypted**, which the app says first: anyone who gets it can read it.
+
+This is on purpose. The export is a copy that users make for themselves, to read their notes without Rolltop or to take them to another app. It isn't Rolltop's backup and isn't a way to share: the vault, everything that syncs, and any backup or sharing in Rolltop must be encrypted. Rolltop makes an export only when the user asks for one, and never sends it anywhere. Once it is saved, Rolltop no longer protects it: a folder that syncs, such as one in iCloud Drive, uploads it, and Time Machine copies it, like any other file.
+
+What is in it:
 
 - `Notes/` has the notes in their folders, also the empty ones, each exactly as it is stored. The files have the notes' dates.
 - `Inbox/` and `Sent/` have the letters, with whom they are from or to and when above the text. Letters that are still on their way are in `Sent/`, marked "(not sent)", also those of an account that has been signed out of.
 - `Drafts/` has the letters that the user is still writing, each with when it was edited last above the text.
-- The account, all keys and the settings aren't in it, so it can't replace a backup of the vault and its key.
+- The account, its password and token, all keys, contacts' addresses and accounts, and the settings aren't in it, so it can't replace a backup of the vault and its key.
 
-File names come from the titles, changed where macOS or Windows couldn't store them. Names that are taken get a number. [`Exporter`](app/Sources/RolltopNotes/Export/Exporter.swift) writes the .zip file in a private temporary folder on the same disk, and only a complete one takes its place. No other readable copy reaches the disk.
+File names come from the titles, changed where macOS or Windows couldn't store them. Names that are taken get a number. [`Exporter`](app/Sources/RolltopNotes/Export/Exporter.swift) writes the .zip file in a private temporary folder on the same disk, and only a complete one takes its place. No other readable copy reaches the disk. The finished file is for its owner only, on disks that have permissions; many USB sticks don't.
+
+If the export fails or is cancelled, or if Rolltop quits, the unfinished file is deleted, and a file that was to be replaced stays as it was. Locking the notes stops the export the next time it reads from the vault. If everything has been read by then, the file is still completed. Only a crash, a forced quit, a power failure or a disk that is unplugged can leave the unfinished file in that temporary folder.
 
 ## Printing
 
