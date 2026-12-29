@@ -1,38 +1,62 @@
 name: CI
 
+# Pull requests are only tested. Each push to main is tested, and then released without a
+# person. README.md, "Releases", says how that works and how to pause it.
 on:
   push:
     branches: [main]
   pull_request:
 
+# On main, one run at a time, and none is cancelled once it has started. GitHub keeps only the
+# newest run that waits, so commits that arrive during a release go together into the next.
+concurrency:
+  group: ${{ github.event_name == 'push' && 'main' || format('pull-request-{0}', github.event.number) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# Named, because GitHub then also stops when a command before a pipe fails.
+defaults:
+  run:
+    shell: bash
+
+env:
+  CF_SEND_TELEMETRY: "false"
+  # The versions that the app is built with on the Mac of whoever works on it. The app needs
+  # the macOS 26 SDK. When an image drops this Xcode, choose one that it has.
+  DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
+  RUSTUP_TOOLCHAIN: 1.96.0
+
+# Actions are pinned to a commit, because a tag can be moved to other code.
 jobs:
   test:
-    runs-on: macos-15
-    env:
-      CF_SEND_TELEMETRY: "false"
+    runs-on: macos-26
+    timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v6
-
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          targets: wasm32-unknown-unknown
+          persist-credentials: false
 
-      - uses: Swatinem/rust-cache@v2
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           workspaces: |
             core
             server
 
       # Cloudflare's cf CLI runs on Node.js; bun installs and starts it.
-      - uses: actions/setup-node@v6
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: 24
 
-      - uses: oven-sh/setup-bun@v2
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: server/package.json
 
-      - uses: actions/cache@v6
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/bun.lock') }}
@@ -42,3 +66,185 @@ jobs:
 
       - name: Test
         run: scripts/test.sh
+
+  # Packages the app, from scratch: without caches, secrets or the right to change anything.
+  build:
+    if: github.event_name == 'push' && github.repository == 'iethree/rolltop' && vars.RELEASES != 'paused'
+    runs-on: macos-26
+    timeout-minutes: 60
+    outputs:
+      state: ${{ steps.version.outputs.state }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0 # All commits and tags, for the version.
+          persist-credentials: false
+
+      - name: Choose the version
+        id: version
+        run: scripts/release-version.sh | tee -a "$GITHUB_OUTPUT"
+
+      - name: Install Rust
+        if: steps.version.outputs.state == 'new'
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+
+      - name: Package the app
+        if: steps.version.outputs.state == 'new'
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
+          ROLLTOP_UNSIGNED_UPDATE=1 scripts/package-app.sh
+          cd build
+          shasum -a 256 "Rolltop-$VERSION.zip" > "Rolltop-$VERSION.zip.sha256"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.version.outputs.state == 'new'
+        with:
+          name: app
+          path: build/Rolltop-*.zip*
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # The only job that may change the repository. It runs no code but this repository's scripts.
+  release:
+    needs: [test, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    outputs:
+      released: ${{ steps.release.outputs.released }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: needs.build.outputs.state == 'new'
+        with:
+          name: app
+          path: release
+
+      - name: Release on GitHub
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          STATE: ${{ needs.build.outputs.state }}
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          if [[ "$STATE" == superseded ]]; then
+            echo "::notice::This commit is part of a newer release already."
+            exit
+          fi
+          mkdir -p release
+          scripts/github-release.sh "$VERSION" release | tee -a "$GITHUB_OUTPUT"
+
+  # Offers the release on the download page and to installed apps.
+  publish:
+    needs: [build, release]
+    if: needs.release.outputs.released == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    # Its secrets are only for main; see README.md.
+    environment: release
+    env:
+      VERSION: ${{ needs.build.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check whether publishing is set up
+        id: setup
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY != '' }}
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN != '' }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID != '' }}
+        run: |
+          missing=()
+          for name in SPARKLE_PRIVATE_KEY CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID; do
+            [[ "${!name}" == true ]] || missing+=("the secret $name")
+          done
+          [[ -f app/Resources/update-key.txt ]] || missing+=("the file app/Resources/update-key.txt")
+          if ((${#missing[@]})); then
+            list="$(printf ', %s' "${missing[@]}")"
+            message="Rolltop $VERSION is on GitHub, but not on the download page or offered to installed apps. Missing: ${list:2}. README.md, \"Releases\", says how to set this up."
+            echo "::notice title=Not published::$message"
+            echo "$message" >> "$GITHUB_STEP_SUMMARY"
+            echo "ready=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "ready=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Check that the live database has the migrations
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          APPROVED: ${{ vars.MIGRATIONS_APPLIED }}
+        run: scripts/check-migrations.sh "$APPROVED"
+
+      - name: Install Rust
+        if: steps.setup.outputs.ready == 'true'
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          bun-version-file: server/package.json
+          no-cache: true
+
+      - name: Get the released zip
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release download "v$VERSION" --dir build --pattern "Rolltop-$VERSION.zip*"
+          (cd build && shasum -a 256 --check "Rolltop-$VERSION.zip.sha256")
+          [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
+          # Stops an old run that is started again from replacing a newer version. The same
+          # version is fine: then this run finishes what an earlier one didn't.
+          ROLLTOP_SAME_VERSION=1 scripts/check-version.sh "$VERSION" https://rolltop.infopanel.org/download/appcast.xml
+          scripts/release-notes.sh "$VERSION" > build/release-notes.md
+
+      # Only gets Sparkle's tools, at the checksum in Package.swift.
+      - name: Get Sparkle
+        if: steps.setup.outputs.ready == 'true'
+        run: swift package --disable-keychain --package-path app resolve
+
+      - name: Sign the update
+        if: steps.setup.outputs.ready == 'true'
+        env:
+          SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
+        run: |
+          key="$SPARKLE_PRIVATE_KEY"
+          unset SPARKLE_PRIVATE_KEY
+          printf '%s' "$key" | scripts/sign-update.sh "build/Rolltop-$VERSION.zip" build/appcast.xml build/release-notes.md --ed-key-file -
+
+      # Before the next step, so that no build script of a dependency sees the token.
+      - name: Build the Worker and the download page
+        if: steps.setup.outputs.ready == 'true'
+        run: |
+          cargo install worker-build --version 0.10.0 --locked
+          cd server
+          bun install --frozen-lockfile
+          bunx cf build
+
+      - name: Deploy
+        if: steps.setup.outputs.ready == 'true'
+        working-directory: server
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: bunx cf deploy --prebuilt --no-provision

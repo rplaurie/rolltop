@@ -183,6 +183,22 @@ const tests: Record<string, (install: Install) => Promise<void>> = {
     check(!(await $`xattr -r ${install.app}`.text()).includes("com.apple.quarantine"), "the new app is in quarantine");
   },
 
+  // How the release workflow does it: the zip exists already, and no file holds the key.
+  "installs a zip that was signed later, with a key from standard input": async (install) => {
+    await install.build("1.0.9");
+    await install.publish("1.0.10");
+    rmSync(install.feed);
+    const before = readFileSync(install.zip);
+    const notes = join(install.folder, "notes.md");
+    writeFileSync(notes, "- Something new\n");
+    const input = Buffer.from(readFileSync(key.file, "utf8"));
+    await quiet`${root}/scripts/sign-update.sh ${install.zip} ${install.feed} ${notes} --ed-key-file - < ${input}`.quiet();
+    check(readFileSync(install.zip).equals(before), "signing changed the zip");
+    check(readFileSync(install.feed, "utf8").includes("Something new"), "the feed doesn't have the notes");
+    await install.launch();
+    await install.waitFor("launched 1.0.10");
+  },
+
   "waits while something can't be saved": async (install) => {
     const unsaved = join(install.folder, "unsaved");
     writeFileSync(unsaved, "");

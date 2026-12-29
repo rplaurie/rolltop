@@ -45,6 +45,9 @@ scripts/test-server.sh
 step "third-party licences: check that the lists are up to date"
 scripts/licences.ts --check
 
+step "releases: versions, notes and GitHub releases, with a local remote"
+scripts/test-release.sh
+
 step "core: build static library and Swift bindings"
 scripts/build-core.sh
 

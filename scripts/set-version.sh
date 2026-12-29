@@ -2,7 +2,8 @@
 # Usage: scripts/set-version.sh <version>, for example 0.2.0
 #
 # Changes the app's version everywhere it is written down: core/Cargo.toml, what the crates
-# in there ask of each other, and both lock files. Commit the result.
+# in there ask of each other, and both lock files. Commit the result, unless this is the
+# release workflow, which changes only its own copy.
 set -euo pipefail
 
 version="${1:-}"

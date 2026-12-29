@@ -2,6 +2,7 @@
 # Prints the app's version, from core/Cargo.toml. It is also the build number, by which
 # installed apps decide whether an update is newer than they are: so three numbers, and
 # never lower than the one before. scripts/check-version.sh compares it to the published one.
+# On main it is only the lowest version for the next release: scripts/release-version.sh.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"

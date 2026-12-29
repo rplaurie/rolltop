@@ -34,7 +34,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, then `swift build`, the tests of updates and `swift test` for the app. CI runs the same script. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) scripts, then `swift build`, the tests of updates and `swift test` for the app. CI runs the same script. |
 | `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. |
 | `scripts/test-performance.sh` | Measures how long the app takes to answer in a vault with 5,000 notes, and fails if something takes longer than its limit. `scripts/test.sh` doesn't run it, because the times are right only on a Mac that isn't busy. [AGENTS.md](AGENTS.md) has the rules that keep the app fast. |
 | `scripts/test-updates.ts` | Runs only the tests of [updates](#updates), after a `swift build`: a small app without windows takes Rolltop's place and updates itself from a local feed, with a made-up key. |
@@ -105,9 +105,9 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
 7. Turn on accounts, as described below. Until then, only the download page works.
 
-Later deploys need only `bun run publish`. To release a new version, follow [Release an update](#release-an-update). `bun run deploy` is enough if the app hasn't changed, but it can't tell when the zip is older than the code.
+Later deploys happen with each [release](#releases), once publishing is set up. Until then, they need only `bun run publish`. `bun run deploy` is enough if the app hasn't changed, but it can't tell when the zip is older than the code.
 
-Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database. `bunx cf d1 migrations list <uuid>` shows those that haven't been applied.
+Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database. `bunx cf d1 migrations list <uuid>` shows those that haven't been applied. A release [waits for that](#migrations).
 
 ### How much the server stores
 
@@ -160,11 +160,80 @@ Do this once, from the repository root:
    rm ~/rolltop-secrets.env
    ```
 
+## Releases
+
+Each push to `main` that passes the tests becomes a new version, without a person. [`ci.yml`](.github/workflows/ci.yml) does that on GitHub, in this order:
+
+1. **test** runs `scripts/test.sh`. Pull requests stop here.
+2. **build** packages the app, from scratch and at the same time as the tests.
+3. **release** makes a [GitHub Release](https://github.com/iethree/rolltop/releases) with the zip, its checksum and the titles of the commits since the last one, and tags the commit.
+4. **publish** puts that same zip on the download page, offers it to installed apps and deploys the Worker. It is skipped, with a message, until it is [set up](#set-up-publishing).
+
+**Versions.** The next version is the last tag's with the last number raised, such as `v0.1.4` after `v0.1.3`. The workflow never commits it: `main` keeps the version in `core/Cargo.toml`, which only says how low the next one may be. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
+
+**One at a time.** A release that has started is never cancelled. Commits pushed in the meantime go together into the next one, and GitHub shows the runs between as cancelled. Running a workflow again doesn't release its commit twice. Do that only while no other run waits, because it would take the waiting run's place.
+
+**Text.** The titles of the commits are what users read in the update window, followed by `app/Resources/release-notes.md`. Keep the part about the login password there until the app has a Developer ID.
+
+**Tools.** `ci.yml` names the runner, Xcode and Rust that the app is built with. Keep them the same as on your Mac. The app needs the macOS 26 SDK.
+
+### Pause releases
+
+```sh
+gh variable set RELEASES --body paused
+```
+
+Pushes are then only tested. A release that is already running goes on; cancel it on GitHub if you have to. To go on, run `gh variable delete RELEASES`. The next push releases everything since the last version, or run the last workflow again with "Re-run all jobs".
+
+To stop only publishing, delete one of its secrets. Versions then still appear on GitHub.
+
+### Set up publishing
+
+Do this once, after the [first deploy](#deploy-the-worker) and after [making the key](#make-the-key) and committing `app/Resources/update-key.txt`. Whoever has these secrets can install anything on users' Macs, so only `main` may use them. Anyone who can push to `main` can use them too.
+
+1. On GitHub, open Settings > Environments and create `release`, or open it if a push has made it already. Under "Deployment branches and tags", choose "Selected branches and tags" and add only the branch `main`. Do this before adding a secret.
+
+2. On Cloudflare, create an API token that has the Workers role Editor for only the Worker `rolltop`, and no other permission. If a deploy then says that it may not change the domain, add Zone > Workers Routes > Write for only `infopanel.org`.
+
+3. Add the secrets. `gh` asks for each value, so none ends up in your shell's history:
+
+   ```sh
+   gh secret set CLOUDFLARE_API_TOKEN --env release
+   gh secret set CLOUDFLARE_ACCOUNT_ID --env release
+   gh secret set SPARKLE_PRIVATE_KEY --env release
+   ```
+
+   `SPARKLE_PRIVATE_KEY` is the private key that you saved in your password manager.
+
+4. Say that the live database has the migrations, as described below.
+
+From then on, don't use `bun run publish` or `bun run deploy`. They would replace the released version with the one from your Mac.
+
+### Migrations
+
+A deploy must not go live before the migrations it needs. So **publish** fails unless someone has approved exactly the files in `server/migrations/`. After adding a migration:
+
+1. Write it so that the Worker that is live now keeps working with it, for example by only adding tables and columns. It is applied first, and the new Worker comes minutes later.
+
+2. Apply it to the live database, in `server/`:
+
+   ```sh
+   bunx cf d1 migrations apply <uuid>
+   ```
+
+3. Approve it. This saves the hash of the folder as it was last committed:
+
+   ```sh
+   gh variable set MIGRATIONS_APPLIED --env release --body "$(git rev-parse HEAD:server/migrations)"
+   ```
+
+Do that before pushing, or afterwards and then choose "Re-run failed jobs". Until then, the new version is on GitHub, but users don't get it.
+
 ## Updates
 
 Rolltop updates itself with [Sparkle](https://sparkle-project.org), once there is a key to sign updates with. "Check for Updates…" in the Rolltop menu looks for a new version. At the second launch, Sparkle asks whether it may also look once a day. Until the user agrees, the app sends nothing. A check asks the Worker for `/download/appcast.xml` and says only which version of Rolltop and Sparkle asks.
 
-The public key is in `app/Resources/update-key.txt`, and only there. Without that file, the app is built without updating and has no menu item. The private key is only in the login keychain of whoever releases. Apps accept an update only if that key has signed both the feed and the zip, and if the version isn't older. `scripts/embed-sparkle.sh` has the settings and the reasons for them.
+The public key is in `app/Resources/update-key.txt`, and only there. Without that file, the app is built without updating and has no menu item. The private key is in the login keychain of whoever made it and, once [publishing](#set-up-publishing) is set up, in a secret on GitHub that only `main` can use. Apps accept an update only if that key has signed both the feed and the zip, and if the version isn't older. `scripts/embed-sparkle.sh` has the settings and the reasons for them.
 
 ### Make the key
 
@@ -199,7 +268,9 @@ Do this once, from the repository root:
 
 Versions from before that have to be replaced by hand once.
 
-### Release an update
+### Release an update by hand
+
+Only while [publishing on GitHub](#set-up-publishing) isn't set up:
 
 1. Raise the version, for example with `scripts/set-version.sh 0.1.1`, and commit the change. The version is also the build number, so it has three numbers and only ever goes up.
 2. Say what is new in `app/Resources/release-notes.md`, which the update window shows. Keep the part about the login password until the app has a Developer ID.
