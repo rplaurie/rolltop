@@ -36,8 +36,10 @@ final class RowDecoration: NSObject {
     override var hash: Int { quoteDepth }
 }
 
-/// Lays out a row and draws its `RowDecoration`.
+/// Lays out a row, and draws its `RowDecoration` and the marks of misspelled words.
 final class RowFragment: NSTextLayoutFragment {
+    var marks: SpellingMarks?
+
     private var decoration: RowDecoration? {
         guard let text = (textElement as? NSTextParagraph)?.attributedString, text.length > 0 else { return nil }
         return text.attribute(.rowDecoration, at: 0, effectiveRange: nil) as? RowDecoration
@@ -83,6 +85,37 @@ final class RowFragment: NSTextLayoutFragment {
             context.restoreGState()
         }
         super.draw(at: point, in: context)
+        drawMarks(at: point, in: context)
+    }
+
+    /// A dotted line below each misspelled word. Each dot is a square without its corners, made of
+    /// two rectangles. Stroking a line of round dots takes over a hundred times longer, and a
+    /// paragraph is drawn again with each key press.
+    private func drawMarks(at point: CGPoint, in context: CGContext) {
+        guard let marks, !marks.words.isEmpty, let content = textLayoutManager?.textContentManager else { return }
+        let start = content.offset(from: content.documentRange.location, to: rangeInElement.location)
+        var dots: [CGRect] = []
+        for line in textLineFragments {
+            let range = NSRange(location: start + line.characterRange.location, length: line.characterRange.length)
+            let bounds = line.typographicBounds
+            // Just below the letters, also if the font is larger.
+            let y = (point.y + bounds.minY + line.glyphOrigin.y).rounded() + 2
+            for word in marks.words(in: range) {
+                let shown = NSIntersectionRange(word, range)
+                let ends = [shown.location, NSMaxRange(shown)].map { point.x + bounds.minX + line.locationForCharacter(at: $0 - start).x }
+                // At whole and half points, which are sharp.
+                let left = (min(ends[0], ends[1]) * 2).rounded() / 2
+                for x in stride(from: left, through: max(ends[0], ends[1]) - 2.5, by: 4.5) {
+                    dots.append(CGRect(x: x, y: y + 0.5, width: 2.5, height: 1.5))
+                    dots.append(CGRect(x: x + 0.5, y: y, width: 1.5, height: 2.5))
+                }
+            }
+        }
+        guard !dots.isEmpty else { return }
+        context.saveGState()
+        context.setFillColor(Palette.misspelling.cgColor)
+        context.fill(dots)
+        context.restoreGState()
     }
 
     private func draw(_ decoration: RowDecoration, at point: CGPoint) {
@@ -159,9 +192,13 @@ final class RowFragment: NSTextLayoutFragment {
 
 /// Makes a `RowFragment` for each row.
 final class RowLayout: NSObject, NSTextLayoutManagerDelegate {
+    let marks = SpellingMarks()
+
     func textLayoutManager(
         _ textLayoutManager: NSTextLayoutManager, textLayoutFragmentFor location: NSTextLocation, in textElement: NSTextElement
     ) -> NSTextLayoutFragment {
-        RowFragment(textElement: textElement, range: textElement.elementRange)
+        let fragment = RowFragment(textElement: textElement, range: textElement.elementRange)
+        fragment.marks = marks
+        return fragment
     }
 }

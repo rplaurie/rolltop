@@ -1,5 +1,5 @@
-//! What stays on this Mac: private keys and sessions for letters, and letters that haven't
-//! been sent yet.
+//! What stays on this Mac: private keys and sessions for letters, letters that haven't been
+//! sent yet, and the words that the user taught the spelling checker.
 //!
 //! This is a table of its own, and [`crate::sync`] reads only `records`. So nothing here can
 //! reach a server, or the user's other Macs. Each item has a name and contents. Both are
@@ -7,8 +7,8 @@
 //! computed from the name with the same key, so the file shows only how many items there are,
 //! how large they are, and in which [`Area`].
 //!
-//! The vault doesn't know what the items mean: `rolltop-letters` does. [`Vault::commit`]
-//! saves them together with a letter and a contact, all or nothing.
+//! Except for the words, the vault doesn't know what the items mean: `rolltop-letters` does.
+//! [`Vault::commit`] saves them together with a letter and a contact, all or nothing.
 //!
 //! A deleted item can leave remains in the file until SQLite reuses the space, as with
 //! [`Vault::change_key`]. They are encrypted, but the vault key opens them.
@@ -44,6 +44,8 @@ pub enum Area {
     Outbox = 2,
     /// The same letters, encrypted for their recipients.
     Envelopes = 3,
+    /// Words that aren't misspelled. Each is the name of an item without contents.
+    Words = 4,
 }
 
 /// Sets an item, or deletes it if `contents` is `None`.
@@ -161,6 +163,25 @@ impl Vault {
         }
         items.sort_by(|a, b| a.0.cmp(&b.0));
         Ok(items)
+    }
+
+    /// The words that the user taught the spelling checker, sorted.
+    pub fn learned_words(&self) -> Result<Vec<String>> {
+        let items = self.local_items(Area::Words, "")?;
+        Ok(items.into_iter().map(|(word, _)| word).collect())
+    }
+
+    /// Adds a word to those, or takes it away.
+    pub fn set_word_learned(&mut self, word: &str, is_learned: bool) -> Result<()> {
+        self.commit(Commit {
+            items: vec![Change {
+                area: Area::Words,
+                name: word.to_owned(),
+                contents: is_learned.then(Secret::default),
+            }],
+            ..Commit::default()
+        })?;
+        Ok(())
     }
 
     /// Saves all of it or nothing, for good: once this returns `Ok`, it survives a power cut.

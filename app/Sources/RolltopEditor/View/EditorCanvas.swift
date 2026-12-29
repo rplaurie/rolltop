@@ -52,7 +52,14 @@ public final class EditorCanvas: NSView {
         // For the slide.
         scrollView.wantsLayer = true
         addSubview(scrollView)
+        scrollView.contentView.postsBoundsChangedNotifications = true
+        NotificationCenter.default.addObserver(
+            self, selector: #selector(didScroll), name: NSView.boundsDidChangeNotification, object: scrollView.contentView
+        )
     }
+
+    /// Also when the size changes.
+    @objc private func didScroll() { textView.spellingChecks.viewDidScroll() }
 
     @available(*, unavailable)
     required init?(coder: NSCoder) { fatalError("Not used") }

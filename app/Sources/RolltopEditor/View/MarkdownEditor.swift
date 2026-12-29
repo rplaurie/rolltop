@@ -101,6 +101,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         textView.delegate = context.coordinator
         textView.hasTitle = hasTitle
         textView.isEditable = isEditable
+        textView.spellingChecks.spelling = context.environment.spelling
         let scrollView = NSScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
@@ -123,6 +124,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         let textView = canvas.textView
         controller?.textView = textView
         textView.setStyle(style)
+        textView.spellingChecks.spelling = context.environment.spelling
         let text = shownText
         // This runs with every key, so it must not read the whole text from the text view.
         if !text.isIdentical(to: context.coordinator.shownText), !textView.hasMarkedText(), !textView.shows(text) {

@@ -173,6 +173,9 @@ public final class NotesModel {
     /// Whether the sidebar shows, and its width.
     public let sidebar: SidebarState
 
+    /// The words that the user taught the spelling checker.
+    public private(set) var learnedWords: Set<String> = []
+
     /// The letters in the vault.
     public let mailbox: MailboxModel
 
@@ -211,6 +214,8 @@ public final class NotesModel {
         sidebar = SidebarState(defaults: defaults)
         mailbox = MailboxModel(vault: vault)
         refresh()
+        // Not worth a message: without them, more words are marked.
+        learnedWords = Set((try? vault.learnedWords()) ?? [])
         mailbox.onChange = { [weak self] in self?.onChange() }
     }
 
@@ -787,6 +792,18 @@ public final class NotesModel {
             expandedFolders.subtract(doomed)
             if let openNoteID, doomed.contains(openNoteID) { show(nil) }
             refreshKeepingPlace()
+        }
+    }
+
+    // MARK: Spelling
+
+    /// Teaches the spelling checker a word, or makes it forget it. Words stay on this Mac.
+    public func setLearned(_ word: String, _ isLearned: Bool) {
+        do {
+            try vault.setWordLearned(word: word, isLearned: isLearned)
+            if isLearned { learnedWords.insert(word) } else { learnedWords.remove(word) }
+        } catch {
+            errorMessage = Self.describe(error)
         }
     }
 

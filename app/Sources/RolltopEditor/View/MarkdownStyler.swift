@@ -20,10 +20,13 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
     /// behind the document until the last one.
     var isWaiting = false
     private lazy var looks = Looks(style)
+    /// They move with the text.
+    private let marks: SpellingMarks?
 
-    init(style: EditorStyle, document: MarkdownDocument) {
+    init(style: EditorStyle, document: MarkdownDocument, marks: SpellingMarks? = nil) {
         self.style = style
         self.document = document
+        self.marks = marks
     }
 
     var paragraphStyle: NSParagraphStyle { looks.paragraph }
@@ -38,7 +41,9 @@ final class MarkdownStyler: NSObject, NSTextStorageDelegate {
         range editedRange: NSRange,
         changeInLength delta: Int
     ) {
-        guard editedMask.contains(.editedCharacters), !isWaiting else { return }
+        guard editedMask.contains(.editedCharacters) else { return }
+        marks?.textDidChange(in: editedRange, by: delta)
+        guard !isWaiting else { return }
         restyle(textStorage, in: editedRange)
     }
 

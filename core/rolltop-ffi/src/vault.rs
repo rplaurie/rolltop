@@ -381,6 +381,16 @@ impl Vault {
             .map_or(Vec::new(), |vault| entries(vault.search(&query)))
     }
 
+    /// The words that the user taught the spelling checker, sorted. They stay on this Mac.
+    pub fn learned_words(&self) -> Result<Vec<String>, VaultError> {
+        Ok(self.lock()?.learned_words()?)
+    }
+
+    /// Adds a word to those, or takes it away.
+    pub fn set_word_learned(&self, word: String, is_learned: bool) -> Result<(), VaultError> {
+        Ok(self.lock()?.set_word_learned(&word, is_learned)?)
+    }
+
     /// Records that failed authentication and are hidden. `delete` removes them.
     pub fn unreadable_records(&self) -> Vec<Uuid> {
         self.lock()

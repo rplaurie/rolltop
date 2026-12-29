@@ -73,6 +73,8 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     func renameFolder(id: UUID, title: String) throws -> Entry { try vault.renameFolder(id: id, title: title) }
     func search(query: String) -> [Entry] { vault.search(query: query) }
     func unreadableRecords() -> [UUID] { vault.unreadableRecords() }
+    func learnedWords() throws -> [String] { try vault.learnedWords() }
+    func setWordLearned(word: String, isLearned: Bool) throws { try vault.setWordLearned(word: word, isLearned: isLearned) }
     func changeKey(newKey: Data) throws { try vault.changeKey(newKey: newKey) }
     func close() { vault.close() }
     func letters(mailbox: LetterMailbox) throws -> [LetterEntry] {

@@ -14,6 +14,7 @@ import Testing
         #expect(settings.theme == .system)
         #expect(settings.paragraphSpacing == .normal)
         #expect(settings.editorStyle == .standard)
+        #expect(settings.checksSpelling)
     }
 
     @Test func choicesSurviveARelaunch() {
@@ -23,6 +24,7 @@ import Testing
         settings.textSize = 21
         settings.theme = .dark
         settings.paragraphSpacing = .wide
+        settings.checksSpelling = false
 
         let relaunched = AppearanceSettings(defaults: domain.defaults, setAppearance: { _ in })
         #expect(relaunched.font == .plexMono)
@@ -30,6 +32,7 @@ import Testing
         #expect(relaunched.theme == .dark)
         #expect(relaunched.editorStyle == EditorStyle(typeface: .plexMono, textSize: 21, paragraphSpacing: 0.5))
         #expect(relaunched.paragraphSpacing == .wide)
+        #expect(!relaunched.checksSpelling)
     }
 
     @Test func ignoresUnusableSavedValues() {

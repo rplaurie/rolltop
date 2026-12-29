@@ -66,6 +66,9 @@ struct FormattingSettings: View {
                 ForEach(ParagraphSpacing.allCases) { Text($0.name).tag($0) }
             }
             .pickerStyle(.segmented)
+            .padding(.bottom, 12)
+
+            Toggle("Check spelling while typing", isOn: $settings.checksSpelling)
         }
         // So that the list of fonts opens at once. The window doesn't wait for it.
         .task(priority: .utility) {

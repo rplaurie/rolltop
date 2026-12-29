@@ -1053,6 +1053,27 @@ fn nothing_about_letters_is_readable_in_the_file() {
 }
 
 #[test]
+fn learned_words_are_kept_encrypted_and_move_to_a_new_key() {
+    let (_dir, path, mut vault) = new_vault();
+    assert!(vault.learned_words().unwrap().is_empty());
+    for word in ["Zorblax", "giraffeword", "Zorblax", "okapiword"] {
+        vault.set_word_learned(word, true).unwrap();
+    }
+    vault.set_word_learned("okapiword", false).unwrap();
+    vault.set_word_learned("never learned", false).unwrap();
+    assert_eq!(vault.learned_words().unwrap(), ["Zorblax", "giraffeword"]);
+    vault.change_key(new_key()).unwrap();
+    drop(vault);
+    let bytes = std::fs::read(&path).unwrap();
+    for needle in ["Zorblax", "giraffeword", "okapiword"] {
+        let found = bytes.windows(needle.len()).any(|w| w == needle.as_bytes());
+        assert!(!found, "{needle}");
+    }
+    let vault = Vault::open(&path, new_key()).unwrap();
+    assert_eq!(vault.learned_words().unwrap(), ["Zorblax", "giraffeword"]);
+}
+
+#[test]
 fn a_new_key_takes_letters_and_what_stays_on_this_mac_along() {
     let (_dir, path, mut vault) = new_vault();
     vault

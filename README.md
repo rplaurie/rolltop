@@ -383,6 +383,12 @@ Tables, footnotes and HTML other than `<u>` have no formatting, so their marks s
 
 [`MarkdownDocument`](app/Sources/RolltopEditor/Markdown/MarkdownDocument.swift) holds the Markdown and says how it shows, and every edit goes through it. The text view only has what is on screen. [`MarkdownText`](app/Sources/RolltopEditor/Markdown/MarkdownText.swift) turns Markdown into formatted or plain text outside the editor.
 
+### Spelling
+
+Misspelled words in notes and in letters being written have red dots under them. Code and other people's letters aren't checked. Settings turns this off, and so does Check Spelling in the text's context menu.
+
+The checker is the one built into macOS. It runs on the Mac, and Rolltop sends nothing to a server for it. It would save the words it is taught in a plain file, `~/Library/Spelling/LocalDictionary`, so Rolltop's own Learn Spelling keeps them in the vault instead, encrypted. They stay on this Mac and aren't synced, and other apps don't know them. The system's spelling panel, which has a Learn button of its own, isn't available in the text. [`Spelling`](app/Sources/RolltopEditor/View/Spelling.swift) documents it.
+
 ## Accounts
 
 Writing notes needs no account. The Account tab of Settings, and the Account menu in the Rolltop menu, open a window for signing up, signing in, changing the password and signing out. Its text grows with the notes' text size.
@@ -499,13 +505,13 @@ The random id of the account that the notes were last used with stays in `UserDe
 
 Running any build of the app, `swift run` included, uses this vault; the tests use temporary ones.
 
-The theme, font, text size, paragraph spacing and sort order are ordinary preferences, saved in `UserDefaults`.
+The theme, font, text size, paragraph spacing, spelling checks and sort order are ordinary preferences, saved in `UserDefaults`.
 
 ## Settings
 
 Settings has two tabs. Changes apply at once, also to open notes and letters.
 
-- **Formatting:** theme, font, text size and paragraph spacing. The spacing is a multiple of the text size. It goes between paragraphs and around lists, quotes and code, but not between their rows. "Normal" is the default.
+- **Formatting:** theme, font, text size, paragraph spacing, and whether [spelling](#spelling) is checked. The spacing is a multiple of the text size. It goes between paragraphs and around lists, quotes and code, but not between their rows. "Normal" is the default.
 - **Account:** the account, [the lock](#the-lock) with Touch ID, and the [export](#export).
 
 [`EditorFont`](app/Sources/RolltopEditor/Appearance/EditorFont.swift) lists the fonts. To add one, put its four files and its licence in a folder in `Resources/Fonts`, and add it there, in `scripts/licences.ts` and [below](#third-party-data).

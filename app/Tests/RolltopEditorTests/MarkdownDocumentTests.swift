@@ -161,6 +161,13 @@ extension NSString {
         return true
     }
 
+    @Test func knowsWhatIsCode() {
+        let document = MarkdownDocument("a `b c` d `e`\nplain\n```\nlet x\ny\n```\nf `g`")
+        let text = document.shownText, all = NSRange(location: 0, length: document.shownLength)
+        #expect(document.code(in: all).map { text.substring(with: $0) } == ["b c", "e", "let x\n", "y\n", "g"])
+        #expect(document.code(in: NSRange(location: text.range(of: "plain").location, length: 2)).isEmpty)
+    }
+
     /// What is copied shows what was selected.
     @Test func copiesShowTheSame() {
         for seed in 0..<1500 {

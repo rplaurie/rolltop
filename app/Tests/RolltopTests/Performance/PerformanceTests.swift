@@ -115,6 +115,9 @@ struct PerformanceTests {
                 app.settings.paragraphSpacing = ParagraphSpacing.allCases[$0 % 4]
             }
             app.settings.paragraphSpacing = .normal
+            try await app.measure("turn spelling checks off and on, \(place)", limit: 50, runs: 8) {
+                app.settings.checksSpelling = $0 % 2 == 1
+            }
         }
     }
 
@@ -496,6 +499,18 @@ private final class TestApp {
         window.makeFirstResponder(try #require(letter))
     }
 
+    /// Checks what marking misspelled words takes, which happens once typing pauses.
+    private func measureSpelling(_ name: String, _ place: String, _ location: SourceLocation, _ type: () -> Void) async throws {
+        var times: [Duration] = []
+        for _ in 0..<4 {
+            type()
+            try await Task.sleep(for: .milliseconds(60))
+            // Until just before the text is saved.
+            times.append(try await watch.longestStretch(for: .milliseconds(380)) {})
+        }
+        check("mark spelling in \(name), \(place)", typical(times), limit: 25, location)
+    }
+
     /// Checks typing and saving near the start and at the end of the open note or letter.
     func measureWriting(
         _ name: String, typing: Double, saving: Double, location: SourceLocation = #_sourceLocation, save: (() -> Bool)? = nil
@@ -507,6 +522,7 @@ private final class TestApp {
             try await settle()
             func type() { editor.insertText("x", replacementRange: editor.selectedRange()) }
             try await measure("type in \(name), \(place)", limit: typing, runs: 24, location: location) { _ in type() }
+            try await measureSpelling(name, place, location) { type() }
             try await measure("save \(name), \(place)", limit: saving, runs: 8, location: location) { _ in
                 type()
                 #expect(save?() ?? model.save())

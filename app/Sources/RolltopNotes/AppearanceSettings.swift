@@ -51,7 +51,7 @@ public enum ParagraphSpacing: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-/// The font, text size, paragraph spacing and theme, saved in `UserDefaults`.
+/// The font, text size, paragraph spacing, theme and spelling checks, saved in `UserDefaults`.
 @MainActor
 @Observable
 public final class AppearanceSettings {
@@ -63,6 +63,7 @@ public final class AppearanceSettings {
         static let textSize = "editorTextSize"
         static let paragraphSpacing = "editorParagraphSpacing"
         static let theme = "theme"
+        static let checksSpelling = "checksSpelling"
     }
 
     public var font: EditorFont {
@@ -100,6 +101,11 @@ public final class AppearanceSettings {
         }
     }
 
+    /// Whether the editors mark misspelled words.
+    public var checksSpelling: Bool {
+        didSet { if checksSpelling != oldValue { defaults.set(checksSpelling, forKey: Key.checksSpelling) } }
+    }
+
     /// The editor's look with the chosen font, size and spacing. The theme isn't part of
     /// it: the colours follow the app's appearance by themselves.
     public private(set) var editorStyle: EditorStyle
@@ -120,6 +126,7 @@ public final class AppearanceSettings {
         self.textSize = textSize
         self.paragraphSpacing = paragraphSpacing
         theme = defaults.string(forKey: Key.theme).flatMap(Theme.init) ?? .system
+        checksSpelling = defaults.object(forKey: Key.checksSpelling) as? Bool ?? true
         editorStyle = EditorStyle(typeface: font, textSize: textSize, paragraphSpacing: paragraphSpacing.multiple)
     }
 

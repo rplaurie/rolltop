@@ -129,6 +129,10 @@ struct MainWindow: View {
             .overlay { openNote }
             .overlay(alignment: .trailing) { letter }
             .overlay(alignment: .bottomTrailing) { returnedLetter }
+            .environment(\.spelling, Spelling(
+                isOn: settings.checksSpelling, learnedWords: model.learnedWords,
+                turn: { [settings] in settings.checksSpelling = $0 }, setLearned: { [model] in model.setLearned($0, $1) }
+            ))
             .onExitCommand { focusMode.leave() }
             .onAppear {
                 model.editor = controller

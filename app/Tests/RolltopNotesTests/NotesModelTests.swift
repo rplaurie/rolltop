@@ -42,6 +42,20 @@ import Testing
         model.edit(try #require(model.openNoteID), text: text)
     }
 
+    // MARK: Spelling
+
+    @Test func learnedWordsSurviveARelaunch() {
+        let model = launchModel()
+        model.setLearned("Zorblax", true)
+        model.setLearned("gribble", true)
+        #expect(model.learnedWords == ["Zorblax", "gribble"])
+        model.setLearned("gribble", false)
+        #expect(model.learnedWords == ["Zorblax"] && launchModel().learnedWords == ["Zorblax"])
+        vault.vault.close()
+        model.setLearned("other", true)
+        #expect(model.learnedWords == ["Zorblax"] && model.errorMessage != nil)
+    }
+
     // MARK: Selection
 
     @Test func startsWithAllNotes() throws {

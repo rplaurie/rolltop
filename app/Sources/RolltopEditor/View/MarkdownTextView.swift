@@ -65,6 +65,13 @@ open class MarkdownTextView: NSTextView {
     /// The place in the text that `keepingPlace` kept last.
     var readingPlace: ReadingPlace?
 
+    /// Marks misspelled words.
+    private(set) lazy var spellingChecks = SpellingChecks(textView: self, marks: rowLayout.marks)
+
+    open override var isEditable: Bool {
+        didSet { if isEditable != oldValue { spellingChecks.update() } }
+    }
+
     /// Whether to take the keyboard focus on entering a window.
     var takesFocusInWindow = false
 
@@ -94,6 +101,9 @@ open class MarkdownTextView: NSTextView {
         isIncrementalSearchingEnabled = true
         isAutomaticLinkDetectionEnabled = false
         isAutomaticDataDetectionEnabled = false
+        // `SpellingChecks` does it.
+        isContinuousSpellCheckingEnabled = false
+        isGrammarCheckingEnabled = false
         displaysLinkToolTips = false
         isVerticallyResizable = true
         isHorizontallyResizable = false
@@ -103,7 +113,7 @@ open class MarkdownTextView: NSTextView {
         // `updateColumn` sets the width.
         textContainer?.widthTracksTextView = false
         textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        let styler = MarkdownStyler(style: style, document: document)
+        let styler = MarkdownStyler(style: style, document: document, marks: rowLayout.marks)
         self.styler = styler
         textStorage?.delegate = styler
         applyStyle()
@@ -128,6 +138,7 @@ open class MarkdownTextView: NSTextView {
             isShowingChange = false
             typedStyle = .plain
             reportFormatting()
+            spellingChecks.textDidChange(byTyping: false)
         }
     }
 
@@ -594,6 +605,7 @@ open class MarkdownTextView: NSTextView {
         }
         repairStorage()
         linkHover?.end()
+        spellingChecks.textDidChange(byTyping: isInsertingText)
         super.didChangeText()
         if !isInsertingText {
             reportFormatting()
@@ -617,6 +629,7 @@ open class MarkdownTextView: NSTextView {
         if new != old {
             coalescing = nil
             typedStyle = document.typedStyle(at: new, from: isTrackingMouse ? nil : old)
+            if !isInsertingText { spellingChecks.selectionDidMove() }
         }
         reportFormatting()
         emojiPicker?.refresh()
@@ -643,6 +656,18 @@ open class MarkdownTextView: NSTextView {
         super.viewWillMove(toWindow: newWindow)
         emojiPicker?.end()
         linkPanel?.close()
+    }
+
+    // MARK: - Spelling
+
+    /// The panel's Learn button saves words outside the vault.
+    open override func showGuessPanel(_ sender: Any?) {}
+
+    /// A right click on a word selects it, and AppKit makes the menu for that.
+    open override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        if let menu { adaptSpellingItems(in: menu) }
+        return menu
     }
 
     // MARK: - Links
@@ -717,7 +742,7 @@ open class MarkdownTextView: NSTextView {
 
     // MARK: - VoiceOver
 
-    /// Bullets and numbers aren't in the text, so this says them.
+    /// Bullets, numbers and the marks of misspelled words aren't in the text, so this says them.
     open override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
         guard let text = super.accessibilityAttributedString(for: range), text.length > 0 else { return nil }
         let described = NSMutableAttributedString(attributedString: text)
@@ -728,6 +753,12 @@ open class MarkdownTextView: NSTextView {
             if case .item(let marker, _) = block.kind {
                 described.addAttribute(.accessibilityListItemPrefix, value: NSAttributedString(string: marker), range: place)
             }
+        }
+        for word in spellingChecks.marks.words(in: range) {
+            let shown = NSIntersectionRange(word, range)
+            guard NSMaxRange(shown) - range.location <= described.length else { continue }
+            let place = NSRange(location: shown.location - range.location, length: shown.length)
+            described.addAttribute(.accessibilityMarkedMisspelled, value: true, range: place)
         }
         return described
     }
