@@ -116,10 +116,12 @@ private struct AccountSettings: View {
                     Button("Change Password…") { open(.changePassword) }
                     Button("Sign Out…") { open(.signOut) }
                 }
+            } else if flow.isKeychainSlow {
+                KeychainProgress()
             } else if let failure = flow.restoreFailure {
                 Text(failure)
                     .textSelection(.enabled)
-                Button("Try Again") { flow.restore() }
+                Button("Try Again") { Task { await flow.restore() } }
             } else {
                 Text("You don’t need an account to write notes. But without one, the only key to your notes is in this Mac’s Keychain. If you lose that, you lose your notes.")
                     .foregroundStyle(Color(nsColor: Palette.secondaryText))

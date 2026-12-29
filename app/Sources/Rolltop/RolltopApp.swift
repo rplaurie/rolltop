@@ -83,6 +83,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let network = NetworkWatcher()
     private var isQuitting = false
     private var hasReplied = false
+    private var wasWriting = true
     let settings = AppearanceSettings()
     let focusMode = FocusMode()
     let updates = AppUpdates()
@@ -101,11 +102,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         account.letters = letters
         dockBadge = DockBadge(letters: letters) { NSApp.dockTile.badgeLabel = $0 }
         startWatchingForSync()
-        Task {
-            await app.openInBackground()
-            // The session is sealed with the vault's key.
-            account.restore()
-        }
+        Task { await account.openNotes() }
         updates?.start()
     }
 
@@ -158,19 +155,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
         guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app.notes) else { return .terminateCancel }
         app.cancelTouchID()
-        // Quitting a second time doesn't wait.
-        guard sync.hasWorkBeforeQuitting, !isQuitting else { return .terminateNow }
+        // Quitting a second time doesn't wait for the server.
+        guard sync.hasWorkBeforeQuitting || app.keychain.isChanging, !isQuitting else { return .terminateNow }
         isQuitting = true
         // To the user, the app has quit.
         for window in NSApp.windows where window.isVisible { window.orderOut(nil) }
         Task {
             await sync.finishBeforeQuitting()
+            // A change of the lock or the account that has begun, with everything that belongs to it.
+            await app.keychain.finish()
             quit()
         }
         // If macOS asks this from the main queue, no task can run there until the app has
-        // quit. A timer can.
-        let timer = Timer(timeInterval: SyncModel.quitLimit / .seconds(1) + 0.1, repeats: false) { [weak self] _ in
-            MainActor.assumeIsolated { self?.quit() }
+        // quit. A timer can. It gives up on the server, but not on the Keychain.
+        let limit = SyncModel.quitLimit / .seconds(1) + 0.1
+        let timer = Timer(fire: Date(timeIntervalSinceNow: limit), interval: 0.1, repeats: true) { [weak self] _ in
+            MainActor.assumeIsolated { self?.quitOnceWritten() }
         }
         RunLoop.main.add(timer, forMode: .common)
         RunLoop.main.add(timer, forMode: .modalPanel)
@@ -179,6 +179,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         export.stopBeforeQuitting()
+        // If the user has quit a second time meanwhile.
+        app.keychain.finishNow()
+    }
+
+    /// The timer calls this again and again. Twice without a write, because the next one of a change
+    /// may be about to begin.
+    private func quitOnceWritten() {
+        let isWriting = app.keychain.isWriting
+        if !isWriting, !wasWriting { quit() }
+        wasWriting = isWriting
     }
 
     /// Ends what `terminateLater` began.

@@ -105,20 +105,20 @@ struct AccountServerTests {
         // Checking the password left the session as it was.
         try await account.changePassword(current: "first password", new: "second password")
         try account.lockNow()
-        #expect(await mac.flow.unlock(password: "first password") == "That isn’t the password.")
-        #expect(await mac.flow.unlock(password: "second password") == nil)
+        #expect(await mac.unlock(password: "first password") == "That isn’t the password.")
+        #expect(await mac.unlock(password: "second password") == nil)
         #expect(account.signedInName == name)
 
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         #expect(next.flow.account.lockedName == name)
         try await next.flow.account.resetPassword(
             name: name, address: address, recoveryKey: recoveryKey, newPassword: "third password"
         )
         #expect(next.app.notes?.notes.map(\.title) == ["A note"])
-        let last = try next.relaunched()
-        #expect(await last.flow.unlock(password: "third password") == nil)
+        let last = try await next.relaunched()
+        #expect(await last.unlock(password: "third password") == nil)
         try await last.flow.account.turnOffLock(password: "third password")
-        #expect(try last.relaunched().app.notes?.notes.map(\.title) == ["A note"])
+        #expect(try await last.relaunched().app.notes?.notes.map(\.title) == ["A note"])
     }
 
     @Test func aServerWithoutAccounts() async throws {

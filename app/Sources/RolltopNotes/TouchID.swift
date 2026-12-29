@@ -72,10 +72,10 @@ public struct TouchIDUnlock: Sendable {
     ///
     /// `lock` gives the locked key as it is stored. It is called only if there is a copy, because
     /// it may ask the Keychain.
-    func check(lock: () -> Data?) -> TouchIDCheck {
+    func check(lock: () async -> Data?) async -> TouchIDCheck {
         let status = enclave.status()
         var check = TouchIDCheck(isUsable: status.isUsable)
-        guard let copy = copy(), let stored = lock() else { return check }
+        guard let copy = copy(), let stored = await lock() else { return check }
         check.lock = stored
         if !copy.belongs(to: stored) {
             try? store.delete()

@@ -127,7 +127,7 @@ import Testing
         try await settle()
         #expect(tile.label == nil)
 
-        #expect(await mac.flow.unlock(password: "password") == nil)
+        #expect(await mac.unlock(password: "password") == nil)
         try await settle()
         #expect(tile.label == "2")
         // It still follows them.

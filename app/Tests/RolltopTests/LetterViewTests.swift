@@ -29,7 +29,7 @@ import Testing
     private func signIn() async throws {
         mac.store.session = session("token")
         _ = mac.letters
-        try mac.flow.account.restore()
+        try await mac.flow.account.restore()
         try await mac.wait { !mac.letters.isExchanging }
     }
 
@@ -510,7 +510,7 @@ import Testing
             vault.mail = mail
             return vault
         }
-        #expect(await mac.flow.unlock(password: "password") == nil)
+        #expect(await mac.unlock(password: "password") == nil)
         let main = try #require(mac.app.notes)
         main.selectSidebar(.inbox)
         let window = try await openMainWindow()
@@ -584,7 +584,7 @@ import Testing
         try await mac.wait { views(MarkdownTextView.self, in: window).isEmpty }
         #expect(mac.composer.source == nil && mac.composer.text.isEmpty)
 
-        #expect(await mac.flow.unlock(password: "password") == nil)
+        #expect(await mac.unlock(password: "password") == nil)
         #expect(mac.app.notes?.isWritingLetter == false)
         let draft = try #require(mac.app.notes?.mailbox.drafts.first)
         #expect(try mac.app.vault?.draft(id: draft.id).body == "# Re: Hello\n\nHalf a letter")

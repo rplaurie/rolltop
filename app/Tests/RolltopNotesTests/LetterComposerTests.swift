@@ -18,7 +18,7 @@ import Testing
         mac.scheduler = ManualScheduler()
         mac.store.session = session("token")
         _ = mac.letters
-        try mac.flow.account.restore()
+        try await mac.flow.account.restore()
         try await mac.wait { !mac.letters.isExchanging }
     }
 
@@ -296,10 +296,10 @@ import Testing
 
     private func unlock(withTouchID: Bool) async throws {
         if withTouchID {
-            #expect(await mac.flow.unlockWithTouchID() == nil)
+            #expect(await mac.unlockWithTouchID() == nil)
             #expect(mac.enclave.prompts == 1)
         } else {
-            #expect(await mac.flow.unlock(password: "password") == nil)
+            #expect(await mac.unlock(password: "password") == nil)
         }
         #expect(mac.app.notes != nil)
     }

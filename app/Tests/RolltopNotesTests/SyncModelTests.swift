@@ -25,7 +25,7 @@ import Testing
         mac.store.session = session("token")
         answer(result)
         _ = sync
-        try account.restore()
+        try await account.restore()
         try await idle()
         #expect(syncs == 1)
     }
@@ -45,7 +45,7 @@ import Testing
 
     @Test func withoutAnAccountNothingHappens() async throws {
         #expect(sync.state == nil)
-        try account.restore()
+        try await account.restore()
         try mac.write("A note")
         sync.syncNow()
         sync.serverDidChange()
@@ -134,7 +134,7 @@ import Testing
         }
         mac.store.session = session("token")
         _ = sync
-        try account.restore()
+        try await account.restore()
         try await mac.wait { syncs == 1 }
         for _ in 0..<5 {
             sync.syncNow()

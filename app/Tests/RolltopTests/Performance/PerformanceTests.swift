@@ -405,7 +405,7 @@ private final class TestApp {
             let mac = try TestMac(copying: sample.path, key: SampleVault.key)
             mac.store.session = session("token")
             letters = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
-            try mac.flow.account.restore()
+            try await mac.flow.account.restore()
             try await mac.wait { !mac.letters.isExchanging }
             vault = try #require(mac.app.vault)
             if mail.isEmpty {

@@ -57,13 +57,13 @@ import Testing
         #expect(titles == ["A note"])
         #expect(account.signedInName == "Ada")
 
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         expectLocked(next)
-        #expect(await next.flow.unlock(password: "wrong") == "That isn’t the password.")
+        #expect(await next.unlock(password: "wrong") == "That isn’t the password.")
         expectLocked(next)
         // Without a connection.
         next.client.error = .Connection(message: "offline")
-        #expect(await next.flow.unlock(password: "first password") == nil)
+        #expect(await next.unlock(password: "first password") == nil)
         #expect(next.app.notes?.notes.map(\.title) == ["A note"])
         #expect(next.flow.account.session == session("signed in"))
 
@@ -75,7 +75,7 @@ import Testing
         #expect(!next.flow.account.isLockOn)
         #expect(next.keys.key == accountKey)
         #expect(next.store.session == session("signed in"))
-        #expect(try next.relaunched().flow.account.signedInName == "Ada")
+        #expect(try await next.relaunched().flow.account.signedInName == "Ada")
     }
 
     @Test func turningItOnNeedsTheRightPasswordAndKey() async throws {
@@ -107,10 +107,10 @@ import Testing
                 try? await mac.flow.account.turnOffLock(password: "p")
             }
 
-            let next = try mac.relaunched()
+            let next = try await mac.relaunched()
             if next.app.lockedName != nil {
                 #expect(!isPlainKeyStored(in: next.keys))
-                #expect(await next.flow.unlock(password: "p") == nil)
+                #expect(await next.unlock(password: "p") == nil)
             }
             #expect(next.app.notes?.notes.map(\.title) == ["A note"], "\(calls)")
             #expect(next.flow.account.signedInName == "Ada", "\(calls)")
@@ -149,7 +149,7 @@ import Testing
             try? await account.signIn(name: "Ada", address: "address", password: "new")
             #expect(account.waitingName == "Ada")
         case .resetOnLockScreen:
-            return try mac.relaunched()
+            return try await mac.relaunched()
         default:
             break
         }
@@ -206,13 +206,13 @@ import Testing
                     guard name != nil else { continue }
                     try await account.signOut()
                     #expect(account.isLockOff && account.signedInName == nil, context)
-                    let next = try mac.relaunched()
+                    let next = try await mac.relaunched()
                     #expect(next.app.notes?.notes.map(\.title) == ["A note"], context)
                     #expect(next.flow.account.isLockOff && next.flow.account.signedInName == nil, context)
                     continue
                 }
 
-                let next = try mac.relaunched()
+                let next = try await mac.relaunched()
                 let asksForPassword = next.app.lockedName != nil
                 if isOn || isOff {
                     #expect(isOn == asksForPassword && isOff != asksForPassword, context)
@@ -223,7 +223,7 @@ import Testing
                 if asksForPassword {
                     var opened: [String] = []
                     for password in passwords where next.app.notes == nil {
-                        if await next.flow.unlock(password: password) == nil { opened.append(password) }
+                        if await next.unlock(password: password) == nil { opened.append(password) }
                     }
                     #expect(opened.count == 1, context)
                     // With the lock shown, exactly its password opens the notes.
@@ -248,10 +248,10 @@ import Testing
     @Test func aSealedSessionOpensWithoutTheLock() async throws {
         try await signIn()
         mac.store.account = try SavedAccount.seal(session("signed in"), vaultKey: accountKey)
-        #expect(try mac.relaunched().flow.account.signedInName == "Ada")
+        #expect(try await mac.relaunched().flow.account.signedInName == "Ada")
         // With another vault key it is of no use, and the user signs in again.
         mac.store.account = try SavedAccount.seal(session("signed in"), vaultKey: Data(repeating: 9, count: 32))
-        #expect(try mac.relaunched().flow.account.signedInName == nil)
+        #expect(try await mac.relaunched().flow.account.signedInName == nil)
     }
 
     @Test func aSealedAccountReadsBack() throws {
@@ -287,7 +287,7 @@ import Testing
         #expect(!mac.sync.isRunning)
         #expect(mac.client.syncs.withLock { $0 } == syncs)
 
-        #expect(await mac.flow.unlock(password: "first password") == nil)
+        #expect(await mac.unlock(password: "first password") == nil)
         #expect(titles.map(Set.init) == ["A note", "Unsaved text"])
         #expect(account.signedInName == "Ada")
         try await mac.wait { mac.sync.state == .synced }
@@ -310,7 +310,7 @@ import Testing
         gate.open()
         expectLocked(mac)
         mac.client.onSync = { _, _, _ in report() }
-        #expect(await mac.flow.unlock(password: "first password") == nil)
+        #expect(await mac.unlock(password: "first password") == nil)
         try await mac.wait { mac.sync.state == .synced }
     }
 
@@ -341,9 +341,9 @@ import Testing
         #expect(mac.keys.key != before)
         #expect(!isSessionReadable)
 
-        let next = try mac.relaunched()
-        #expect(await next.flow.unlock(password: "first password") != nil)
-        #expect(await next.flow.unlock(password: "second password") == nil)
+        let next = try await mac.relaunched()
+        #expect(await next.unlock(password: "first password") != nil)
+        #expect(await next.unlock(password: "second password") == nil)
         #expect(next.flow.account.session == session("changed"))
     }
 
@@ -356,8 +356,8 @@ import Testing
         } throws: {
             if case AccountFailure.lockNotChanged = $0 { true } else { false }
         }
-        let next = try mac.relaunched()
-        #expect(await next.flow.unlock(password: "first password") == nil)
+        let next = try await mac.relaunched()
+        #expect(await next.unlock(password: "first password") == nil)
         #expect(next.flow.account.session == session("changed"))
     }
 
@@ -366,12 +366,12 @@ import Testing
         try await signInAndLock()
         // Signing in with the open notes.
         try await signIn("second password")
-        var next = try mac.relaunched()
-        #expect(await next.flow.unlock(password: "first password") != nil)
-        #expect(await next.flow.unlock(password: "second password") == nil)
+        var next = try await mac.relaunched()
+        #expect(await next.unlock(password: "first password") != nil)
+        #expect(await next.unlock(password: "second password") == nil)
 
         // Or on the lock screen.
-        next = try next.relaunched()
+        next = try await next.relaunched()
         next.flow.open(.changePassword)
         #expect(next.flow.screen == nil)
         next.flow.open(.signIn)
@@ -384,13 +384,13 @@ import Testing
         #expect(next.app.notes?.notes.map(\.title) == ["A note"])
         #expect(next.flow.account.isLockOn)
         #expect(!isPlainKeyStored(in: next.keys) && next.store.session == nil)
-        next = try next.relaunched()
-        #expect(await next.flow.unlock(password: "third password") == nil)
+        next = try await next.relaunched()
+        #expect(await next.unlock(password: "third password") == nil)
     }
 
     @Test func aForgottenPassword() async throws {
         try await signInAndLock()
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         next.flow.open(.resetPassword)
         next.flow.address = "address"
         next.flow.recoveryKey = "words"
@@ -400,9 +400,9 @@ import Testing
         await next.waitUntilIdle()
         #expect(next.flow.screen == .done(.passwordReset))
         #expect(next.app.notes?.notes.map(\.title) == ["A note"])
-        let last = try next.relaunched()
+        let last = try await next.relaunched()
         expectLocked(last)
-        #expect(await last.flow.unlock(password: "new password") == nil)
+        #expect(await last.unlock(password: "new password") == nil)
         #expect(last.flow.account.session == session("reset"))
     }
 
@@ -426,7 +426,7 @@ import Testing
         await mac.client.waitForEnd()
         #expect(mac.client.ended == ["signed in"])
 
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         #expect(next.app.notes?.notes.map(\.title) == ["A note"])
         #expect(next.flow.account.isLockOff)
         #expect(next.flow.account.signedInName == nil)
@@ -435,7 +435,7 @@ import Testing
     /// Also after unlocking, when the key comes from the password.
     @Test func signingOutAfterUnlocking() async throws {
         try await signInAndLock()
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         // While the notes are locked, the app doesn't have the key.
         next.flow.open(.signOut)
         #expect(next.flow.screen == nil)
@@ -443,9 +443,9 @@ import Testing
         expectLocked(next)
         #expect(next.store.account != nil)
 
-        #expect(await next.flow.unlock(password: "first password") == nil)
+        #expect(await next.unlock(password: "first password") == nil)
         try await next.flow.account.signOut()
-        #expect(try next.relaunched().app.notes?.notes.map(\.title) == ["A note"])
+        #expect(try await next.relaunched().app.notes?.notes.map(\.title) == ["A note"])
     }
 
     /// Crashes after every Keychain call of the vault key, before and after the session is
@@ -476,9 +476,9 @@ import Testing
             default: #expect(failure == nil)
             }
 
-            let next = try mac.relaunched(), account = next.flow.account
+            let next = try await mac.relaunched(), account = next.flow.account
             #expect((next.app.lockedName != nil) == (calls == 0))
-            if next.app.lockedName != nil { #expect(await next.flow.unlock(password: "p") == nil) }
+            if next.app.lockedName != nil { #expect(await next.unlock(password: "p") == nil) }
             #expect(next.app.notes?.notes.map(\.title) == ["A note"], "\(calls)")
             #expect(account.isLockOn != isPlainKeyStored(in: next.keys), "\(calls)")
             #expect((account.signedInName == nil) == (calls > 0 && deletesSession), "\(calls)")
@@ -490,7 +490,7 @@ import Testing
                 #expect(next.flow.screen == .done(.signedOut) && next.flow.failure == nil, "\(calls)")
             }
             #expect(next.keys.key == accountKey && next.store.account == nil, "\(calls)")
-            #expect(try next.relaunched().flow.account.isLockOff, "\(calls)")
+            #expect(try await next.relaunched().flow.account.isLockOff, "\(calls)")
             if !mac.keys.hasCrashed { break }
         }
     }
@@ -537,7 +537,7 @@ import Testing
         #expect(mac.flow.screen == .done(screen == .signOut ? .signedOut : .lockOff))
         #expect(mac.flow.failure?.contains("couldn’t check") == true)
         #expect(account.isLockOff)
-        #expect(try mac.relaunched().flow.account.isLockOff)
+        #expect(try await mac.relaunched().flow.account.isLockOff)
     }
 
     /// The same when turning it on or changing its password.
@@ -566,9 +566,9 @@ import Testing
         #expect(account.isLockOn && !account.isLockOff)
         #expect(!isSessionReadable)
 
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         expectLocked(next)
-        #expect(await next.flow.unlock(password: password) == nil)
+        #expect(await next.unlock(password: password) == nil)
         #expect(next.flow.account.signedInName == "Ada")
     }
 
@@ -584,9 +584,9 @@ import Testing
         try await endSession()
         #expect(account.isLockOn && !isPlainKeyStored(in: mac.keys))
         #expect(mac.store.account == nil)
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         expectLocked(next)
-        #expect(await next.flow.unlock(password: "first password") == nil)
+        #expect(await next.unlock(password: "first password") == nil)
         #expect(next.flow.account.signedInName == nil)
         #expect(next.flow.account.isLockOn)
         // Without an account, the lock can still be turned off.
@@ -621,16 +621,16 @@ import Testing
         }
         #expect(account.isLockOff)
         #expect(mac.keys.key == accountKey && mac.keys.nextKey == nil)
-        var next = try mac.relaunched()
+        var next = try await mac.relaunched()
         #expect(next.app.notes?.notes.map(\.title) == ["A note"])
         #expect(next.flow.account.session == session("signed in", accountID: accountID))
 
         // And it can be turned on again.
         next.client.vaultKey = accountKey
         try await next.flow.account.turnOnLock(password: "new password")
-        next = try next.relaunched()
+        next = try await next.relaunched()
         expectLocked(next)
-        #expect(await next.flow.unlock(password: "new password") == nil)
+        #expect(await next.unlock(password: "new password") == nil)
     }
 
     // MARK: Other accounts
@@ -651,10 +651,10 @@ import Testing
         #expect(titles == ["A note"])
         #expect(app.lock?.key == accountKey)
 
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         expectLocked(next)
-        #expect(await next.flow.unlock(password: "old password") != nil)
-        #expect(await next.flow.unlock(password: "new password") == nil)
+        #expect(await next.unlock(password: "old password") != nil)
+        #expect(await next.unlock(password: "new password") == nil)
         #expect(next.flow.account.session == session("signed in", accountID: "other"))
     }
 
@@ -663,7 +663,7 @@ import Testing
         try await account.finishSignUp()
         mac.client.vaultKey = try #require(mac.keys.key)
         try await account.turnOnLock(password: "old password")
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         let stored = next.keys.key
         await #expect(throws: AccountFailure.vault(.locked(name: "Ada"))) {
             try await next.flow.account.signIn(name: "Ada", address: "address", password: "p")
@@ -675,7 +675,7 @@ import Testing
         await #expect(throws: AccountFailure.vault(.locked(name: "Ada"))) {
             try await next.flow.account.startSignUp(name: "Ada", address: "address", password: "p")
         }
-        #expect(await next.flow.unlock(password: "old password") == nil)
+        #expect(await next.unlock(password: "old password") == nil)
         #expect(next.flow.account.session == session("signed up"))
     }
 
@@ -687,10 +687,10 @@ import Testing
         // Nothing has changed yet.
         #expect(app.lock?.name == "Ada")
         try await account.finishSignUp()
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         expectLocked(next, name: "Grace")
-        #expect(await next.flow.unlock(password: "first password") != nil)
-        #expect(await next.flow.unlock(password: "new password") == nil)
+        #expect(await next.unlock(password: "first password") != nil)
+        #expect(await next.unlock(password: "new password") == nil)
         #expect(next.flow.account.session == session("signed up"))
     }
 

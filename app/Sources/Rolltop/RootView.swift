@@ -26,17 +26,11 @@ struct RootView: View {
         case .ready(let notes):
             MainWindow(model: notes, settings: settings, focusMode: focusMode, syncStatus: syncStatus, letters: letters)
         case .failed(let error):
-            VaultErrorView(error: error, vaultURL: app.opener.vaultURL, retry: retry)
+            VaultErrorView(error: error, vaultURL: app.opener.vaultURL, isWaiting: account.isKeychainSlow) {
+                Task { await account.openNotes() }
+            }
         case .locked(let name):
             LockScreen(name: name, account: account, settings: settings)
-        }
-    }
-
-    private func retry() {
-        Task {
-            await app.openInBackground()
-            // It may be sealed with the key that couldn't be read before.
-            if account.account.signedInName == nil { account.restore() }
         }
     }
 }
@@ -44,6 +38,8 @@ struct RootView: View {
 struct VaultErrorView: View {
     let error: VaultOpenError
     let vaultURL: URL
+    /// Whether trying again takes longer than a moment.
+    var isWaiting = false
     let retry: () -> Void
 
     var body: some View {
@@ -59,9 +55,21 @@ struct VaultErrorView: View {
             Button("Show in Finder") {
                 NSWorkspace.shared.activateFileViewerSelecting([vaultURL])
             }
+            if isWaiting { KeychainProgress() }
         }
         .frame(minWidth: 480, minHeight: 360)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(nsColor: Palette.paper))
+    }
+}
+
+/// Shows that Rolltop waits for the Keychain, which may be waiting for the user.
+struct KeychainProgress: View {
+    var body: some View {
+        HStack(spacing: 6) {
+            ProgressView().controlSize(.small).accessibilityHidden(true)
+            Text("Waiting for your Keychain…")
+        }
+        .foregroundStyle(Color(nsColor: Palette.secondaryText))
     }
 }

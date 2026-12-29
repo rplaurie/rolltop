@@ -25,7 +25,7 @@ import Testing
         mac.store.session = session("token")
         answer(report)
         _ = letters
-        try account.restore()
+        try await account.restore()
         try await idle()
         #expect(exchanges == 1)
     }
@@ -42,7 +42,7 @@ import Testing
 
     @Test func withoutAnAccountNothingHappens() async throws {
         _ = letters
-        try account.restore()
+        try await account.restore()
         letters.macDidWake()
         letters.networkDidChange(isOnline: false)
         letters.networkDidChange(isOnline: true)
@@ -234,7 +234,7 @@ import Testing
         #expect(letters.problem == nil)
 
         mail.onExchange = { _, _ in lettersReport() }
-        #expect(await mac.flow.unlock(password: "password") == nil)
+        #expect(await mac.unlock(password: "password") == nil)
         #expect(letters.waiting.map(\.id) == [waiting])
         try await idle()
         #expect(exchanges == before + 1)
@@ -319,7 +319,7 @@ import Testing
         let key = try #require(mac.keys.key)
         mac.client.vaultKey = key
         _ = letters
-        try account.restore()
+        try await account.restore()
         try await idle()
         try await account.turnOnLock(password: "password")
         try await idle()

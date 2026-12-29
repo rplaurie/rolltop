@@ -72,8 +72,18 @@ public final class AccountFlow {
     public private(set) var failureCount = 0
     /// Why it isn't known who is signed in.
     public private(set) var restoreFailure: String?
+    /// Whether the Keychain is taking a while to open the notes or to say who is signed in. False
+    /// if it answers at once, so that nothing flickers.
+    public private(set) var isKeychainSlow = false
+    /// How long that is.
+    static let slowDelay: Duration = .milliseconds(300)
 
     private var task: Task<Void, Never>?
+    @ObservationIgnored private var isOpeningNotes = false
+    /// How many answers from the Keychain `isKeychainSlow` is about.
+    @ObservationIgnored private var awaitedAnswers = 0
+    @ObservationIgnored private var slowTimer: (any ScheduledAction)?
+    @ObservationIgnored private let scheduler: any Scheduler
     /// The server may have created the account without the app hearing of it.
     private var accountMayExist = false
     /// Whether the last thing done has changed the lock, and so turned off Touch ID.
@@ -81,8 +91,9 @@ public final class AccountFlow {
     /// Where joining the notes leads.
     public private(set) var outcomeOfJoining = Outcome.signedIn
 
-    public init(account: AccountModel) {
+    public init(account: AccountModel, scheduler: any Scheduler = TaskScheduler()) {
         self.account = account
+        self.scheduler = scheduler
     }
 
     public var isWorking: Bool { task != nil }
@@ -92,24 +103,44 @@ public final class AccountFlow {
         account.recoveryKey?.split(separator: " ").map(String.init) ?? []
     }
 
-    /// Reads who is signed in. Call it at launch, or again after `restoreFailure`.
-    public func restore() {
-        do {
-            try account.restore()
-            restoreFailure = nil
-        } catch {
-            restoreFailure = error.message
+    /// Opens the notes and then reads who is signed in. Call it at launch, or again if the notes
+    /// couldn't be opened.
+    public func openNotes() async {
+        guard !isOpeningNotes else { return }
+        isOpeningNotes = true
+        defer { isOpeningNotes = false }
+        await noticingDelay { await account.openNotes() }
+        // The session may be sealed with a key that couldn't be read before.
+        if account.signedInName == nil { await restore() }
+    }
+
+    /// Reads who is signed in. Call it again after `restoreFailure`.
+    public func restore() async { await startRestoring().value }
+
+    /// Everything that needs to know who is signed in goes through this. The account waits for
+    /// it from now on, so there is no need to.
+    @discardableResult
+    private func startRestoring() -> Task<Void, Never> {
+        let restoring = account.startRestoring()
+        return Task {
+            switch await noticingDelay({ await restoring.value }) {
+            case .done: restoreFailure = nil
+            case .failed(let failure): restoreFailure = failure.message
+            // What came in between knows better.
+            case .superseded: break
+            }
         }
     }
 
-    /// Opens locked notes, and reads who is signed in. Returns why it didn't work.
+    /// Opens locked notes, and starts to read who is signed in. Returns why it didn't work, or nil
+    /// as soon as the notes are open.
     public func unlock(password: String) async -> String? {
         do {
             try await account.unlock(password: password)
         } catch {
             return error.message
         }
-        restore()
+        startRestoring()
         return nil
     }
 
@@ -123,8 +154,25 @@ public final class AccountFlow {
         } catch {
             return error.message
         }
-        restore()
+        startRestoring()
         return nil
+    }
+
+    /// Sets `isKeychainSlow` if `answer` takes longer than a moment.
+    private func noticingDelay<T: Sendable>(_ answer: () async -> T) async -> T {
+        awaitedAnswers += 1
+        if awaitedAnswers == 1 {
+            slowTimer = scheduler.schedule(after: Self.slowDelay) { [weak self] in self?.isKeychainSlow = true }
+        }
+        defer {
+            awaitedAnswers -= 1
+            if awaitedAnswers == 0 {
+                slowTimer?.cancel()
+                slowTimer = nil
+                if isKeychainSlow { isKeychainSlow = false }
+            }
+        }
+        return await answer()
     }
 
     // MARK: Moving between screens

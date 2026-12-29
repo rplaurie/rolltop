@@ -19,11 +19,22 @@ import Testing
     @Test func showsOnlyWithAnAccount() async throws {
         #expect(height == 0)
         mac.store.session = session("token")
-        mac.flow.restore()
+        await mac.flow.restore()
         #expect(height > 0)
         try await mac.wait { mac.sync.state == .synced }
         #expect(height > 0)
         try await mac.flow.account.signOut()
+        #expect(height == 0)
+    }
+
+    @Test func saysThatTheKeychainIsSlow() async throws {
+        let slow = SlowAnswer()
+        mac.store.slowAnswer = slow
+        async let restoring: Void = mac.flow.restore()
+        try await mac.wait { mac.flow.isKeychainSlow }
+        #expect(height > 0)
+        slow.answer()
+        await restoring
         #expect(height == 0)
     }
 

@@ -21,7 +21,7 @@ import Testing
 
     /// The next launch, once it is known whether Touch ID is on.
     private func relaunch(_ mac: TestMac) async throws -> TestMac {
-        let next = try mac.relaunched()
+        let next = try await mac.relaunched()
         await next.app.checkTouchID()
         return next
     }
@@ -36,8 +36,8 @@ import Testing
         await mac.app.checkTouchID()
         #expect(mac.app.lockedName != nil, context, sourceLocation: sourceLocation)
         #expect(!mac.flow.account.canUnlockWithTouchID, context, sourceLocation: sourceLocation)
-        #expect(await mac.flow.unlockWithTouchID() != nil, context, sourceLocation: sourceLocation)
-        #expect(await mac.flow.unlock(password: password) == nil, context, sourceLocation: sourceLocation)
+        #expect(await mac.unlockWithTouchID() != nil, context, sourceLocation: sourceLocation)
+        #expect(await mac.unlock(password: password) == nil, context, sourceLocation: sourceLocation)
         #expect(titles(mac) == ["A note"], context, sourceLocation: sourceLocation)
     }
 
@@ -69,7 +69,7 @@ import Testing
         let next = try await relaunch(mac)
         #expect(next.flow.account.canUnlockWithTouchID && !next.flow.account.canTurnOnTouchID)
         #expect(next.enclave.prompts == 0)
-        #expect(await next.flow.unlockWithTouchID() == nil)
+        #expect(await next.unlockWithTouchID() == nil)
         #expect(titles(next) == ["A note"])
         #expect(next.flow.account.session == session("signed in"))
         #expect(next.flow.account.isLockOn && next.flow.account.isTouchIDOn)
@@ -77,7 +77,7 @@ import Testing
         // Lock Now, and the password still works.
         try next.flow.account.lockNow()
         #expect(next.flow.account.canUnlockWithTouchID)
-        #expect(await next.flow.unlock(password: "old") == nil)
+        #expect(await next.unlock(password: "old") == nil)
         // The lock is a whole one: its password can be checked.
         try await next.flow.account.turnOffLock(password: "old")
         #expect(!next.flow.account.isTouchIDOn)
@@ -124,7 +124,7 @@ import Testing
             await #expect(throws: AccountFailure.self) { try await account.turnOnTouchID(password: "old") }
             #expect(!account.isTouchIDOn && account.isLockOn && mac.keys.key == stored, "\(step)")
             let next = try await relaunch(mac)
-            #expect(await next.flow.unlock(password: "old") == nil, "\(step)")
+            #expect(await next.unlock(password: "old") == nil, "\(step)")
             #expect(titles(next) == ["A note"], "\(step)")
         }
     }
@@ -139,14 +139,14 @@ import Testing
     func aFailedPromptLeadsBackToThePassword(error: FingerprintError, failure: TouchIDFailure) async throws {
         let mac = try await relaunch(try await lockedMac())
         mac.enclave.error = error
-        for _ in 0..<3 { #expect(await mac.flow.unlockWithTouchID() == failure.message) }
+        for _ in 0..<3 { #expect(await mac.unlockWithTouchID() == failure.message) }
         #expect(mac.enclave.prompts == 3)
         #expect(mac.app.lockedName == "Ada" && mac.flow.account.canUnlockWithTouchID)
-        #expect(await mac.flow.unlock(password: "old") == nil)
+        #expect(await mac.unlock(password: "old") == nil)
         #expect(mac.flow.account.isTouchIDOn)
         try mac.flow.account.lockNow()
         mac.enclave.error = nil
-        #expect(await mac.flow.unlockWithTouchID() == nil)
+        #expect(await mac.unlockWithTouchID() == nil)
         #expect(titles(mac) == ["A note"])
     }
 
@@ -157,13 +157,13 @@ import Testing
         mac.enclave.fingerprints = nil
         let next = try await relaunch(mac)
         #expect(!next.flow.account.canUnlockWithTouchID && next.flow.account.isTouchIDOn)
-        #expect(await next.flow.unlockWithTouchID() == TouchIDFailure.unavailable.message)
+        #expect(await next.unlockWithTouchID() == TouchIDFailure.unavailable.message)
         #expect(next.enclave.prompts == 0)
         #expect(next.flow.account.touchIDNotice == nil)
         next.enclave.isUsable = true
         next.enclave.fingerprints = mac.enclave.relaunched().fingerprints ?? Data("one finger".utf8)
         await next.app.checkTouchID()
-        #expect(await next.flow.unlockWithTouchID() == nil)
+        #expect(await next.unlockWithTouchID() == nil)
     }
 
     @Test(arguments: [Data("two fingers".utf8), Data()], [true, false])
@@ -182,19 +182,19 @@ import Testing
         next = try await relaunch(mac)
         next.touchIDStore.cannotDelete = !canDelete
         next.enclave.fingerprints = fingerprints
-        #expect(await next.flow.unlockWithTouchID() == TouchIDFailure.fingerprintsChanged.message)
+        #expect(await next.unlockWithTouchID() == TouchIDFailure.fingerprintsChanged.message)
         await expectOnlyPassword(opens: next)
 
         // The password turns it on again.
         try await next.flow.account.turnOnTouchID(password: "old")
         #expect(next.flow.account.touchIDNotice == nil)
-        #expect(await (try await relaunch(next)).flow.unlockWithTouchID() == nil)
+        #expect(await (try await relaunch(next)).unlockWithTouchID() == nil)
     }
 
     @Test func fingerprintsThatChangeWhileThePromptIsOpen() async throws {
         let mac = try await relaunch(try await lockedMac())
         mac.enclave.duringPrompt = { mac.enclave.fingerprints = Data("two fingers".utf8) }
-        #expect(await mac.flow.unlockWithTouchID() == TouchIDFailure.fingerprintsChanged.message)
+        #expect(await mac.unlockWithTouchID() == TouchIDFailure.fingerprintsChanged.message)
         #expect(mac.touchIDStore.copy == nil)
         await expectOnlyPassword(opens: mac)
     }
@@ -209,15 +209,15 @@ import Testing
             mac.enclave.wrongSecret = fails ? wrongSecret : nil
         }
         fail(true)
-        #expect(await mac.flow.unlockWithTouchID() == TouchIDFailure.didNotOpen.message)
+        #expect(await mac.unlockWithTouchID() == TouchIDFailure.didNotOpen.message)
         #expect(mac.app.lockedName == "Ada" && account.canUnlockWithTouchID)
         fail(false)
-        #expect(await mac.flow.unlockWithTouchID() == nil)
+        #expect(await mac.unlockWithTouchID() == nil)
         try account.lockNow()
 
         fail(true)
-        #expect(await mac.flow.unlockWithTouchID() == TouchIDFailure.didNotOpen.message)
-        #expect(await mac.flow.unlockWithTouchID() == TouchIDFailure.turnedOff.message)
+        #expect(await mac.unlockWithTouchID() == TouchIDFailure.didNotOpen.message)
+        #expect(await mac.unlockWithTouchID() == TouchIDFailure.turnedOff.message)
         #expect(mac.touchIDStore.copy == nil && account.touchIDNotice == TouchIDFailure.turnedOff.message)
         await expectOnlyPassword(opens: mac)
     }
@@ -226,8 +226,8 @@ import Testing
     @Test func aKeyThatIsAlwaysRefused() async throws {
         let mac = try await relaunch(try await lockedMac()), account = mac.flow.account
         mac.enclave.error = .refused
-        for _ in 0..<3 { #expect(await mac.flow.unlockWithTouchID() == TouchIDFailure.didNotOpen.message) }
-        #expect(await mac.flow.unlock(password: "old") == nil)
+        for _ in 0..<3 { #expect(await mac.unlockWithTouchID() == TouchIDFailure.didNotOpen.message) }
+        #expect(await mac.unlock(password: "old") == nil)
         #expect(titles(mac) == ["A note"] && account.isTouchIDOn && account.touchIDNotice == nil)
         try await account.turnOffTouchID()
         #expect(!account.isTouchIDOn && mac.touchIDStore.copy == nil)
@@ -250,14 +250,14 @@ import Testing
             let mac = try await relaunch(start)
             let stored = mac.keys.key, copy = mac.touchIDStore.copy
             mac.keys.failingCalls = call..<(onlyOneCallFails ? call + 1 : .max)
-            let failure = await mac.flow.unlockWithTouchID()
+            let failure = await mac.unlockWithTouchID()
             let hasFailed = mac.keys.hasFailed
             mac.keys.failingCalls = 0..<0
             #expect(mac.keys.key == stored && mac.touchIDStore.copy == copy, "\(call)")
             #expect((failure == nil) == (mac.app.notes != nil), "\(call)")
             if mac.app.notes == nil {
                 mac.app.open()
-                #expect(await mac.flow.unlock(password: "old") == nil, "\(call)")
+                #expect(await mac.unlock(password: "old") == nil, "\(call)")
             }
             #expect(titles(mac) == ["A note"], "\(call)")
             if !hasFailed { break }
@@ -269,16 +269,15 @@ import Testing
     @Test func nothingHoldsUpTheMainThread() async throws {
         let mac = try await lockedMac()
         let next = try await relaunch(mac), calls = next.keys.mainThreadCalls
-        #expect(await next.flow.unlockWithTouchID() == nil)
+        #expect(await next.unlockWithTouchID() == nil)
         try next.flow.account.lockNow()
-        #expect(await next.flow.unlock(password: "wrong") != nil)
-        #expect(await next.flow.unlockWithTouchID() == nil)
+        #expect(await next.unlock(password: "wrong") != nil)
+        #expect(await next.unlockWithTouchID() == nil)
         try await next.flow.account.turnOffTouchID()
         try await next.flow.account.turnOnTouchID(password: "old")
-        #expect(next.keys.mainThreadCalls == calls)
-        // Turning off the lock asks the Keychain there, as it did before.
         try await next.flow.account.signOut()
         await next.app.checkTouchID()
+        #expect(next.keys.mainThreadCalls == calls)
         for mac in [mac, next] { #expect(!mac.enclave.wasOnMainThread && !mac.touchIDStore.wasOnMainThread) }
     }
 
@@ -286,12 +285,12 @@ import Testing
     @Test func thePasswordDoesntWaitForMacOS() async throws {
         let mac = try await lockedMac()
         let next = try await relaunch(mac)
-        #expect(await next.flow.unlock(password: "old") == nil)
+        #expect(await next.unlock(password: "old") == nil)
         await next.app.checkTouchID()
         let answer = DispatchSemaphore(value: 0)
         next.enclave.statusWaits = answer
         try next.flow.account.lockNow()
-        #expect(await next.flow.unlock(password: "old") == nil)
+        #expect(await next.unlock(password: "old") == nil)
         #expect(titles(next) == ["A note"])
         next.enclave.statusWaits = nil
         for _ in 0..<10 { answer.signal() }
@@ -305,24 +304,24 @@ import Testing
         let mac = try await relaunch(try await lockedMac()), account = mac.flow.account
         let gate = Gate()
         mac.enclave.duringPrompt = { await gate.wait() }
-        let prompt = Task { await mac.flow.unlockWithTouchID() }
+        let prompt = Task { await mac.unlockWithTouchID() }
         try await mac.wait { mac.enclave.prompts == 1 }
         // The password works, and closes the prompt.
         let cancels = mac.enclave.cancels
-        #expect(await mac.flow.unlock(password: "old") == nil)
+        #expect(await mac.unlock(password: "old") == nil)
         #expect(mac.enclave.cancels > cancels)
         try account.lockNow()
         gate.open()
         #expect(await prompt.value == nil)
         #expect(mac.app.lockedName == "Ada" && mac.app.notes == nil && account.session == nil)
-        #expect(await mac.flow.unlockWithTouchID() == nil)
+        #expect(await mac.unlockWithTouchID() == nil)
     }
 
     /// As when the app quits.
     @Test func cancellingThePrompt() async throws {
         let mac = try await relaunch(try await lockedMac())
         mac.enclave.duringPrompt = { mac.app.cancelTouchID() }
-        #expect(await mac.flow.unlockWithTouchID() == nil)
+        #expect(await mac.unlockWithTouchID() == nil)
         #expect(mac.app.lockedName == "Ada" && mac.app.notes == nil)
     }
 
@@ -416,9 +415,9 @@ import Testing
                 let next = try await relaunch(mac)
                 if next.app.lockedName != nil {
                     if next.keys.key != stored { #expect(!next.flow.account.canUnlockWithTouchID, "\(calls)") }
-                    if usesTouchID { _ = await next.flow.unlockWithTouchID() }
+                    if usesTouchID { _ = await next.unlockWithTouchID() }
                     for password in ["old", "new"] where next.app.notes == nil {
-                        _ = await next.flow.unlock(password: password)
+                        _ = await next.unlock(password: password)
                     }
                 }
                 #expect(titles(next) == ["A note"], "\(calls), \(usesTouchID)")

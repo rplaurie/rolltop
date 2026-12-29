@@ -63,7 +63,7 @@ final class TestMac {
     }
 
     /// The same Mac after the app has quit or crashed, and has been opened again.
-    func relaunched() throws -> TestMac {
+    func relaunched() async throws -> TestMac {
         app.vault?.close()
         let store = MemoryAccountStore()
         store.account = self.store.account
@@ -73,7 +73,7 @@ final class TestMac {
             enclave: enclave.relaunched(), touchIDStore: MemoryTouchIDStore(copy: touchIDStore.copy), fake: client,
             client: isFake ? nil : clientInUse, wrapper: wrapper
         )
-        mac.flow.restore()
+        await mac.flow.restore()
         return mac
     }
 
@@ -104,6 +104,20 @@ final class TestMac {
         notes.createNote(in: nil)
         if let note = notes.openNoteID { notes.edit(note, text: text) }
         notes.closeNote()
+    }
+
+    /// Unlocks the notes, and waits until it is known who is signed in.
+    func unlock(password: String) async -> String? {
+        let failure = await flow.unlock(password: password)
+        if failure == nil { await flow.restore() }
+        return failure
+    }
+
+    /// The same with Touch ID.
+    func unlockWithTouchID() async -> String? {
+        let failure = await flow.unlockWithTouchID()
+        if failure == nil { await flow.restore() }
+        return failure
     }
 
     /// Waits for what the last `submit` began.

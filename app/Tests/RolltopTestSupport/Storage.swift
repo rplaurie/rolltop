@@ -1,6 +1,7 @@
 import Foundation
 import RolltopCore
 import RolltopNotes
+import Synchronization
 
 /// A new directory that is deleted with this object.
 final class TemporaryDirectory {
@@ -16,6 +17,33 @@ final class SettingsDomain {
     private let directory = try! TemporaryDirectory()
     /// The settings as a newly launched app reads them.
     var defaults: UserDefaults { UserDefaults(suiteName: directory.url.appending(path: "settings").path)! }
+}
+
+/// Makes a stand-in for the Keychain take its time, as if macOS asked the user.
+final class SlowAnswer: Sendable {
+    private let state = NSCondition()
+    private let calls = Mutex((waiting: 0, isAnswered: false))
+
+    /// Whether a call waits for `answer`.
+    var isAwaited: Bool { calls.withLock { $0.waiting > 0 } }
+
+    /// Holds up this thread. Not the main one: a test then counts the call and goes on.
+    func wait() {
+        if Thread.isMainThread { return }
+        state.lock()
+        defer { state.unlock() }
+        calls.withLock { $0.waiting += 1 }
+        while !calls.withLock({ $0.isAnswered }) { state.wait() }
+        calls.withLock { $0.waiting -= 1 }
+    }
+
+    /// From now on, nothing waits any more.
+    func answer() {
+        state.lock()
+        defer { state.unlock() }
+        calls.withLock { $0.isAnswered = true }
+        state.broadcast()
+    }
 }
 
 /// Stands in for the Keychain. It can deny access, or fail as if the app had crashed.
@@ -38,6 +66,8 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
     private(set) var hasFailed = false
     private(set) var saves = 0
     private(set) var mainThreadCalls = 0
+    /// If set, every call waits for it, before it does anything.
+    var slowAnswer: SlowAnswer?
 
     init(key: Data? = nil, nextKey: Data? = nil) {
         self.key = key
@@ -49,6 +79,7 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
 
     private func call<T>(_ body: () throws -> T) throws -> T {
         if Thread.isMainThread { mainThreadCalls += 1 }
+        slowAnswer?.wait()
         if isDenied || hasCrashed { throw Denied() }
         calls += 1
         if failingCalls.contains(calls - 1) {
@@ -101,6 +132,14 @@ final class MemoryAccountStore: AccountStore, @unchecked Sendable {
     var isDenied = false
     /// The next one to be saved is lost, as if the app had crashed before.
     var losesNextSave = false
+    private(set) var mainThreadCalls = 0
+    /// If set, every call waits for it, before it does anything.
+    var slowAnswer: SlowAnswer?
+
+    private func begin() {
+        if Thread.isMainThread { mainThreadCalls += 1 }
+        slowAnswer?.wait()
+    }
 
     /// The account, unless it is sealed.
     var session: AccountSession? {
@@ -109,11 +148,13 @@ final class MemoryAccountStore: AccountStore, @unchecked Sendable {
     }
 
     func load() throws -> StoredAccount? {
+        begin()
         if isDenied { throw MemoryKeyStore.Denied() }
         return account
     }
 
     func save(_ account: StoredAccount) throws {
+        begin()
         if isDenied || losesNextSave {
             losesNextSave = false
             throw MemoryKeyStore.Denied()
@@ -122,6 +163,7 @@ final class MemoryAccountStore: AccountStore, @unchecked Sendable {
     }
 
     func delete() throws {
+        begin()
         if isDenied { throw MemoryKeyStore.Denied() }
         account = nil
     }

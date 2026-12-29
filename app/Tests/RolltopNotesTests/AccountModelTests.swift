@@ -66,7 +66,7 @@ import Testing
         // The next launch remembers it.
         let relaunched = AccountModel(app: app, client: client, store: store, defaults: settings.defaults)
         #expect(relaunched.signedInName == nil)
-        try relaunched.restore()
+        try await relaunched.restore()
         #expect(relaunched.signedInName == "Ada")
     }
 
@@ -202,10 +202,10 @@ import Testing
         store.isDenied = true
         await #expect(throws: AccountFailure.sessionNotSaved("Access denied.")) { try await signIn() }
         #expect(account.signedInName == "Ada")
-        await #expect(throws: AccountFailure.keychain("Access denied.")) { try await account.signOut() }
+        await await #expect(throws: AccountFailure.keychain("Access denied.")) { try await account.signOut() }
         #expect(account.signedInName == "Ada")
         #expect(client.ended.isEmpty)
-        #expect(throws: AccountFailure.keychain("Access denied.")) { try account.restore() }
+        await #expect(throws: AccountFailure.keychain("Access denied.")) { try await account.restore() }
     }
 
     @Test func oneThingAtATime() async throws {

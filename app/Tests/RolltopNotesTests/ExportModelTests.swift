@@ -155,7 +155,7 @@ import Testing
         #expect(model.isLocked && !model.canExport)
         await model.export(to: file)
         #expect(!FileManager.default.fileExists(atPath: file.path))
-        #expect(await mac.flow.unlock(password: "password") == nil)
+        #expect(await mac.unlock(password: "password") == nil)
         #expect(model.canExport)
         await model.export(to: file)
         #expect(model.state == .finished(ExportSummary(notes: 1), file))

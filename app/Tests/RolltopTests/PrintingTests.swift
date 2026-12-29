@@ -151,7 +151,7 @@ import Testing
     private func signIn() async throws {
         mac.store.session = session("token")
         _ = mac.letters
-        try mac.flow.account.restore()
+        try await mac.flow.account.restore()
         try await mac.wait { !mac.letters.isExchanging }
     }
 

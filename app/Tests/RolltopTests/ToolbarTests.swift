@@ -45,7 +45,7 @@ import Testing
         let mac = try TestMac()
         mac.store.session = session("token")
         let parts = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
-        try mac.flow.account.restore()
+        try await mac.flow.account.restore()
         try mac.write("# Note")
         let model = try #require(mac.app.notes)
         let window = try await KeyWindow.open(

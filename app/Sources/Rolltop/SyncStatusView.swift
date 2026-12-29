@@ -3,7 +3,8 @@ import RolltopNotes
 import SwiftUI
 
 /// How syncing is going, in one quiet line below the sidebar. A click shows more. Without
-/// an account there is nothing.
+/// an account there is nothing. While the Keychain takes a while to say whether there is one, the
+/// line says that.
 struct SyncStatusView: View {
     let sync: SyncModel
     let account: AccountFlow
@@ -29,6 +30,15 @@ struct SyncStatusView: View {
             .popover(isPresented: $showsDetails, arrowEdge: .trailing) {
                 SyncDetails(sync: sync, account: account, state: state) { showsDetails = false }
             }
+        } else if account.isKeychainSlow {
+            KeychainProgress()
+                .font(.callout)
+                .lineLimit(1)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color(nsColor: Palette.sidebar))
         }
     }
 

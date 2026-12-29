@@ -296,7 +296,7 @@ import Testing
 
     @Test func aSessionThatCannotBeSavedStillSignsIn() async {
         mac.store.isDenied = true
-        flow.restore()
+        await flow.restore()
         #expect(flow.restoreFailure?.contains("Access denied.") == true)
         flow.open(.signIn)
         fillIn()
@@ -304,7 +304,7 @@ import Testing
         #expect(flow.screen == .done(.signedIn))
         #expect(flow.failure?.contains("Access denied.") == true)
         mac.store.isDenied = false
-        flow.restore()
+        await flow.restore()
         #expect(flow.restoreFailure == nil)
     }
 
