@@ -28,8 +28,10 @@ public final class SyncModel {
         case edit
         /// Another Mac changed something. So the server can be reached.
         case serverChange
-        /// The user or the Mac says that now is a good time.
+        /// The Mac says that now is a good time.
         case resume
+        /// The user does.
+        case user
 
         static func < (a: Trigger, b: Trigger) -> Bool { a.rawValue < b.rawValue }
     }
@@ -38,16 +40,8 @@ public final class SyncModel {
     private enum Wait {
         case offline
         case trouble
-        /// The server has said how long.
+        /// The server has said how long. `rateLimit` knows more.
         case rateLimit
-
-        func allows(_ trigger: Trigger) -> Bool {
-            switch self {
-            case .offline: trigger > .edit
-            case .trouble: trigger == .resume
-            case .rateLimit: false
-            }
-        }
     }
 
     private struct Running {
@@ -73,6 +67,7 @@ public final class SyncModel {
     @ObservationIgnored private var deadlineTimer: (any ScheduledAction)?
     @ObservationIgnored private var retryTimer: (any ScheduledAction)?
     @ObservationIgnored private var wait: Wait?
+    @ObservationIgnored private let rateLimit: RateLimit
     @ObservationIgnored private var failures = 0
     /// The user has to sign in again before this session is of any use.
     @ObservationIgnored private var deadSession: AccountSession?
@@ -104,6 +99,7 @@ public final class SyncModel {
         self.client = client
         self.connect = connect
         self.scheduler = scheduler
+        rateLimit = RateLimit(scheduler: scheduler)
         self.jitter = jitter
         app.onOpen = { [weak self] in self?.notesDidOpen() }
         account.onChange = { [weak self] in self?.accountDidChange() }
@@ -145,10 +141,10 @@ public final class SyncModel {
 
     /// For the user's Sync Now command.
     public func syncNow() {
-        guard wait != .rateLimit, deadSession == nil || deadSession != account.session else { return }
+        guard rateLimit.allows(.user), deadSession == nil || deadSession != account.session else { return }
         outcome = nil
         failures = 0
-        start(.resume)
+        start(.user)
     }
 
     public func macDidWake() {
@@ -266,7 +262,21 @@ public final class SyncModel {
     /// `accountDidChange` starts a sync after that.
     private func canSync(for trigger: Trigger) -> Bool {
         guard let session = account.session, session != deadSession, !account.isWorking, app.vault != nil else { return false }
-        return wait?.allows(trigger) ?? true
+        return switch wait {
+        case nil: true
+        case .offline: trigger > .edit
+        case .trouble: trigger >= .resume
+        case .rateLimit: rateLimit.allows(Self.early(trigger))
+        }
+    }
+
+    /// Which of the tries that can cut a rate limit short this is.
+    private static func early(_ trigger: Trigger) -> RateLimit.Trigger? {
+        switch trigger {
+        case .edit, .serverChange: nil
+        case .resume: .mac
+        case .user: .user
+        }
     }
 
     private func start(_ trigger: Trigger) {
@@ -276,6 +286,7 @@ public final class SyncModel {
             return
         }
         guard canSync(for: trigger) else { return }
+        rateLimit.willTry(Self.early(trigger))
         task = Task { [weak self] in await self?.run() }
     }
 
@@ -286,7 +297,8 @@ public final class SyncModel {
             cancelRetry()
             await syncOnce()
             trigger = next
-        } while trigger.map(canSync) == true
+            // What asked for another one did so before the server said to wait.
+        } while !rateLimit.isActive && trigger.map(canSync) == true
         next = nil
         task = nil
     }
@@ -362,6 +374,7 @@ public final class SyncModel {
             updateLiveConnection()
         case .RateLimited(let seconds):
             outcome = .delayed
+            rateLimit.begin(seconds: seconds)
             retryLater(.rateLimit, atLeast: Double(seconds))
         case .Unavailable, .UnexpectedAnswer, .Stopped:
             outcome = .delayed
@@ -386,6 +399,7 @@ public final class SyncModel {
         retryTimer?.cancel()
         retryTimer = nil
         wait = nil
+        rateLimit.end()
     }
 
     private func cancelEditTimers() {

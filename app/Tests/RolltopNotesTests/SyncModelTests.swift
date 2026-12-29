@@ -243,6 +243,69 @@ import Testing
         #expect(sync.state == .synced)
     }
 
+    /// The core allows a day at most, but nothing here may depend on that.
+    @Test(arguments: [301, 86400, .max] as [UInt32])
+    func aLongRateLimitCanBeCutShort(seconds: UInt32) async throws {
+        try await launch(.failure(.RateLimited(retryAfterSeconds: seconds)))
+        #expect(sync.state == .delayed)
+        // Neither writing nor another Mac does that.
+        try mac.write("Note")
+        try await advance(.seconds(30))
+        sync.serverDidChange()
+        try await idle()
+        #expect(syncs == 1)
+
+        // The network can, but not each time that it comes and goes.
+        for _ in 1...5 {
+            sync.networkDidChange(isOnline: false)
+            sync.networkDidChange(isOnline: true)
+            sync.macDidWake()
+            try await idle()
+            try await advance(.seconds(20))
+        }
+        #expect(syncs == 2)
+        try await advance(.seconds(200))
+        sync.networkDidChange(isOnline: false)
+        sync.networkDidChange(isOnline: true)
+        try await idle()
+        #expect(syncs == 3)
+
+        // The user doesn't have to wait for that. But many clicks are still one try.
+        for _ in 1...5 {
+            sync.syncNow()
+            try await idle()
+            #expect(sync.state == .delayed)
+        }
+        #expect(syncs == 4)
+        try await advance(.seconds(5))
+        answer(.success(report()))
+        sync.syncNow()
+        #expect(sync.state == .syncing)
+        try await idle()
+        #expect(syncs == 5)
+        #expect(sync.state == .synced)
+    }
+
+    @Test func whatAskedBeforeARateLimitWaitsToo() async throws {
+        try await launch()
+        let gate = Gate()
+        client.onSync = { _, _, _ in
+            await gate.wait()
+            throw SyncError.RateLimited(retryAfterSeconds: .max)
+        }
+        sync.serverDidChange()
+        try await mac.wait { syncs == 2 }
+        sync.syncNow()
+        gate.open()
+        try await idle()
+        #expect(syncs == 2)
+        #expect(sync.state == .delayed)
+    }
+
+    @Test func aLimitThatMakesNoSenseCanBeShown() {
+        #expect(SyncProblem.storageFull(limit: .max).message.contains("is in use."))
+    }
+
     @Test func signedOutElsewhere() async throws {
         try await launch(.failure(.SignedOut))
         #expect(sync.state == .problem(.signedOut))

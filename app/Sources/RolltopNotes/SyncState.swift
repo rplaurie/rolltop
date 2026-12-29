@@ -74,7 +74,7 @@ public enum SyncProblem: Equatable, Sendable {
         case .wrongKey:
             return "The notes on this Mac are encrypted with another key than the ones in your account. Your notes are all still here. Sign in again to fix this."
         case .storageFull(let limit):
-            let size = limit.map { " All \(Int64($0).formatted(.byteCount(style: .memory))) is in use." } ?? ""
+            let size = limit.map { " All \(Int64(clamping: $0).formatted(.byteCount(style: .memory))) is in use." } ?? ""
             return "New changes stay on this Mac only.\(size) Delete notes you don’t need, and Rolltop syncs the rest."
         case .tooLarge(let titles, _):
             let first = titles.first.flatMap { $0.isEmpty ? nil : "“\($0)”" } ?? "A note without a title"

@@ -74,7 +74,7 @@ public final class LettersModel {
     @ObservationIgnored private var retryTimer: (any ScheduledAction)?
     @ObservationIgnored private var failures = 0
     /// The server has said how long to wait, and `retryTimer` does.
-    @ObservationIgnored private var isRateLimited = false
+    @ObservationIgnored private let rateLimit: RateLimit
     /// An exchange during that could turn on letters again.
     @ObservationIgnored private var isRemovingMac = false
     /// The user has to sign in again before this session is of any use.
@@ -106,6 +106,7 @@ public final class LettersModel {
         self.account = account
         self.make = make
         self.scheduler = scheduler
+        rateLimit = RateLimit(scheduler: scheduler)
         self.defaults = defaults
         self.jitter = jitter
         self.now = now
@@ -196,7 +197,7 @@ public final class LettersModel {
     func write(to recipient: LetterRecipient, title: String, body: String) throws(LettersError) -> UUID {
         let id = try use { try $0.write(to: recipient, title: title, body: body) }
         refresh()
-        start()
+        start(.user)
         return id
     }
 
@@ -221,7 +222,7 @@ public final class LettersModel {
             app.notes?.mailbox.errorMessage = error.message
         }
         refresh()
-        start()
+        start(.user)
     }
 
     /// Deletes a letter that hasn't been sent.
@@ -245,13 +246,13 @@ public final class LettersModel {
         defer { refresh() }
         try use { try $0.acceptKey(change: change) }
         app.notes?.takeInLetters()
-        start()
+        start(.user)
     }
 
     /// Turns on letters on this Mac.
     public func turnOn(password: String) async throws(LettersError) {
         try await unlock(password: password)
-        start()
+        start(.user)
         await task?.value
         if !isTurnedOn { throw problem ?? .Unavailable }
     }
@@ -300,7 +301,7 @@ public final class LettersModel {
 
     public func macDidWake() {
         abandon()
-        start()
+        start(.mac)
     }
 
     /// Call this with every change of the Mac's network.
@@ -308,7 +309,7 @@ public final class LettersModel {
         let isBack = isOnline && !wasOnline
         wasOnline = isOnline
         if isBack { abandon() }
-        if isBack || isOnline && isOffline { start() }
+        if isBack || isOnline && isOffline { start(.mac) }
     }
 
     private var isOffline: Bool {
@@ -326,7 +327,7 @@ public final class LettersModel {
             mailbox.onSync = { [weak self] in self?.didSync() }
         }
         refresh()
-        start()
+        start(.mac)
     }
 
     /// Another of the user's Macs may have accepted a key that letters wait for.
@@ -356,7 +357,7 @@ public final class LettersModel {
             addedMacs = account.session.flatMap { defaults.array(forKey: Self.addedMacsKey($0)) as? [Int] } ?? []
         }
         refresh()
-        if account.session != nil, !account.isWorking { start() }
+        if account.session != nil, !account.isWorking { start(.mac) }
     }
 
     /// Goes on without waiting for a running exchange. The old `Letters` can only wait for
@@ -395,17 +396,19 @@ public final class LettersModel {
         app.notes?.mailbox.waiting = waiting
     }
 
-    private var canExchange: Bool {
+    private func canExchange(for trigger: RateLimit.Trigger?) -> Bool {
         guard let session = account.session, session != deadSession, app.vault != nil else { return false }
-        return !account.isWorking && !isRemovingMac && !isRateLimited
+        return !account.isWorking && !isRemovingMac && rateLimit.allows(trigger)
     }
 
-    private func start() {
+    /// `trigger` is what this can cut a rate limit short for.
+    private func start(_ trigger: RateLimit.Trigger? = nil) {
         if task != nil {
             isNextWanted = true
             return
         }
-        guard canExchange else { return }
+        guard canExchange(for: trigger) else { return }
+        rateLimit.willTry(trigger)
         task = Task { [weak self] in await self?.run() }
     }
 
@@ -414,7 +417,7 @@ public final class LettersModel {
             isNextWanted = false
             cancelRetry()
             await exchangeOnce()
-        } while isNextWanted && canExchange
+        } while isNextWanted && canExchange(for: nil)
         isNextWanted = false
         task = nil
     }
@@ -461,8 +464,8 @@ public final class LettersModel {
             delay = min(delay ?? .infinity, wait * Double.random(in: jitter))
             failures += 1
         case .RateLimited(let seconds):
-            isRateLimited = true
-            delay = Double(seconds + 1) * Double.random(in: jitter)
+            rateLimit.begin(seconds: seconds)
+            delay = (Double(seconds) + 1) * Double.random(in: jitter)
         case .SignedOut:
             deadSession = session
             delay = nil
@@ -494,7 +497,7 @@ public final class LettersModel {
     private func cancelRetry() {
         retryTimer?.cancel()
         retryTimer = nil
-        isRateLimited = false
+        rateLimit.end()
     }
 
     private static func addedMacsKey(_ session: AccountSession) -> String { "addedMacs.\(session.accountId)" }

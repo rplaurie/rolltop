@@ -19,6 +19,9 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
 /// Longest answer about an account, in bytes. Real ones are under 2 KB.
 const MAX_ANSWER: u64 = 64 * 1024;
+/// The longest that the server can make the app wait before it tries again, in seconds. No
+/// limit of the server's is longer. Without this, one bad answer could stop syncing for years.
+const LONGEST_RETRY_AFTER: u32 = 24 * 60 * 60;
 
 /// What one request may take.
 #[derive(Clone, Copy)]
@@ -119,8 +122,20 @@ impl Transport {
         } else {
             // Something between here and the server can answer too, with a page of its own.
             let error = serde_json::from_slice::<ApiError>(&answer);
-            Err(error.map_or(Error::UnexpectedAnswer, Error::Api))
+            Err(error.map_or(Error::UnexpectedAnswer, |error| Error::Api(bounded(error))))
         }
+    }
+}
+
+/// The server's error, with a number that the app can count on.
+fn bounded(error: ApiError) -> ApiError {
+    match error {
+        ApiError::RateLimited {
+            retry_after_seconds,
+        } => ApiError::RateLimited {
+            retry_after_seconds: retry_after_seconds.min(LONGEST_RETRY_AFTER),
+        },
+        error => error,
     }
 }
 
@@ -176,7 +191,8 @@ mod tests {
     }
 
     /// Answers one request with `answer`, or never if that is empty.
-    fn answer_once(answer: &'static str) -> Result<Value> {
+    fn answer_once(answer: &str) -> Result<Value> {
+        let answer = answer.to_owned();
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let server = format!("http://{}", listener.local_addr().unwrap());
         thread::spawn(move || {
@@ -212,6 +228,26 @@ mod tests {
             answer_once(unavailable),
             Err(Error::Api(ApiError::Unavailable))
         );
+    }
+
+    #[test]
+    fn the_server_cannot_make_the_app_wait_for_years() {
+        let limited = |retry_after_seconds| {
+            Error::Api(ApiError::RateLimited {
+                retry_after_seconds,
+            })
+        };
+        for (seconds, expected) in [
+            (3600, limited(3600)),
+            (86_401, limited(86_400)),
+            (u32::MAX.into(), limited(86_400)),
+            (u64::from(u32::MAX) + 1, Error::UnexpectedAnswer),
+        ] {
+            let body = format!(r#"{{"error":"rate_limited","retry_after_seconds":{seconds}}}"#);
+            let length = body.len();
+            let answer = format!("HTTP/1.1 429 X\r\nContent-Length: {length}\r\n\r\n{body}");
+            assert_eq!(answer_once(&answer), Err(expected), "{seconds}");
+        }
     }
 
     #[test]

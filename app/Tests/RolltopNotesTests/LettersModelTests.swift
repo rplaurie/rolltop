@@ -102,6 +102,41 @@ import Testing
         #expect(exchanges == 2)
     }
 
+    /// This once ended the app at every launch, so the test runs in a process of its own.
+    @Test func theLongestRateLimitDoesNotEndTheApp() async {
+        await #expect(processExitsWith: .success) {
+            try await MainActor.run { try LettersModelTests() }.launch(lettersReport(.RateLimited(retryAfterSeconds: .max)))
+        }
+    }
+
+    @Test(arguments: [301, 86400, .max] as [UInt32])
+    func aLongRateLimitCanBeCutShort(seconds: UInt32) async throws {
+        let live = FakeLive()
+        mac.connect = { _ in live }
+        try await launch(lettersReport(.RateLimited(retryAfterSeconds: seconds)))
+        live.send(.lookForNews(records: false, letters: true))
+        for _ in 1...5 {
+            letters.networkDidChange(isOnline: false)
+            letters.networkDidChange(isOnline: true)
+            letters.macDidWake()
+            try await idle()
+            try await advance(.seconds(20))
+        }
+        #expect(exchanges == 2)
+        // The user doesn't have to wait for the next time. But many clicks are still one try.
+        for _ in 1...5 {
+            letters.retry(UUID())
+            try await idle()
+        }
+        #expect(exchanges == 3)
+        try await advance(.seconds(300))
+        answer(lettersReport())
+        letters.macDidWake()
+        try await idle()
+        #expect(exchanges == 4)
+        #expect(letters.problem == nil)
+    }
+
     @Test func aLetterThatHasToWaitIsTriedAgainInTime() async throws {
         let start = Date.now
         mac.now = { [scheduler] in start.addingTimeInterval(scheduler.now / .seconds(1)) }
