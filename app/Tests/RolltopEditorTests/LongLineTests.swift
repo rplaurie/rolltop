@@ -16,7 +16,7 @@ enum HostileText {
         ("open links in marks", "", "[*a](b", ""), ("open titles", "", "[](a (", ""), ("titles with one end", "", "[](a (", ") x"),
         ("open quotes", "", "[](a \"", ""), ("angle brackets", "", "[](<", ""), ("tags", "", "<u>", ""), ("less than", "", "<", ""),
         ("escapes", "", "\\*", ""), ("backticks", "", "`` ` ", ""), ("emoji codes", "", ":ab", ""), ("lists", "", "- ", ""), ("quotes", "", "> ", ""),
-        ("tables", "", "| a ", ""), ("spaces", "", " ", "- x"), ("tabs", "", "\t", ""), ("one word", "", "a", ""),
+        ("tables", "", "| a ", ""), ("code", "", "`a` ", ""), ("ever more backticks", "", "", ""), ("images", "", "![a](b) ", ""), ("nested marks", "", "**a *b* `c` ", ""), ("spaces", "", " ", "- x"), ("tabs", "", "\t", ""), ("one word", "", "a", ""),
         ("Arabic", "", "السلام عليكم ", ""), ("directions", "", "a \u{202E}b\u{202C} ", ""), ("accents", "e", "\u{301}", ""),
         ("accents of two units", "e", "\u{1D167}", ""), ("joined letters", "", "क\u{94D}", ""), ("flags", "", "🇩", ""), ("families", "", "👩‍👩‍👧", ""),
     ]
@@ -25,6 +25,15 @@ enum HostileText {
     static func line(_ name: String, length: Int) -> String {
         let pattern = patterns.first { $0.name == name }!
         func fill(_ unit: String, _ length: Int) -> String { String(repeating: unit, count: max(0, length) / unit.utf16.count) }
+        if name == "ever more backticks" {
+            // No two runs have the same length, so each of them looks for its end in vain.
+            var line = "", count = 1
+            while line.utf16.count + count < length {
+                line += String(repeating: "`", count: count) + " "
+                count += 1
+            }
+            return line
+        }
         if name == "open brackets, then links" { return fill(pattern.start, length / 2) + fill(pattern.unit, length / 2) }
         return pattern.start + fill(pattern.unit, length - pattern.start.utf16.count - pattern.end.utf16.count) + pattern.end
     }
@@ -64,13 +73,35 @@ enum HostileText {
         }
     }
 
+    /// Many short lines that each could be the start of something.
+    @MainActor @Test(arguments: ["```\n", "~~~\nx\n~~~\n", "> ", "> > a\n", "---\n", "- a\n", "1. a\n", "# \n", "\n", "```\n~~~\n"])
+    func manyRows(rows: String) {
+        for length in [1 << 13, 1 << 16, 1 << 20] {
+            let text = String(repeating: rows, count: length / rows.utf16.count)
+            let time = ContinuousClock().measure {
+                let editor = LongLineEditor(text)
+                editor.show()
+                for _ in 0..<2 {
+                    editor.view.insertText("x", replacementRange: NSRange(location: editor.view.document.shownLength / 2, length: 0))
+                    editor.view.insertNewline(nil)
+                    editor.view.deleteBackward(nil)
+                }
+                editor.show()
+            }
+            guard time < .seconds(2 + 8 * Double(length) / Double(1 << 20)) else {
+                Issue.record("\(length) units of \(rows.debugDescription) took \(time)")
+                return
+            }
+        }
+    }
+
     /// Many lines that just aren't long lines.
     @MainActor @Test(arguments: names) func manyLines(name: String) {
         let line = HostileText.line(name, length: 7900) + "\n"
         let editor = LongLineEditor("")
         for (count, limit) in [(3, 2.0), (130, 10)] {
             let time = ContinuousClock().measure {
-                editor.view.string = String(repeating: line, count: count)
+                editor.view.markdown = String(repeating: line, count: count)
                 editor.show()
             }
             guard time < .seconds(limit) else {
@@ -101,7 +132,7 @@ final class LongLineEditor {
         view.delegate = undo
         view.frame = scrollView.bounds
         scrollView.documentView = view
-        view.string = text
+        view.markdown = text
     }
 
     func show() {
@@ -151,8 +182,9 @@ final class LongLineEditor {
         editor.show()
         #expect(editor.view.nativeText == text)
         #expect(editor.view.textStorage?.attribute(.markdownLinkDestination, at: 45, effectiveRange: nil) == nil)
+        // The title's mark doesn't show, so in the Markdown this is two further on.
         editor.view.insertText("x", replacementRange: NSRange(location: 50_000, length: 0))
-        #expect(editor.view.nativeText == (text as NSString).replacingCharacters(in: NSRange(location: 50_000, length: 0), with: "x"))
+        #expect(editor.view.nativeText == (text as NSString).replacingCharacters(in: NSRange(location: 50_002, length: 0), with: "x"))
         editor.view.undoManager?.undo()
         #expect(editor.view.nativeText == text)
     }
@@ -160,7 +192,7 @@ final class LongLineEditor {
     @Test func normalLinesAreLaidOutWhole() {
         let editor = LongLineEditor("# Title\n\n" + prose(Self.limit - 100) + "\nend")
         #expect(editor.layout.count == 4)
-        editor.view.string = "# Title\n\n" + prose(Self.limit + 100) + "\nend"
+        editor.view.markdown = "# Title\n\n" + prose(Self.limit + 100) + "\nend"
         #expect(editor.layout.count > 6)
     }
 
@@ -296,8 +328,12 @@ final class LongLineEditor {
     @Test func commandsStillKnowTheMarks() {
         let text = prose(10_000)
         let range = (text as NSString).range(of: "fox", range: NSRange(location: 9000, length: 500))
-        let bold = MarkdownCommands.edit(for: .bold, in: text, selection: range)!
-        let again = MarkdownCommands.edit(for: .bold, in: bold.applied(to: text), selection: bold.selection)!
-        #expect(again.applied(to: bold.applied(to: text)) == text)
+        let document = MarkdownDocument(text)
+        guard case .edit(let bold) = document.result(of: .bold, in: range) else { Issue.record("not bold"); return }
+        _ = document.apply(bold.range, bold.replacement)
+        #expect(document.source.contains("**brown** **fox** [jumps]"))
+        guard case .edit(let again) = document.result(of: .bold, in: bold.selection) else { Issue.record("not off"); return }
+        _ = document.apply(again.range, again.replacement)
+        #expect(document.source as String == text)
     }
 }

@@ -331,15 +331,16 @@ public enum RichTextMarkdownConverter {
     static func escape(_ text: String) -> String {
         var result = ""
         for character in text {
-            if "\\*_[]".contains(character) { result.append("\\") }
+            if "\\*_[]`".contains(character) { result.append("\\") }
             result.append(character)
         }
         return result.replacingOccurrences(of: "</?[uU]>", with: #"\\$0"#, options: .regularExpression)
     }
 
-    /// Escapes a paragraph start that would read as a heading or list item.
+    /// Escapes a paragraph start that would read as a heading, a list item, a quote, a rule or
+    /// the start of code.
     static func escapeLineStart(_ line: String) -> String {
-        if line.hasPrefix("#") { return "\\" + line }
+        if line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("---") || line.hasPrefix("~~~") { return "\\" + line }
         if line.hasPrefix("- ") || line.hasPrefix("+ ") { return "\\" + line }
         let digits = line.prefix { $0.isASCII && $0.isNumber }
         if !digits.isEmpty, digits.count <= 9 {

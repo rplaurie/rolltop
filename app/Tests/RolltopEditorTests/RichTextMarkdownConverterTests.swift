@@ -22,10 +22,11 @@ private var underline: [NSAttributedString.Key: Any] { [.underlineStyle: NSUnder
 
 private func underlined(_ font: NSFont) -> [NSAttributedString.Key: Any] { underline.merging([.font: font]) { $1 } }
 
-/// The text of each bold, italic or underlined span, to check that marks are read back.
-private func covered(_ markdown: String, _ style: MarkdownStyleSpan.Style) -> [String] {
-    MarkdownParser.parse(markdown).flatMap(\.styleSpans).filter { $0.style == style }
-        .map { (markdown as NSString).substring(with: $0.range) }
+/// The text that is bold, italic or underlined, to check that marks are read back.
+private func covered(_ markdown: String, _ trait: InlineStyle.Trait) -> String {
+    let text = MarkdownDocument(markdown).line(atRow: 0).text
+    let units = zip(text.units, text.styles).filter { $0.1[trait] }.map(\.0)
+    return String(utf16CodeUnits: units, count: units.count)
 }
 
 private func plain(_ text: String) -> (String, [NSAttributedString.Key: Any]) { (text, [:]) }
@@ -109,8 +110,8 @@ private func headerStyle(_ level: Int) -> NSParagraphStyle {
                 let markdown = RichTextMarkdownConverter.markdown(from: text)
                 // Bold next to italic mid-word was ambiguous before underlines.
                 guard first & 4 != 0 || second & 4 != 0 else { continue }
-                for (style, bit) in [(MarkdownStyleSpan.Style.bold, 1), (.italic, 2), (.underline, 4)] {
-                    let letters = covered(markdown, style).joined().filter("abcd".contains)
+                for (style, bit) in [(InlineStyle.Trait.bold, 1), (.italic, 2), (.underline, 4)] {
+                    let letters = covered(markdown, style)
                     let expected = pieces.filter { $0.1 & bit != 0 }.map(\.0).joined()
                     #expect(letters == expected, "\(style) in \(markdown)")
                 }

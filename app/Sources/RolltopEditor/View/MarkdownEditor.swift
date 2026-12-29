@@ -3,14 +3,27 @@ import SwiftUI
 
 /// Connects toolbar buttons and other UI to an editor's text view.
 @MainActor
+@Observable
 public final class MarkdownEditorController {
     /// The editor's text view, once it's on screen. For features that extend
     /// the editor, such as the emoji picker.
-    public internal(set) weak var textView: MarkdownTextView?
+    @ObservationIgnored public internal(set) weak var textView: MarkdownTextView? {
+        didSet {
+            guard textView !== oldValue else { return }
+            oldValue?.onFormattingChange = nil
+            textView?.onFormattingChange = { [weak self] in
+                // Most keys and clicks don't change it.
+                if self?.formatting != $0 { self?.formatting = $0 }
+            }
+        }
+    }
+
+    /// What is on at the cursor.
+    public private(set) var formatting = EditorFormatting()
 
     /// Called when the user presses Esc and the editor itself has no use for
     /// it, such as closing the emoji list. Returns whether it did something.
-    public var onEscape: () -> Bool = { false }
+    @ObservationIgnored public var onEscape: () -> Bool = { false }
 
     public init() {}
 
@@ -91,10 +104,9 @@ public struct MarkdownEditor: NSViewRepresentable {
         scrollView.borderType = .noBorder
         scrollView.documentView = textView
         // Only now, because AppKit lays out all the text there is when the scroll view gets it.
-        textView.string = shownText
+        textView.markdown = shownText
         context.coordinator.shownText = shownText
-        // Moves the caret out of the title's mark.
-        textView.setSelectedRange(textView.selectedRange())
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
         controller?.textView = textView
         textView.onEscape = { [weak controller] in controller?.onEscape() ?? false }
         textView.takesFocusInWindow = takesFocus
@@ -111,9 +123,9 @@ public struct MarkdownEditor: NSViewRepresentable {
         if !text.isIdentical(to: context.coordinator.shownText), !textView.hasMarkedText(), !textView.shows(text) {
             let selection = textView.selectedRange()
             textView.emojiPicker?.end()
-            textView.string = text
+            textView.markdown = text
             context.coordinator.shownText = text
-            let length = (text as NSString).length
+            let length = textView.document.shownLength
             let location = min(selection.location, length)
             textView.setSelectedRange(NSRange(location: location, length: min(selection.length, length - location)))
         }

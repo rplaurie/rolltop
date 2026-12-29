@@ -335,6 +335,30 @@ Drag a note or folder onto a folder to move it there, or onto All Notes to move 
 | ⌘F | Search all notes; Return or ↓ goes to the results |
 | ⇧⌘F | Focus mode: only the text, centred in the window. Esc leaves it. |
 
+## Writing
+
+Notes and letters are stored as Markdown, but the editor shows only formatted text: no `#`, `**`, backticks or link addresses, also not in the line with the cursor. Opening a note never changes it, and an edit changes only the Markdown of the lines it touches.
+
+| Type | To get |
+|---|---|
+| `# `, `## `, … at the start of a line | A heading. The first line of a note is always its title. |
+| `- `, `* `, `+ ` or `1. ` | A list. Return goes on with it, and in an empty item ends it. Tab and ⇧Tab change the level. |
+| `> ` | A quote |
+| `**bold**`, `*italic*`, `<u>underlined</u>`, `` `code` `` | That formatting |
+| `[text](address)` | A link. Its address shows when the pointer is on it, and ⌘-click opens it. |
+| ```` ``` ```` and Return | A block of code. Return in an empty last line ends it. |
+| `---` | A line across the page |
+
+Marks are normal text until the last one is typed. Then they become formatting, and ⌘Z right after that turns them back into text. Text like `2 * 3` stays as it is, and if other Markdown apps would take it for formatting, it's stored with a backslash.
+
+⌘B, ⌘I and ⌘U format the selection, the word at the cursor, or what is typed next. ⌘K adds a link, or changes or removes the one at the cursor. ⌘1 to ⌘3 make a heading and ⌘0 makes body text. The toolbar has these too, and shows what is on at the cursor. Backspace at the start of a heading, list item or quote first makes it a normal line.
+
+Copying puts formatted text on the pasteboard for other apps, and Markdown for Rolltop and plain text fields. Pasted Markdown becomes formatted text.
+
+Tables, strikethrough, footnotes and HTML other than `<u>` have no formatting, so their marks show as text. An image shows its description, as a link. **A line of more than 8,000 characters has no formatting inside it and shows its marks,** because someone could send a letter that would otherwise freeze the app.
+
+[`MarkdownDocument`](app/Sources/RolltopEditor/Markdown/MarkdownDocument.swift) holds the Markdown and says how it shows, and every edit goes through it. The text view only has what is on screen. [`MarkdownText`](app/Sources/RolltopEditor/Markdown/MarkdownText.swift) turns Markdown into formatted or plain text outside the editor.
+
 ## Accounts
 
 Writing notes needs no account. Settings, and the Account menu in the Rolltop menu, open a window for signing up, signing in, changing the password and signing out. Its text grows with the notes' text size.

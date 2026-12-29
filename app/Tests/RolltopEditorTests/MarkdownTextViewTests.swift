@@ -10,7 +10,7 @@ import Testing
         let textView = MarkdownTextView(usingTextLayoutManager: true)
         textView.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
         textView.configure(style: .standard)
-        textView.string = text
+        textView.markdown = text
         return textView
     }
 
@@ -34,50 +34,51 @@ import Testing
     }
 
     @Test func givesItsTextAlsoWithHalfAnEmoji() {
-        let textView = makeTextView("")
         let half = NSString(characters: [0x61, 0xD83D, 0x62], length: 3)
-        textView.textStorage?.replaceCharacters(in: NSRange(location: 0, length: 0), with: half as String)
+        let textView = makeTextView(half as String)
         #expect(textView.nativeText == "a\u{FFFD}b")
     }
 
-    @Test func stylesWhileKeepingTheSource() {
-        let textView = makeTextView("# Title\n**bold** [l](https://x.com)")
-        #expect(textView.string == "# Title\n**bold** [l](https://x.com)")
-        let style = EditorStyle.standard
-        #expect(font(textView, at: 3)?.pointSize == style.headingFont(level: 1).pointSize)
-        #expect(font(textView, at: 10)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
-        #expect(color(textView, at: 8) == style.syntaxColor)
-        #expect(textView.textStorage?.attribute(.markdownLinkDestination, at: 18, effectiveRange: nil) as? String == "https://x.com")
+    private func attribute(_ key: NSAttributedString.Key, of part: String, in textView: MarkdownTextView) -> Any? {
+        textView.textStorage?.attribute(key, at: (textView.string as NSString).range(of: part).location, effectiveRange: nil)
+    }
 
-        // Typing restyles the edited line.
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
-        textView.insertText("#", replacementRange: textView.selectedRange())
-        #expect(font(textView, at: 4)?.pointSize == style.headingFont(level: 2).pointSize)
+    @Test func showsFormattingInsteadOfMarks() throws {
+        let textView = makeTextView("# Title\n**bold** *it* `code` [l](https://x.com)\n> quote\n- item\n3. three\n---\n```\ncode\n```\n\\# text")
+        #expect(textView.string == "Title\nbold it code l\nquote\nitem\nthree\n\ncode\n# text")
+        let style = EditorStyle.standard
+        #expect(font(textView, at: 0)?.pointSize == style.headingFont(level: 1).pointSize)
+        #expect(font(textView, at: 6)?.fontDescriptor.symbolicTraits.contains(.bold) == true)
+        #expect(attribute(.markdownLinkDestination, of: "l\n", in: textView) as? String == "https://x.com")
+        #expect(attribute(.backgroundColor, of: "code l", in: textView) as? NSColor == style.codeBackgroundColor)
+        func decoration(of part: String) -> RowDecoration? { attribute(.rowDecoration, of: part, in: textView) as? RowDecoration }
+        #expect(decoration(of: "quote")?.quoteDepth == 1)
+        if case .marker("•", _)? = decoration(of: "item")?.kind {} else { Issue.record("no bullet") }
+        if case .marker("3.", _)? = decoration(of: "three")?.kind {} else { Issue.record("no number") }
+        if case .rule? = decoration(of: "\ncode")?.kind {} else { Issue.record("no rule") }
+        if case .code(true, true)? = decoration(of: "code\n#")?.kind {} else { Issue.record("no code") }
+        #expect(decoration(of: "# text") == nil)
+        // A row with a bullet is as far to the right as its text.
+        let indent = try #require(attribute(.paragraphStyle, of: "item", in: textView) as? NSParagraphStyle)
+        #expect(indent.headIndent > 10 && indent.firstLineHeadIndent == indent.headIndent)
     }
 
     @Test func underlinedTextAndLinksHaveDifferentLines() {
         // Underlined, a link, an underlined link, and a link with underlined text.
-        let textView = makeTextView("<u>a</u> [b](u) <u>[c](u)</u> [<u>d</u>](u)")
+        let textView = makeTextView("<u>a</u> [b](u) <u>[c](u)</u> [<u>d</u>](u) e")
+        #expect(textView.string == "a b c d e")
         let style = EditorStyle.standard
         func line(under letter: String) -> (style: Int?, color: NSColor?) {
-            let index = (textView.string as NSString).range(of: letter).location
-            let attributes = textView.textStorage?.attributes(at: index, effectiveRange: nil) ?? [:]
-            return (attributes[.underlineStyle] as? Int, attributes[.underlineColor] as? NSColor)
+            (attribute(.underlineStyle, of: letter, in: textView) as? Int, attribute(.underlineColor, of: letter, in: textView) as? NSColor)
         }
         let single = NSUnderlineStyle.single.rawValue
         #expect(line(under: "a") == (single, nil))
         #expect(line(under: "b") == (single, style.linkUnderlineColor))
         #expect(line(under: "c") == (single, nil))
         #expect(line(under: "d") == (single, nil))
-        #expect(line(under: "<u>") == (nil, nil))
-        #expect(line(under: "](u)") == (nil, nil))
-        #expect(color(textView, at: 0) == style.syntaxColor)
-        #expect(color(textView, at: 3) == style.textColor)
-
-        // Breaking a tag takes the line away.
-        textView.insertText("", replacementRange: NSRange(location: 0, length: 1))
-        #expect(textView.string.hasPrefix("u>a</u>"))
-        #expect(textView.textStorage?.attribute(.underlineStyle, at: 2, effectiveRange: nil) == nil)
+        #expect(line(under: "e") == (nil, nil))
+        #expect(color(textView, at: 0) == style.textColor)
+        #expect(color(textView, at: 2) == style.linkColor)
     }
 
     @Test func centresAReadableColumn() {
@@ -92,10 +93,11 @@ import Testing
         let textView = makeTextView("hello world")
         textView.setSelectedRange(NSRange(location: 6, length: 5))
         textView.perform(.bold)
-        #expect(textView.string == "hello **world**")
-        #expect(textView.selectedRange() == NSRange(location: 8, length: 5))
+        #expect(textView.markdown == "hello **world**")
+        #expect(textView.string == "hello world")
+        #expect(textView.selectedRange() == NSRange(location: 6, length: 5))
         textView.perform(.heading(2))
-        #expect(textView.string == "## hello **world**")
+        #expect(textView.markdown == "## hello **world**")
     }
 
     @Test func undoAndRedoUpdateTheBinding() throws {
@@ -120,15 +122,6 @@ import Testing
         #expect(saved == "**one**")
     }
 
-    @Test func enterContinuesLists() {
-        let textView = makeTextView("- one")
-        textView.setSelectedRange(NSRange(location: 5, length: 0))
-        textView.insertNewline(nil)
-        #expect(textView.string == "- one\n- ")
-        textView.insertNewline(nil)
-        #expect(textView.string == "- one\n")
-    }
-
     @Test func pastesRichTextAsMarkdown() throws {
         let textView = makeTextView("x ")
         textView.setSelectedRange(NSRange(location: 2, length: 0))
@@ -142,7 +135,7 @@ import Testing
         pasteboard.setString("plain strong", forType: .string)
 
         #expect(textView.readSelection(from: pasteboard, type: .rtf))
-        #expect(textView.string == "x plain **strong**")
+        #expect(textView.markdown == "x plain **strong**")
     }
 
     @Test func refusesImages() throws {
@@ -156,10 +149,6 @@ import Testing
         #expect(pasteboard.availableType(from: textView.readablePasteboardTypes) == nil)
         #expect(!textView.readSelection(from: pasteboard, type: .tiff))
         #expect(textView.string == "x")
-    }
-
-    @Test func copiesOnlyTheSource() {
-        #expect(makeTextView("").writablePasteboardTypes == [.string])
     }
 
     @Test func shortcuts() {

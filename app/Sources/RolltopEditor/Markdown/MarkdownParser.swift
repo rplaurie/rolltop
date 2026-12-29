@@ -1,6 +1,7 @@
 import Foundation
 
-/// Parses Rolltop's Markdown subset into lines with block and inline structure.
+/// Parses Rolltop's Markdown subset into lines with block and inline structure. Doesn't look
+/// for fenced blocks of code: `MarkdownDocument` does.
 ///
 /// Emphasis follows the CommonMark delimiter rules (flanking, the rule of
 /// three, `_` not matching inside words), but only within one line. As in
@@ -50,39 +51,65 @@ public enum MarkdownParser {
     }
 
     static func parseLine(_ text: NSString, _ range: NSRange, limit: Int = longestStyledLine) -> MarkdownLine {
-        let block: MarkdownLine.Block
-        let contentStart: Int
-        if let heading = parseHeading(text, range) {
-            block = .heading(heading)
-            contentStart = heading.content.location
-        } else if let item = parseListItem(text, range) {
-            block = .listItem(item)
-            contentStart = item.content.location
-        } else {
-            block = .paragraph
-            contentStart = range.location
+        let (quote, quoteDepth) = parseQuote(text, range)
+        let rest = NSRange(location: NSMaxRange(quote), length: NSMaxRange(range) - NSMaxRange(quote))
+        var line = MarkdownLine(range: range, quote: quote, quoteDepth: quoteDepth, block: .paragraph, inlines: [])
+        if let heading = parseHeading(text, rest) {
+            line.block = .heading(heading)
+        } else if isRule(text, rest) {
+            line.block = .rule
+        } else if let item = parseListItem(text, rest) {
+            line.block = .listItem(item)
         }
-        let content = NSRange(location: contentStart, length: NSMaxRange(range) - contentStart)
-        guard range.length <= limit else { return MarkdownLine(range: range, block: block, inlines: []) }
-        var inlineParser = InlineParser(text: text, range: content)
-        return MarkdownLine(range: range, block: block, inlines: inlineParser.parse())
+        guard range.length <= limit else { return line }
+        var inlineParser = InlineParser(text: text, range: line.contentRange)
+        line.inlines = inlineParser.parse()
+        return line
     }
 
     // MARK: - Blocks
 
+    // Exactly one space or tab after a mark belongs to it. More of them are text, or a space
+    // that is typed at the start of an item would be nowhere to be seen.
+
+    /// The space after `>` can be missing. What the user types never lacks it: without one, it's
+    /// stored as text.
+    private static func parseQuote(_ text: NSString, _ range: NSRange) -> (range: NSRange, depth: Int) {
+        let end = NSMaxRange(range)
+        var index = range.location, depth = 0
+        while index < end, text.character(at: index) == Char.greaterThan {
+            index += 1
+            depth += 1
+            if index < end, Char.isSpaceOrTab(text.character(at: index)) { index += 1 }
+        }
+        return (NSRange(location: range.location, length: index - range.location), depth)
+    }
+
     private static func parseHeading(_ text: NSString, _ range: NSRange) -> MarkdownHeading? {
         let end = NSMaxRange(range)
         var index = range.location
-        while index < end, text.character(at: index) == Char.hash { index += 1 }
+        while index < end, index - range.location < 7, text.character(at: index) == Char.hash { index += 1 }
         let level = index - range.location
-        guard (1...3).contains(level) else { return nil }
-        guard index == end || Char.isSpaceOrTab(text.character(at: index)) else { return nil }
-        while index < end, Char.isSpaceOrTab(text.character(at: index)) { index += 1 }
+        guard (1...6).contains(level), index < end, Char.isSpaceOrTab(text.character(at: index)) else { return nil }
+        index += 1
         return MarkdownHeading(
             level: level,
             marker: NSRange(location: range.location, length: index - range.location),
             content: NSRange(location: index, length: end - index)
         )
+    }
+
+    /// Three or more of the same mark, and nothing else but spaces.
+    private static func isRule(_ text: NSString, _ range: NSRange) -> Bool {
+        var mark: unichar?, count = 0
+        for index in range.location..<NSMaxRange(range) {
+            let c = text.character(at: index)
+            if Char.isSpaceOrTab(c) { continue }
+            guard c == mark || mark == nil && (c == Char.hyphen || c == Char.asterisk || c == Char.underscore) else { return false }
+            mark = c
+            count += 1
+        }
+        return count >= 3
     }
 
     private static func parseListItem(_ text: NSString, _ range: NSRange) -> MarkdownListItem? {
@@ -109,7 +136,7 @@ public enum MarkdownParser {
         }
         let markerEnd = index
         guard index < end, Char.isSpaceOrTab(text.character(at: index)) else { return nil }
-        while index < end, Char.isSpaceOrTab(text.character(at: index)) { index += 1 }
+        index += 1
 
         return MarkdownListItem(
             kind: kind,
@@ -118,6 +145,38 @@ public enum MarkdownParser {
             prefix: NSRange(location: range.location, length: index - range.location),
             content: NSRange(location: index, length: end - index)
         )
+    }
+
+    /// The marks that start or end a block of code: at least three backticks or tildes.
+    struct Fence: Equatable {
+        var character: unichar
+        var count: Int
+        /// Whether something follows them, such as the name of a language. Then they can't end a block.
+        var hasInfo: Bool
+
+        func closes(_ opening: Fence) -> Bool { character == opening.character && count >= opening.count && !hasInfo }
+    }
+
+    /// `characters` gives the units of the line.
+    static func fence(length: Int, _ character: (Int) -> unichar) -> Fence? {
+        var start = 0
+        while start < length, Char.isSpaceOrTab(character(start)) { start += 1 }
+        guard length - start >= 3 else { return nil }
+        let mark = character(start)
+        guard mark == Char.backtick || mark == Char.tilde else { return nil }
+        var index = start
+        while index < length, character(index) == mark { index += 1 }
+        let count = index - start
+        guard count >= 3 else { return nil }
+        var hasInfo = false
+        while index < length {
+            let c = character(index)
+            // Otherwise it's `code` in a line of text.
+            if mark == Char.backtick, c == Char.backtick { return nil }
+            if !Char.isSpaceOrTab(c) { hasInfo = true }
+            index += 1
+        }
+        return Fence(character: mark, count: count, hasInfo: hasInfo)
     }
 }
 
@@ -150,6 +209,8 @@ private struct InlineParser {
 
     private struct Bracket {
         var position: Int
+        /// Whether a `!` before it makes it an image.
+        var isImage: Bool
         /// The number of delimiters before this bracket.
         var delimiterBottom: Int
         /// The number of underline tags before this bracket.
@@ -163,6 +224,10 @@ private struct InlineParser {
     private var tags: [(range: NSRange, isClosing: Bool)] = []
     private var brackets: [Bracket] = []
     private var inlines: [MarkdownInline] = []
+    /// Where runs of backticks start, for each length. Made for the first backtick.
+    private var backticks: [Int: [Int]]?
+    /// How many of each length are behind the place where the parser is.
+    private var usedBackticks: [Int: Int] = [:]
 
     init(text: NSString, range: NSRange) {
         self.range = range
@@ -180,7 +245,9 @@ private struct InlineParser {
 
     mutating func parse() -> [MarkdownInline] {
         var index = range.location
+        var hasImageMark = false
         while let c = char(index) {
+            defer { hasImageMark = c == Char.exclamation }
             switch c {
             case Char.backslash:
                 if let next = char(index + 1), Char.isASCIIPunctuation(next) {
@@ -191,8 +258,12 @@ private struct InlineParser {
                 }
             case Char.asterisk, Char.underscore:
                 index = scanDelimiterRun(at: index, character: c)
+            case Char.backtick:
+                index = scanCode(at: index)
             case Char.openBracket:
-                brackets.append(Bracket(position: index, delimiterBottom: delimiters.count, tagBottom: tags.count))
+                brackets.append(Bracket(
+                    position: index, isImage: hasImageMark, delimiterBottom: delimiters.count, tagBottom: tags.count
+                ))
                 index += 1
             case Char.closeBracket:
                 index = closeBracket(at: index)
@@ -244,9 +315,52 @@ private struct InlineParser {
         return index
     }
 
+    /// Code goes up to the next run of as many backticks. Without one, the backticks are text.
+    private mutating func scanCode(at start: Int) -> Int {
+        var contentStart = start
+        while char(contentStart) == Char.backtick { contentStart += 1 }
+        let count = contentStart - start
+        guard let closing = nextBackticks(count, from: contentStart) else { return contentStart }
+        var content = contentStart..<closing
+        // A space on both sides sets off backticks in the code.
+        if content.count > 2, char(content.lowerBound) == Char.space, char(content.upperBound - 1) == Char.space,
+           content.contains(where: { char($0) != Char.space }) {
+            content = content.lowerBound + 1..<content.upperBound - 1
+        }
+        inlines.append(.code(MarkdownCode(
+            opening: NSRange(location: start, length: content.lowerBound - start),
+            content: NSRange(content),
+            closing: NSRange(location: content.upperBound, length: closing + count - content.upperBound)
+        )))
+        return closing + count
+    }
+
+    private mutating func nextBackticks(_ count: Int, from start: Int) -> Int? {
+        if backticks == nil {
+            var found: [Int: [Int]] = [:]
+            var index = start
+            while let c = char(index) {
+                guard c == Char.backtick else {
+                    index += 1
+                    continue
+                }
+                let run = index
+                while char(index) == Char.backtick { index += 1 }
+                found[index - run, default: []].append(run)
+            }
+            backticks = found
+        }
+        guard let runs = backticks?[count] else { return nil }
+        // The parser only goes forward, so each run is passed once.
+        var used = usedBackticks[count] ?? 0
+        while used < runs.count, runs[used] < start { used += 1 }
+        usedBackticks[count] = used
+        return used < runs.count ? runs[used] : nil
+    }
+
     private mutating func closeBracket(at index: Int) -> Int {
         guard let opener = brackets.popLast() else { return index + 1 }
-        guard char(index + 1) == Char.openParen,
+        guard char(index + 1) == Char.openParen, index > opener.position + 1,
               let tail = parseLinkTail(from: index + 2)
         else { return index + 1 }
 
@@ -257,8 +371,9 @@ private struct InlineParser {
         // Links don't nest: earlier `[` can no longer start a link.
         brackets.removeAll(keepingCapacity: true)
 
+        let opening = opener.isImage ? opener.position - 1 : opener.position
         inlines.append(.link(MarkdownLink(
-            opening: NSRange(location: opener.position, length: 1),
+            opening: NSRange(location: opening, length: opener.position + 1 - opening),
             text: NSRange(location: opener.position + 1, length: index - opener.position - 1),
             closing: NSRange(location: index, length: tail.end - index),
             destinationRange: tail.destinationRange,
@@ -357,6 +472,7 @@ private struct InlineParser {
                 openings.append(tag.range)
             } else if let opening = openings.popLast() {
                 let start = NSMaxRange(opening)
+                guard start < tag.range.location else { continue }
                 inlines.append(.underline(MarkdownUnderline(
                     opening: opening,
                     content: NSRange(location: start, length: tag.range.location - start),
@@ -419,6 +535,7 @@ private extension MarkdownInline {
         case .emphasis(let emphasis): return emphasis.range
         case .underline(let underline): return underline.range
         case .link(let link): return link.range
+        case .code(let code): return code.range
         case .escape(let range): return range
         }
     }
@@ -442,11 +559,17 @@ enum Char {
     static let greaterThan = unichar(UInt8(ascii: ">"))
     static let doubleQuote = unichar(UInt8(ascii: "\""))
     static let singleQuote = unichar(UInt8(ascii: "'"))
+    static let backtick = unichar(UInt8(ascii: "`"))
+    static let tilde = unichar(UInt8(ascii: "~"))
+    static let exclamation = unichar(UInt8(ascii: "!"))
     static let slash = unichar(UInt8(ascii: "/"))
     static let lowercaseU = unichar(UInt8(ascii: "u"))
     static let uppercaseU = unichar(UInt8(ascii: "U"))
     static let space = unichar(UInt8(ascii: " "))
     static let tab = unichar(UInt8(ascii: "\t"))
+    static let lineFeed: unichar = 0x0A
+    static let carriageReturn: unichar = 0x0D
+    static let paragraphSeparator: unichar = 0x2029
 
     static func isSpaceOrTab(_ c: unichar) -> Bool { c == space || c == tab }
 

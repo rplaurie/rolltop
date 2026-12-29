@@ -6,12 +6,12 @@ import AppKit
 enum PasteboardMarkdown {
     /// The types the editor accepts, in order of preference. No image or file
     /// types, so images can't be pasted or dropped.
-    static let readableTypes: [NSPasteboard.PasteboardType] = [.rtf, .rtfd, .html, .string]
+    static let readableTypes: [NSPasteboard.PasteboardType] = [.markdown, .rtf, .rtfd, .html, .string]
 
     /// The Markdown to insert for `type`, or nil when there's nothing usable.
     static func markdown(from pasteboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> String? {
-        if type == .string {
-            return pasteboard.string(forType: .string).flatMap(nonEmpty)
+        if type == .string || type == .markdown {
+            return pasteboard.string(forType: type).flatMap(nonEmpty)
         }
         // RTF needs no network access, so prefer it to HTML.
         let attributed: NSAttributedString?

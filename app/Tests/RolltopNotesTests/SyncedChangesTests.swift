@@ -90,7 +90,7 @@ import Testing
         let (id, textView) = try open("# Title\none two\nthree")
         select("two")
         try sync { try write("# New Title\nzero\none two\nthree", to: id) }
-        #expect(textView.string == "# New Title\nzero\none two\nthree")
+        #expect(textView.markdown == "# New Title\nzero\none two\nthree")
         settle()
         #expect(controller.textView === textView)
         #expect((textView.string as NSString).substring(with: textView.selectedRange()) == "two")
@@ -119,7 +119,7 @@ import Testing
         settle()
         textView.undoManager?.undo()
         #expect(model.text == "# Title\none")
-        #expect(textView.string == model.text)
+        #expect(textView.markdown == model.text)
         #expect(model.save())
         #expect(try vault.body(id) == "# Title\none")
         while textView.undoManager?.canRedo == true { textView.undoManager?.redo() }
@@ -131,7 +131,7 @@ import Testing
         select("one")
         type("typed")
         try sync { try write("# Title\nsynced", to: id) }
-        #expect(textView.string == "# Title\ntyped")
+        #expect(textView.markdown == "# Title\ntyped")
         #expect(try vault.body(id) == "# Title\ntyped")
         #expect(try copies(of: id) == ["# Title\nsynced"])
         // The list has the copy, and the user goes on.
@@ -144,7 +144,7 @@ import Testing
         #expect(try vault.body(id) == "# Title\ntyped!")
         #expect(try copies(of: id).count == 1)
         textView.undoManager?.undo()
-        #expect(textView.string != "# Title\ntyped!")
+        #expect(textView.markdown != "# Title\ntyped!")
     }
 
     /// The vault has changed, but the main thread doesn't know yet.
@@ -188,7 +188,7 @@ import Testing
     @Test(arguments: [true, false])
     func whileACharacterIsTypedInSeveralSteps(isFinished: Bool) throws {
         let (id, textView) = try open("# Title\ncaf")
-        textView.setSelectedRange(NSRange(location: 11, length: 0))
+        textView.setSelectedRange(NSRange(location: 9, length: 0))
         let anywhere = NSRange(location: NSNotFound, length: 0)
         textView.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: anywhere)
         // Autosave comes first, so there is nothing unsaved.
@@ -201,13 +201,13 @@ import Testing
         if isFinished {
             textView.insertText("é", replacementRange: anywhere)
             scheduler.advance(by: .seconds(1))
-            #expect(textView.string == "# Title\ncafé")
+            #expect(textView.markdown == "# Title\ncafé")
             #expect(try vault.body(id) == "# Title\ncafé")
             #expect(try copies(of: id) == ["# Title\nsynced"])
         } else {
             textView.unmarkText()
             scheduler.advance(by: .seconds(1))
-            #expect(textView.string == model.text)
+            #expect(textView.markdown == model.text)
             let all = try [vault.body(id)] + copies(of: id)
             #expect(all.contains("# Title\nsynced"))
         }
@@ -220,9 +220,9 @@ import Testing
         model.openNote(other)
         try sync { try write("# Other\nsynced", to: other) }
         // A last key in the old editor must not reach any note.
-        oldEditor.insertText("x", replacementRange: NSRange(location: 2, length: 0))
+        oldEditor.insertText("x", replacementRange: NSRange(location: 0, length: 0))
         settle()
-        #expect(controller.textView?.string == "# Other\nsynced")
+        #expect(controller.textView?.markdown == "# Other\nsynced")
         scheduler.advance(by: .seconds(10))
         #expect(try vault.body(id) == "# Title\none")
         #expect(try vault.body(other) == "# Other\nsynced")
@@ -264,7 +264,7 @@ import Testing
         settle()
         #expect(model.isOpenNoteDeleted)
         #expect(model.notes.isEmpty)
-        #expect(textView.string == "# Title\none")
+        #expect(textView.markdown == "# Title\none")
         // Neither a save nor a command on it does harm.
         #expect(model.save())
         model.requestDeletion(of: id)

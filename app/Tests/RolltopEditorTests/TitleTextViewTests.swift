@@ -36,7 +36,7 @@ import Testing
 
         var saved: String { document.text }
         var changes: Int { document.changes }
-        var text: String { textView.string }
+        var text: String { textView.markdown }
         var caret: Int? { textView.selectedRange().length == 0 ? textView.selectedRange().location : nil }
 
         func select(_ location: Int, _ length: Int = 0) {
@@ -103,17 +103,17 @@ import Testing
     @Test func aNewNoteStartsInAnEmptyTitle() throws {
         let editor = try Editor("")
         #expect(editor.text == "# ")
-        #expect(editor.caret == 2)
+        #expect(editor.caret == 0)
         #expect(editor.window.firstResponder === editor.textView)
         #expect(editor.font(at: 0) == titleFont)
         #expect(editor.changes == 0)
 
-        let emptyCaret = editor.caretRect(at: 2)
+        let emptyCaret = editor.caretRect(at: 0)
         editor.type("T")
         #expect(editor.saved == "# T")
-        #expect(editor.font(at: 2) == titleFont)
-        #expect(editor.caretRect(at: 2).minY == emptyCaret.minY)
-        #expect(editor.caretRect(at: 2).height == emptyCaret.height)
+        #expect(editor.font(at: 0) == titleFont)
+        #expect(editor.caretRect(at: 0).minY == emptyCaret.minY)
+        #expect(editor.caretRect(at: 0).height == emptyCaret.height)
         #expect(emptyCaret.height > EditorStyle.standard.textSize * EditorStyle.standard.lineHeight)
     }
 
@@ -128,7 +128,7 @@ import Testing
         #expect(editor.changes == 0)
         #expect(editor.saved == "- Old\nBody")
 
-        editor.select(10)
+        editor.select(8)
         editor.type("!")
         #expect(editor.saved == "# Old\nBody!")
     }
@@ -139,19 +139,19 @@ import Testing
         let editor = try Editor("")
         editor.type("Title")
         editor.press(enter)
-        let emptyLine = editor.caretRect(at: 8)
+        let emptyLine = editor.caretRect(at: 6)
         editor.type("b")
         #expect(editor.saved == "# Title\nb")
-        #expect(editor.font(at: 8) == EditorStyle.standard.bodyFont)
+        #expect(editor.font(at: 6) == EditorStyle.standard.bodyFont)
         // The caret doesn't jump when the first letter comes.
-        let typedLine = editor.caretRect(at: 8)
+        let typedLine = editor.caretRect(at: 6)
         #expect(emptyLine.minY == typedLine.minY)
         #expect(emptyLine.height == typedLine.height)
     }
 
     @Test func enterInTheTitleSplitsIt() throws {
         let editor = try Editor("# Title")
-        editor.select(4)
+        editor.select(2)
         editor.press(enter)
         #expect(editor.text == "# Ti\ntle")
         expectOneUndoStep(editor, from: "# Title")
@@ -160,33 +160,29 @@ import Testing
         #expect(editor.text == "# \nTi\ntle")
     }
 
-    @Test func theCaretStaysAfterTheMark() throws {
+    @Test func theCaretGoesOnlyWhereTextIs() throws {
         let editor = try Editor("# Title\nBody")
-        for location in 0...2 {
-            editor.select(location)
-            #expect(editor.caret == 2)
-        }
-        editor.press(#selector(NSResponder.moveLeft(_:)))
-        #expect(editor.caret == 2)
+        editor.select(1)
+        for _ in 0..<2 { editor.press(#selector(NSResponder.moveLeft(_:))) }
+        #expect(editor.caret == 0)
         editor.press(#selector(NSResponder.moveRight(_:)))
-        #expect(editor.caret == 3)
+        #expect(editor.caret == 1)
         editor.press(#selector(NSResponder.moveToBeginningOfLine(_:)))
-        #expect(editor.caret == 2)
-        editor.select(8)
+        #expect(editor.caret == 0)
+        editor.select(6)
         editor.press(#selector(NSResponder.moveUp(_:)))
-        #expect(editor.caret == 2)
-        // The mark can be selected, to copy the whole note.
+        #expect(editor.caret == 0)
         editor.press(#selector(NSResponder.selectAll(_:)))
-        #expect(editor.textView.selectedRange() == NSRange(location: 0, length: 12))
+        #expect(editor.textView.selectedRange() == NSRange(location: 0, length: 10))
     }
 
     @Test func typingOverEverythingKeepsTheTitle() throws {
         let editor = try Editor("# Title\nBody")
-        editor.select(0, 12)
+        editor.select(0, 10)
         editor.type("- x")
         #expect(editor.saved == "# - x")
-        #expect(editor.font(at: 4) == titleFont)
-        #expect(editor.caret == 5)
+        #expect(editor.font(at: 2) == titleFont)
+        #expect(editor.caret == 3)
         expectOneUndoStep(editor, from: "# Title\nBody")
     }
 
@@ -203,10 +199,11 @@ import Testing
 
     @Test func deletingStopsAtTheMark() throws {
         let editor = try Editor("# ab")
-        editor.select(4)
+        editor.select(2)
         for _ in 0..<4 { editor.press(backspace) }
         #expect(editor.saved == "# ")
-        #expect(editor.caret == 2)
+        #expect(editor.caret == 0)
+        editor.type("c")
         #expect(editor.font(at: 0) == titleFont)
         while editor.textView.undoManager?.canUndo == true { editor.undo() }
         #expect(editor.text == "# ab")
@@ -217,12 +214,12 @@ import Testing
         #selector(NSText.delete(_:)), #selector(NSResponder.deleteWordBackward(_:)),
     ])
     func deletingASelectionKeepsTheMark(selector: Selector) throws {
-        for (range, expected) in [(NSRange(location: 0, length: 12), "# "), (NSRange(location: 1, length: 9), "# dy")] {
+        for (range, expected) in [(NSRange(location: 0, length: 10), "# "), (NSRange(location: 0, length: 8), "# dy")] {
             let editor = try Editor("# Title\nBody")
             editor.select(range.location, range.length)
             editor.event { NSApplication.shared.sendAction(selector, to: editor.textView, from: nil) }
             #expect(editor.saved == expected)
-            #expect(editor.caret == 2)
+            #expect(editor.caret == 0)
             expectOneUndoStep(editor, from: "# Title\nBody")
         }
     }
@@ -230,7 +227,7 @@ import Testing
     @Test func deletingToTheStartOfTheLineKeepsTheMark() throws {
         for selector in [#selector(NSResponder.deleteToBeginningOfLine(_:)), #selector(NSResponder.deleteWordBackward(_:))] {
             let editor = try Editor("# Title\nBody")
-            editor.select(7)
+            editor.select(5)
             editor.press(selector)
             #expect(editor.saved == "# \nBody")
             expectOneUndoStep(editor, from: "# Title\nBody")
@@ -239,11 +236,13 @@ import Testing
 
     @Test func joiningTheFirstBodyLineKeepsTheTitle() throws {
         let editor = try Editor("# Title\n- one")
-        editor.select(8)
+        editor.select(6)
         editor.press(backspace)
-        #expect(editor.saved == "# Title- one")
-        #expect(editor.font(at: 9) == titleFont)
+        #expect(editor.saved == "# Title\none")
         expectOneUndoStep(editor, from: "# Title\n- one")
+        editor.press(backspace)
+        #expect(editor.saved == "# Titleone")
+        #expect(editor.font(at: 7) == titleFont)
     }
 
     // MARK: Pasting
@@ -251,18 +250,18 @@ import Testing
     @Test func pastingOverTheTitle() throws {
         for (pasted, expected) in [("Plain", "# Plain\nBody"), ("## Two\n- x", "# Two\n- x\nBody"), ("- a\n- b", "# a\n- b\nBody")] {
             let editor = try Editor("# Title\nBody")
-            editor.select(0, 7)
+            editor.select(0, 5)
             editor.paste(pasted)
             #expect(editor.saved == expected)
-            #expect(editor.font(at: 2) == titleFont)
-            #expect(editor.caret == (expected as NSString).length - 5)
+            #expect(editor.font(at: 0) == titleFont)
+            #expect(editor.caret == editor.textView.document.shownLength - 5)
             expectOneUndoStep(editor, from: "# Title\nBody")
         }
     }
 
     @Test func pastingOverEverythingAndIntoANewNote() throws {
         let editor = try Editor("# Title\nBody")
-        editor.select(0, 12)
+        editor.select(0, 10)
         editor.paste("one\ntwo")
         #expect(editor.saved == "# one\ntwo")
         expectOneUndoStep(editor, from: "# Title\nBody")
@@ -274,30 +273,37 @@ import Testing
     }
 
     @Test func replacingAllSkipsTheMark() throws {
-        let editor = try Editor("# a # b\n# c")
-        let ranges = [0, 4, 8].map { NSValue(range: NSRange(location: $0, length: 1)) }
+        let editor = try Editor("# a # b\n# c\n**#** #")
+        let text = editor.textView
+        #expect(text.string == "a # b\nc\n# #")
+        let ranges = [2, 8, 10].map { NSValue(range: NSRange(location: $0, length: 1)) }
         // As the find bar does it.
         editor.event {
-            if editor.textView.shouldChangeText(inRanges: ranges, replacementStrings: ["+", "+", "+"]) { Issue.record("allowed") }
+            guard text.shouldChangeText(inRanges: ranges, replacementStrings: ["++", "", "*"]) else { return }
+            for (range, string) in zip(ranges, ["++", "", "*"]).reversed() {
+                text.textStorage?.replaceCharacters(in: range.rangeValue, with: string)
+            }
+            text.didChangeText()
         }
-        #expect(editor.saved == "# a + b\n+ c")
-        expectOneUndoStep(editor, from: "# a # b\n# c")
+        #expect(text.string == "a ++ b\nc\n *")
+        #expect(editor.saved.hasPrefix("# a ++ b\n# c\n *"))
+        expectOneUndoStep(editor, from: "# a # b\n# c\n**#** #")
     }
 
     // MARK: Commands
 
     @Test func formattingCommandsKeepTheTitle() throws {
         let editor = try Editor("# Title\none")
-        editor.select(4)
+        editor.select(2)
         for command in [EditorCommand.heading(0), .heading(1), .heading(2), .heading(3), .bulletList, .numberedList] {
             editor.event { editor.textView.perform(command) }
             #expect(editor.text == "# Title\none")
         }
-        editor.select(0, 11)
+        editor.select(0, 9)
         editor.event { editor.textView.perform(.numberedList) }
         #expect(editor.saved == "# Title\n1. one")
         expectOneUndoStep(editor, from: "# Title\none")
-        editor.select(0, 7)
+        editor.select(0, 5)
         editor.event { editor.textView.perform(.bold) }
         #expect(editor.saved == "# **Title**\n1. one")
     }
@@ -305,20 +311,20 @@ import Testing
     // MARK: Input methods and emoji
 
     @Test func composingInTheTitle() throws {
-        for (start, selection) in [("", NSRange(location: 2, length: 0)), ("# Title\nBody", NSRange(location: 0, length: 12))] {
+        for (start, selection) in [("", NSRange(location: 0, length: 0)), ("# Title\nBody", NSRange(location: 0, length: 10))] {
             let editor = try Editor(start)
             let before = editor.text
             let none = NSRange(location: NSNotFound, length: 0)
             editor.select(selection.location, selection.length)
             editor.event { editor.textView.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0), replacementRange: none) }
-            #expect(editor.textView.markedRange() == NSRange(location: 2, length: 1))
+            #expect(editor.textView.markedRange() == NSRange(location: 0, length: 1))
             editor.event { editor.textView.setMarkedText("に", selectedRange: NSRange(location: 1, length: 0), replacementRange: none) }
             #expect(editor.text == "# に")
-            #expect(editor.textView.markedRange() == NSRange(location: 2, length: 1))
+            #expect(editor.textView.markedRange() == NSRange(location: 0, length: 1))
             editor.event { editor.textView.insertText("日", replacementRange: none) }
             #expect(!editor.textView.hasMarkedText())
             #expect(editor.saved == "# 日")
-            #expect(editor.caret == 3)
+            #expect(editor.caret == 1)
             #expect(editor.font(at: 0) == titleFont)
             while editor.textView.undoManager?.canUndo == true { editor.undo() }
             #expect(editor.text == before)
@@ -330,9 +336,9 @@ import Testing
         let none = NSRange(location: NSNotFound, length: 0)
         let end = NSRange(location: 2, length: 0)
         editor.event { editor.textView.setMarkedText("ni", selectedRange: end, replacementRange: none) }
-        editor.event { editor.textView.setMarkedText("にi", selectedRange: end, replacementRange: NSRange(location: 2, length: 2)) }
+        editor.event { editor.textView.setMarkedText("にi", selectedRange: end, replacementRange: NSRange(location: 0, length: 2)) }
         #expect(editor.text == "# にi")
-        #expect(editor.textView.markedRange() == NSRange(location: 2, length: 2))
+        #expect(editor.textView.markedRange() == NSRange(location: 0, length: 2))
     }
 
     @Test func cancellingACompositionLeavesAnEmptyTitle() throws {
@@ -341,21 +347,21 @@ import Testing
         editor.event { editor.textView.setMarkedText("n", selectedRange: NSRange(location: 1, length: 0), replacementRange: none) }
         editor.event { editor.textView.setMarkedText("", selectedRange: NSRange(location: 0, length: 0), replacementRange: none) }
         #expect(editor.text == "# ")
-        #expect(editor.caret == 2)
+        #expect(editor.caret == 0)
     }
 
     @Test func underlineWorksInTheTitle() throws {
         let editor = try Editor("# Title\nBody")
-        editor.select(0, 7)
+        editor.select(0, 5)
         editor.event { editor.textView.perform(.underline) }
         #expect(editor.saved == "# <u>Title</u>\nBody")
-        #expect(editor.textView.selectedRange() == NSRange(location: 5, length: 5))
-        #expect(editor.font(at: 5) == titleFont)
+        #expect(editor.textView.selectedRange() == NSRange(location: 0, length: 5))
+        #expect(editor.font(at: 0) == titleFont)
         expectOneUndoStep(editor, from: "# Title\nBody")
-        editor.select(6)
+        editor.select(1)
         editor.event { editor.textView.perform(.underline) }
         #expect(editor.saved == "# Title\nBody")
-        #expect(editor.caret == 3)
+        #expect(editor.caret == 1)
     }
 
     @Test func theEmojiPickerWorksInTheTitle() throws {

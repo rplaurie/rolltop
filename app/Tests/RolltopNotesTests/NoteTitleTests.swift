@@ -14,7 +14,9 @@ import Testing
         ("***Both***", "Both"),
         ("# <u>Under</u>lined **<U>bold</U>**", "Underlined bold"),
         ("[<u>site</u>](https://example.com)", "site"),
-        ("# <u></u>", ""),
+        ("# <u></u>", "<u></u>"),
+        ("# `code` and ![a picture](x.png)", "code and a picture"),
+        ("> quote", "quote"),
         ("<u>Unclosed <b>tag</b>", "<u>Unclosed <b>tag</b>"),
         (#"\<u>Escaped\</u>"#, "<u>Escaped</u>"),
         ("- item", "item"),
@@ -62,6 +64,11 @@ import Testing
         }
     }
 
+    @Test(arguments: ["*New*", "a_b_ `c`", "[x](y)", "<u>x</u>", "\\*", "#"])
+    func aTitleShowsAsItWasWritten(title: String) {
+        #expect(NoteTitle.title(of: NoteTitle.replacingTitle(of: "# **Old**\nBody", with: title)) == title)
+    }
+
     @Test(arguments: [
         ("", "New", "# New"),
         ("# \nBody", "New", "# New\nBody"),
@@ -70,8 +77,11 @@ import Testing
         ("\n## **Old** one\nBody", "New", "# New\nBody"),
         ("- Old\n- Other", "New", "# New\n- Other"),
         ("# Old", "- New", "# - New"),
+        // What the user writes in a title field isn't Markdown.
+        ("# Old", "2 * 3 * 4", "# 2 * 3 * 4"),
     ])
     func replacesTheTitle(body: String, title: String, expected: String) {
+        #expect(NoteTitle.title(of: expected) == title)
         #expect(NoteTitle.replacingTitle(of: body, with: title) == expected)
     }
 }

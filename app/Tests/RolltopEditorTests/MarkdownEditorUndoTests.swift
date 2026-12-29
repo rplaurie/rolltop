@@ -32,7 +32,7 @@ import Testing
         textView.insertText(" two", replacementRange: NSRange(location: 3, length: 0))
         #expect(document.text == "one two")
         textView.undoManager?.undo()
-        #expect(textView.string == "one")
+        #expect(textView.markdown == "one")
         #expect(document.text == "one")
         textView.undoManager?.redo()
         #expect(document.text == "one two")
@@ -53,7 +53,7 @@ import Testing
             let document = Document(before)
             let textView = try show(document, in: makeWindow())
             RunLoop.main.run(until: Date())
-            textView.setSelectedRange(NSRange(location: 0, length: (before as NSString).length))
+            textView.setSelectedRange(NSRange(location: 0, length: textView.document.shownLength))
             textView.perform(.underline)
             RunLoop.main.run(until: Date())
             #expect(document.text == after)
@@ -97,7 +97,7 @@ import Testing
         let undoManager = try #require(textView.undoManager)
         func font(at index: Int) -> NSFont? { textView.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont }
 
-        textView.insertText(" three", replacementRange: NSRange(location: 11, length: 0))
+        textView.insertText(" three", replacementRange: NSRange(location: 7, length: 0))
         textView.setSelectedRange(NSRange(location: 4, length: 3))
         RunLoop.main.run(until: Date())
         #expect(changes == 1)
@@ -112,8 +112,8 @@ import Testing
         RunLoop.main.run(until: Date())
         #expect(controller.textView === textView)
         #expect(font(at: 0) == EditorFont.plexMono.font(.regular, size: 22))
-        #expect(font(at: 6) == EditorFont.plexMono.font(.bold, size: 22))
-        #expect(textView.string == "one **two** three")
+        #expect(font(at: 5) == EditorFont.plexMono.font(.bold, size: 22))
+        #expect(textView.string == "one two three")
         #expect(textView.selectedRange() == NSRange(location: 4, length: 3))
         #expect(changes == 1)
 
@@ -122,8 +122,8 @@ import Testing
         #expect(document.text == "one **two**")
         #expect(!undoManager.canUndo)
         undoManager.redo()
-        #expect(document.text == "one **two** three")
+        #expect(document.text == "one **two three**")
         // Restored text gets the current font, not the one it was typed in.
-        #expect(font(at: 13) == EditorFont.plexMono.font(.regular, size: 22))
+        #expect(font(at: 9) == EditorFont.plexMono.font(.bold, size: 22))
     }
 }

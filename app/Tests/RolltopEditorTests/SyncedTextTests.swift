@@ -46,7 +46,7 @@ import Testing
         let editor = Editor("# Title\none two\nthree")
         editor.select("two")
         #expect(editor.sync("# New Title\nzero\none two\nthree\nfour") == .done)
-        #expect(editor.textView.string == editor.text)
+        #expect(editor.textView.markdown == editor.text)
         #expect(editor.selected == "two")
         #expect(editor.reports == 0)
         // Typing goes on where it was.
@@ -54,14 +54,27 @@ import Testing
         #expect(editor.text == "# New Title\nzero\none 2\nthree\nfour")
     }
 
+    /// The marks come and go around the selection, which is of what shows.
+    @Test func theSelectionStaysWithItsTextWhenMarksChange() {
+        let editor = Editor("# Title\n**one** two\n- three")
+        editor.select("two")
+        #expect(editor.sync("# **Title**\n> **one** two\n- three") == .done)
+        #expect(editor.textView.string == "Title\none two\nthree")
+        #expect(editor.selected == "two")
+        editor.select("three")
+        #expect(editor.sync("# **Title**\none *two*\n1. three") == .done)
+        #expect(editor.selected == "three")
+        #expect(editor.reports == 0)
+    }
+
     @Test func aTextWithoutAHeadingIsShownWithOne() {
         let editor = Editor("Title\none")
         #expect(editor.sync("Other\none") == .done)
-        #expect(editor.textView.string == "# Other\none")
+        #expect(editor.textView.markdown == "# Other\none")
         #expect(editor.text == "Other\none")
         #expect(editor.reports == 0)
         #expect(editor.sync("") == .done)
-        #expect(editor.textView.string == "# ")
+        #expect(editor.textView.markdown == "# ")
     }
 
     @Test func undoGoesBackThroughTheChangeAndTheTypingBeforeIt() throws {
@@ -71,14 +84,14 @@ import Testing
         editor.type("1")
         #expect(editor.sync("# Synced\nnew\n1") == .done)
         RunLoop.main.run(until: Date())
-        editor.textView.setSelectedRange(NSRange(location: (editor.text as NSString).length, length: 0))
+        editor.textView.setSelectedRange(NSRange(location: editor.textView.document.shownLength, length: 0))
         editor.type("!")
         var steps: [String] = []
         while undo.canUndo, steps.count < 10 {
             if undo.undoActionName == "Change from Another Mac" { steps.append("sync:") }
             undo.undo()
             RunLoop.main.run(until: Date())
-            #expect(editor.text == editor.textView.string)
+            #expect(editor.text == editor.textView.markdown)
             steps.append(editor.text)
         }
         #expect(steps == ["# Synced\nnew\n1", "sync:", "# Title\n1", "# Title\none"])
@@ -88,20 +101,20 @@ import Testing
 
     @Test func aCharacterInSeveralStepsIsLeftAlone() {
         let editor = Editor("# Title\ncaf")
-        editor.textView.setSelectedRange(NSRange(location: 11, length: 0))
+        editor.textView.setSelectedRange(NSRange(location: 9, length: 0))
         editor.textView.setMarkedText("´", selectedRange: NSRange(location: 1, length: 0), replacementRange: NSRange(location: NSNotFound, length: 0))
-        let before = editor.textView.string
+        let before = editor.textView.markdown
         #expect(editor.sync("# Title\nother") == .busy)
-        #expect(editor.textView.string == before)
+        #expect(editor.textView.markdown == before)
         editor.type("é")
-        #expect(editor.textView.string == "# Title\ncafé")
+        #expect(editor.textView.markdown == "# Title\ncafé")
         #expect(editor.sync("# Title\nother") == .done)
     }
 
     @Test func anotherTextIsNotReplaced() {
         let editor = Editor("# One")
         #expect(editor.controller.replaceText("# Two", with: "# Three") == .notShown)
-        #expect(editor.textView.string == "# One")
+        #expect(editor.textView.markdown == "# One")
         #expect(MarkdownEditorController().replaceText("", with: "x") == .notShown)
     }
 

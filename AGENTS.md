@@ -44,6 +44,7 @@ Run `scripts/test-performance.sh` after changing anything in `app/Sources` or `c
 
 **The editor**
 
+- The text view has only what shows, without marks. `MarkdownDocument` has the Markdown. Make every edit through it, and use its places (`sourcePlace`, `shownPlace`) to go from one to the other. Test new edits in `RandomEdits`.
 - Don't read, compare or search `NSTextView.string` as a Swift `String`. It is AppKit's, and Swift goes through it character by character. Use `MarkdownTextView.nativeText` with `isIdentical(to:)`, or the `NSString` for ranges.
 - Don't lay out the whole document (`ensureLayout(for: documentRange)`). Lay out what is visible.
 - Get fonts from `EditorFont`, which keeps them.

@@ -16,6 +16,13 @@ private func emphases(_ text: String) -> [MarkdownEmphasis] {
     }
 }
 
+/// What a part of a line can be, for compact assertions.
+private enum Part: Equatable {
+    case bold, italic, underline, code, link(destination: String)
+    /// Doesn't show.
+    case mark
+}
+
 private func underlined(_ text: String) -> [String] { covered(text, { $0 == .underline }) }
 
 private func links(_ text: String) -> [MarkdownLink] {
@@ -24,31 +31,73 @@ private func links(_ text: String) -> [MarkdownLink] {
     }
 }
 
-/// The text each span of a style covers, for compact assertions.
-private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool) -> [String] {
-    let string = text as NSString
-    return MarkdownParser.parse(text).flatMap(\.styleSpans).filter { match($0.style) }.map { string.substring(with: $0.range) }
+/// The source of each part of a kind.
+private func covered(_ text: String, _ match: (Part) -> Bool) -> [String] {
+    let parts = MarkdownParser.parse(text).flatMap(\.inlines).flatMap { inline -> [(Part, NSRange)] in
+        switch inline {
+        case .emphasis(let e): [(.mark, e.opening), (e.strong ? .bold : .italic, e.content), (.mark, e.closing)]
+        case .underline(let u): [(.mark, u.opening), (.underline, u.content), (.mark, u.closing)]
+        case .code(let c): [(.mark, c.opening), (.code, c.content), (.mark, c.closing)]
+        case .link(let l): [(.mark, l.opening), (.link(destination: l.destination), l.text), (.mark, l.closing)]
+        case .escape(let range): [(.mark, range)]
+        }
+    }
+    return parts.filter { match($0.0) }.map { (text as NSString).substring(with: $0.1) }
 }
 
 @Suite struct HeadingParsing {
-    @Test func levelsOneToThree() {
+    @Test func levels() {
         #expect(line("# One").heading == MarkdownHeading(level: 1, marker: r(0, 2), content: r(2, 3)))
         #expect(line("## Two").heading?.level == 2)
-        #expect(line("###   Three").heading == MarkdownHeading(level: 3, marker: r(0, 6), content: r(6, 5)))
-        #expect(line("#").heading == MarkdownHeading(level: 1, marker: r(0, 1), content: r(1, 0)))
+        #expect(line("###### Six").heading?.level == 6)
+        // Only one space is a mark. The others show, so that they can be deleted.
+        #expect(line("###   Three").heading == MarkdownHeading(level: 3, marker: r(0, 4), content: r(4, 7)))
+        #expect(line("# ").heading == MarkdownHeading(level: 1, marker: r(0, 2), content: r(2, 0)))
     }
 
-    @Test func otherLinesStayParagraphs() {
-        #expect(line("#### Four").block == .paragraph)
-        #expect(line("#hashtag").block == .paragraph)
-        #expect(line(" # indented").block == .paragraph)
+    @Test(arguments: ["#", "####### Seven", "#hashtag", " # indented", "\\# no"])
+    func otherLinesStayParagraphs(text: String) {
+        #expect(line(text).block == .paragraph)
+    }
+}
+
+@Suite struct QuoteAndRuleParsing {
+    @Test func quotes() {
+        #expect(line("> a").quote == r(0, 2))
+        #expect(line("> a").contentRange == r(2, 1))
+        #expect(line("> > a").quoteDepth == 2)
+        #expect(line("> ## a").heading?.level == 2)
+        #expect(line("> - a").listItem?.content == r(4, 1))
+        // Without a space, as other apps write it.
+        #expect(line(">a").contentRange == r(1, 1))
+        #expect(line(">").quoteDepth == 1)
+        #expect(line(">>  a").contentRange == r(3, 2))
+        #expect(line("a > b").quoteDepth == 0)
+        #expect(line("\\> a").quoteDepth == 0)
     }
 
-    @Test func styleSpans() {
-        let spans = line("## Hi *there*").styleSpans
-        #expect(spans.first == MarkdownStyleSpan(.heading(level: 2), r(0, 13)))
-        #expect(spans.contains(MarkdownStyleSpan(.syntax, r(0, 3))))
-        #expect(spans.contains(MarkdownStyleSpan(.italic, r(7, 5))))
+    @Test(arguments: ["---", "***", "___", "- - -", "-----", "> ---"])
+    func rules(text: String) {
+        #expect(line(text).block == .rule)
+    }
+
+    @Test(arguments: ["--", "-- -a", "**", "--- a", "-*-", "\\---"])
+    func notRules(text: String) {
+        #expect(line(text).block != .rule)
+    }
+}
+
+@Suite struct CodeParsing {
+    @Test func spans() {
+        #expect(covered("a `b` c", { $0 == .code }) == ["b"])
+        #expect(covered("``a ` b``", { $0 == .code }) == ["a ` b"])
+        #expect(covered("`a *b*`", { $0 == .italic }).isEmpty)
+        #expect(covered("*a `b*` c*", { $0 == .italic }) == ["a `b*` c"])
+        #expect(covered("`[a](u)`", { $0 == .link(destination: "u") }).isEmpty)
+    }
+
+    @Test func notCode() {
+        for text in ["`a", "``a`", "\\`a`", "`"] { #expect(covered(text, { $0 == .code }).isEmpty, "\(text)") }
     }
 }
 
@@ -82,13 +131,6 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
         #expect(line("1.no").block == .paragraph)
         #expect(line("**bold**").block == .paragraph)
     }
-
-    @Test func styleSpansHaveHangingIndentAndDimmedMarker() {
-        let spans = line("10. **x**").styleSpans
-        #expect(spans.first == MarkdownStyleSpan(.listItem(prefixLength: 4), r(0, 9)))
-        #expect(spans.contains(MarkdownStyleSpan(.syntax, r(0, 3))))
-        #expect(spans.contains(MarkdownStyleSpan(.bold, r(6, 1))))
-    }
 }
 
 @Suite struct EmphasisParsing {
@@ -108,23 +150,19 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
         #expect(covered("*a **b** c*", { $0 == .bold }) == ["b"])
     }
 
-    @Test func runsHaveAllStylesOfTheirCharacters() {
-        let text = "a **b *c* <u>[d](u)</u>**"
-        let runs = line(text).styleRuns
-        func style(of part: String) -> MarkdownStyleRun.Style? {
-            let range = (text as NSString).range(of: part)
-            return runs.first { $0.range.contains(range) }?.style
-        }
-        #expect(style(of: "a") == nil)
-        #expect(style(of: "b") == .init(isBold: true))
-        #expect(style(of: "c") == .init(isBold: true, isItalic: true))
-        #expect(style(of: "d") == .init(isBold: true, isUnderlined: true, destination: "u"))
-        #expect(style(of: "](u)") == .init(isBold: true, isUnderlined: true, isSyntax: true))
-        for (run, next) in zip(runs, runs.dropFirst()) { #expect(NSMaxRange(run.range) <= next.range.location) }
+    @Test func charactersHaveAllTheirStyles() {
+        let text = MarkdownDocument("a **b *c* <u>[d](u)</u>** `e`").line(atRow: 0).text
+        #expect(String(utf16CodeUnits: text.units, count: text.count) == "a b c d e")
+        #expect(text.styles[0] == .plain)
+        #expect(text.styles[2] == InlineStyle(.bold))
+        #expect(text.styles[4] == InlineStyle(.bold, .italic))
+        #expect(text.styles[6].typed == InlineStyle(.bold, .underline))
+        #expect(text.styles[6].link == 0 && text.links[0].destination == "u")
+        #expect(text.styles[8] == InlineStyle(.code))
     }
 
-    @Test func syntaxMarksAreDimmed() {
-        #expect(covered("a **b** c", { $0 == .syntax }) == ["**", "**"])
+    @Test func marksDoNotShow() {
+        #expect(covered("a **b** c", { $0 == .mark }) == ["**", "**"])
     }
 
     @Test func flankingRules() {
@@ -138,9 +176,9 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
 
     @Test func escapes() {
         #expect(emphases(#"\*not\*"#).isEmpty)
-        #expect(covered(#"\*not\*"#, { $0 == .syntax }) == [#"\"#, #"\"#])
+        #expect(covered(#"\*not\*"#, { $0 == .mark }) == [#"\"#, #"\"#])
         #expect(emphases(#"a\b"#).isEmpty)
-        #expect(covered(#"a\b"#, { $0 == .syntax }).isEmpty)
+        #expect(covered(#"a\b"#, { $0 == .mark }).isEmpty)
     }
 
     @Test func emphasisDoesNotCrossLines() {
@@ -162,7 +200,7 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
             destinationRange: r(11, 19), destination: "https://example.com"
         )])
         #expect(covered(text, { $0 == .link(destination: "https://example.com") }) == ["docs"])
-        #expect(covered(text, { $0 == .syntax }) == ["[", "](https://example.com)"])
+        #expect(covered(text, { $0 == .mark }) == ["[", "](https://example.com)"])
     }
 
     @Test func destinations() {
@@ -207,12 +245,12 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
 }
 
 @Suite struct UnderlineParsing {
-    @Test func tagsAreDimmedAroundUnderlinedText() {
+    @Test func tagsAroundUnderlinedText() {
         #expect(line("a <u>b c</u> d").inlines == [
             .underline(MarkdownUnderline(opening: r(2, 3), content: r(5, 3), closing: r(8, 4))),
         ])
         #expect(underlined("a <u>b c</u> d") == ["b c"])
-        #expect(covered("a <u>b c</u> d", { $0 == .syntax }) == ["<u>", "</u>"])
+        #expect(covered("a <u>b c</u> d", { $0 == .mark }) == ["<u>", "</u>"])
     }
 
     @Test func eitherCase() {
@@ -231,7 +269,7 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
     @Test func escapedTagsStayPlain() {
         #expect(underlined(#"\<u>a</u>"#).isEmpty)
         #expect(underlined(#"<u>a\</u>"#).isEmpty)
-        #expect(covered(#"\<u>a"#, { $0 == .syntax }) == [#"\"#])
+        #expect(covered(#"\<u>a"#, { $0 == .mark }) == [#"\"#])
         // An escaped backslash doesn't escape the tag.
         #expect(underlined(#"\\<u>a</u>"#) == ["a"])
     }
@@ -244,7 +282,7 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
 
     @Test(arguments: ["**", "*", "__", "_", "***"])
     func nestsWithBoldAndItalic(marks: String) {
-        let styles: [MarkdownStyleSpan.Style] = marks.count == 3 ? [.bold, .italic] : [marks.count == 2 ? .bold : .italic]
+        let styles: [Part] = marks.count == 3 ? [.bold, .italic] : [marks.count == 2 ? .bold : .italic]
         for text in ["\(marks)<u>a</u>\(marks)", "<u>\(marks)a\(marks)</u>", "\(marks)a <u>b</u>\(marks)", "<u>a \(marks)b\(marks) c</u>"] {
             #expect(underlined(text).count == 1, "\(text)")
             for style in styles { #expect(covered(text, { $0 == style }).count == 1, "\(text)") }
@@ -296,6 +334,6 @@ private func covered(_ text: String, _ match: (MarkdownStyleSpan.Style) -> Bool)
     }
 
     @Test func emptyDocument() {
-        #expect(MarkdownParser.parse("") == [MarkdownLine(range: r(0, 0), block: .paragraph, inlines: [])])
+        #expect(MarkdownParser.parse("") == [MarkdownLine(range: r(0, 0), quote: r(0, 0), quoteDepth: 0, block: .paragraph, inlines: [])])
     }
 }

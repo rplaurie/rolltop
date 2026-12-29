@@ -1,17 +1,31 @@
 import AppKit
 
-/// The editor's TextKit 2 text view. Its text storage holds the Markdown
-/// source; styling is display attributes only.
+/// The editor's TextKit 2 text view. Its text storage holds the text as it shows, without
+/// Markdown marks. `document` has the Markdown source, and every change goes through it.
 ///
 /// Other UI reaches it through `MarkdownEditorController`.
 open class MarkdownTextView: NSTextView {
-    /// Applies the live styling. Set by `MarkdownEditor`.
-    var styler: MarkdownStyler? {
-        didSet {
-            textStorage?.delegate = styler
-            applyStyle()
-        }
+    /// The Markdown, and how it shows.
+    private(set) var document = MarkdownDocument("")
+
+    /// Applies the live styling. Set by `configure(style:)`.
+    private(set) var styler: MarkdownStyler?
+
+    private let rowLayout = RowLayout()
+
+    /// Whether what is typed next is bold, italic or underlined.
+    var typedStyle = InlineStyle.plain
+
+    /// Tells the toolbar what is on at the cursor.
+    var onFormattingChange: ((EditorFormatting) -> Void)? {
+        didSet { reportFormatting() }
     }
+
+    /// The panel for a link's address, while it's open.
+    var linkPanel: LinkPanel?
+
+    /// Shows the address of the link under the pointer.
+    private(set) var linkHover: LinkHover?
 
     /// Runs the `:shortcode:` emoji picker. Set by `configure(style:)`.
     private(set) var emojiPicker: EmojiPickerController?
@@ -21,9 +35,18 @@ open class MarkdownTextView: NSTextView {
     private var isChangingText = false
     /// True during `insertText`, which tells the emoji picker itself.
     private var isInsertingText = false
+    /// Whether this looked already whether the typed character completes a mark.
+    private var hasLookedForMarks = false
+    /// True while this changes the text storage itself.
+    private var isShowingChange = false
+    /// Whether the text storage is not what the document shows, because AppKit is in the middle
+    /// of something. Then it's put right afterwards.
+    private var isStorageBehind = false
+    /// Where to restyle after a change in several places.
+    private var waitingRange: NSRange?
 
     /// Whether an edit is under way.
-    var isEditingText: Bool { isChangingText || isInsertingText }
+    var isEditingText: Bool { isChangingText || isInsertingText || isShowingChange }
 
     /// True while the text is being replaced with one that changed outside the editor.
     var isTakingInText = false
@@ -36,8 +59,7 @@ open class MarkdownTextView: NSTextView {
     /// it did something.
     var onEscape: (() -> Bool)?
 
-    /// Whether the first line is a `TitleLine`. Its mark is then out of reach: the
-    /// caret stays after it, and edits leave it alone.
+    /// Whether the first line is a `TitleLine`, which stays a heading. Set it before the text.
     var hasTitle = false
 
     /// The place in the text that `keepingPlace` kept last.
@@ -62,10 +84,12 @@ open class MarkdownTextView: NSTextView {
     func configure(style: EditorStyle) {
         // Before anything uses the text storage, because this makes another one.
         textLayoutManager?.replace(LongLineContentStorage())
+        textLayoutManager?.delegate = rowLayout
         isRichText = false
         importsGraphics = false
         allowsImageEditing = false
-        allowsUndo = true
+        // AppKit would take back changes to what shows. `register` is for the source.
+        allowsUndo = false
         usesFindBar = true
         isIncrementalSearchingEnabled = true
         isAutomaticLinkDetectionEnabled = false
@@ -79,34 +103,194 @@ open class MarkdownTextView: NSTextView {
         // `updateColumn` sets the width.
         textContainer?.widthTracksTextView = false
         textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
-        styler = MarkdownStyler(style: style)
+        let styler = MarkdownStyler(style: style, document: document)
+        self.styler = styler
+        textStorage?.delegate = styler
+        applyStyle()
         emojiPicker = EmojiPickerController(textView: self)
-        observeUndo()
+        linkHover = LinkHover(textView: self)
+    }
+
+    // MARK: - The text
+
+    /// The Markdown source. Setting it isn't an edit: it can't be undone and isn't reported.
+    public internal(set) var markdown: String {
+        get { nativeText }
+        set {
+            linkPanel?.close()
+            linkHover?.end()
+            document = MarkdownDocument(newValue, hasTitle: hasTitle)
+            styler?.document = document
+            coalescing = nil
+            undoManager?.removeAllActions(withTarget: self)
+            isShowingChange = true
+            string = document.shownText as String
+            isShowingChange = false
+            typedStyle = .plain
+            reportFormatting()
+        }
+    }
+
+    /// Makes a change in the document and in the text storage, as one step for undo.
+    private func make(_ edit: DocumentEdit, _ kind: UndoStep.Kind, named name: String? = nil) {
+        guard !edit.isEmpty else {
+            setSelectedRange(edit.selection)
+            return
+        }
+        let change = commit(edit, kind, named: name)
+        show([change], selection: edit.selection)
+    }
+
+    /// Changes the document. The text storage has to follow. `before` is the selection that undo
+    /// brings back, if it is not the one in the view.
+    private func commit(
+        _ edit: DocumentEdit, _ kind: UndoStep.Kind, before: NSRange? = nil, named name: String? = nil
+    ) -> MarkdownDocument.Change {
+        let old = document.source.substring(with: edit.range) as NSString
+        register(UndoStep.Part(location: edit.range.location, old: old, new: edit.replacement), kind, before: before, after: edit.selection, named: name)
+        return document.apply(edit.range, edit.replacement)
+    }
+
+    /// Brings the text storage in line with the document after changes to it.
+    private func show(_ changes: [MarkdownDocument.Change], selection: NSRange, scrolls: Bool = true) {
+        guard let textStorage, let styler else { return }
+        isShowingChange = true
+        styler.isWaiting = true
+        textStorage.beginEditing()
+        var restyled: NSRange?
+        for change in changes {
+            if change.range.length > 0 || change.replacement.length > 0 {
+                textStorage.replaceCharacters(in: change.range, with: change.replacement as String)
+            }
+            // What was to be restyled before moves with the text.
+            let delta = change.replacement.length - change.range.length
+            restyled = restyled.map { NSUnionRange(NSRange(location: $0.location, length: max(0, $0.length + max(delta, 0))), change.restyled) }
+                ?? change.restyled
+        }
+        styler.isWaiting = false
+        if let restyled { styler.restyle(textStorage, in: NSIntersectionRange(restyled, NSRange(location: 0, length: textStorage.length))) }
+        textStorage.endEditing()
+        setSelectedRange(selection)
+        isShowingChange = false
+        didChangeText()
+        typedStyle = document.typedStyle(at: selectedRange(), from: nil)
+        reportFormatting()
+        if scrolls { scrollRangeToVisible(selectedRange()) }
+    }
+
+    /// Makes the text storage show what the document does, if AppKit left out something: the
+    /// placeholder, or marks that came or went while a character was typed in several steps.
+    private func repairStorage() {
+        guard let textStorage, let styler, !hasMarkedText(), !isShowingChange else { return }
+        let length = document.shownLength + (document.hasPlaceholder ? 1 : 0)
+        guard isStorageBehind || textStorage.length != length else { return }
+        let selection = selectedRange()
+        isShowingChange = true
+        styler.isWaiting = true
+        if isStorageBehind {
+            textStorage.replaceCharacters(in: NSRange(location: 0, length: textStorage.length), with: document.shownText as String)
+        } else {
+            let end = NSRange(document.shownLength..<max(textStorage.length, document.shownLength))
+            textStorage.replaceCharacters(in: end, with: document.hasPlaceholder ? "\u{200B}" : "")
+        }
+        styler.isWaiting = false
+        styler.restyle(textStorage, in: isStorageBehind ? NSRange(location: 0, length: length) : NSRange(location: document.shownLength, length: 0))
+        isStorageBehind = false
+        setSelectedRange(selection)
+        isShowingChange = false
     }
 
     // MARK: - Undo
 
-    /// Whether the text changed without `didChangeText` being called since.
-    private var hasUnreportedChange = false
+    /// Changes to the source that are taken back together.
+    private final class UndoStep {
+        enum Kind { case typing, deleting, other }
 
-    /// With TextKit 2, AppKit changes the text on undo and redo without
-    /// calling `didChangeText`, so the delegate (and the text binding) would
-    /// miss it. This reports those changes.
-    private func observeUndo() {
-        let center = NotificationCenter.default
-        center.addObserver(self, selector: #selector(noteTextStorageEdit), name: NSTextStorage.didProcessEditingNotification, object: textStorage)
-        for name in [Notification.Name.NSUndoManagerDidUndoChange, .NSUndoManagerDidRedoChange] {
-            center.addObserver(self, selector: #selector(didUndoOrRedo), name: name, object: nil)
+        struct Part {
+            var location: Int
+            var old: NSString
+            var new: NSString
+        }
+
+        var parts: [Part]
+        let kind: Kind
+        var before: NSRange
+        var after: NSRange
+
+        init(_ parts: [Part], _ kind: Kind, before: NSRange, after: NSRange) {
+            self.parts = parts
+            self.kind = kind
+            self.before = before
+            self.after = after
+        }
+
+        func add(_ part: Part) {
+            if let last = parts.last, part.location >= last.location,
+               part.location + part.old.length <= last.location + last.new.length {
+                // It changes only what the last one has put there.
+                let range = NSRange(location: part.location - last.location, length: part.old.length)
+                parts[parts.count - 1].new = last.new.replacingCharacters(in: range, with: part.new as String) as NSString
+            } else {
+                parts.append(part)
+            }
         }
     }
 
-    @objc private func noteTextStorageEdit(_ notification: Notification) {
-        if textStorage?.editedMask.contains(.editedCharacters) == true { hasUnreportedChange = true }
+    /// The step that more typing becomes part of.
+    private var coalescing: UndoStep?
+    /// Whether the next change can be undone alone, although it's in the same event as the last.
+    private var startsUndoStep = false
+
+    open override var undoManager: UndoManager? {
+        // AppKit would record the change to what shows, although `allowsUndo` is off.
+        isAskingAppKit ? nil : delegate?.undoManager?(for: self) ?? super.undoManager
     }
 
-    @objc private func didUndoOrRedo(_ notification: Notification) {
-        guard hasUnreportedChange, notification.object as? UndoManager === undoManager else { return }
-        didChangeText()
+    private var isAskingAppKit = false
+
+    open override func breakUndoCoalescing() {
+        coalescing = nil
+    }
+
+    private func register(_ part: UndoStep.Part, _ kind: UndoStep.Kind, before: NSRange? = nil, after: NSRange, named name: String?) {
+        if let step = coalescing, step.kind == kind, kind != .other {
+            step.add(part)
+            step.after = after
+            return
+        }
+        let step = UndoStep([part], kind, before: before ?? selectedRange(), after: after)
+        coalescing = kind == .other ? nil : step
+        register(step)
+        if let name { undoManager?.setActionName(name) } else if kind == .typing { undoManager?.setActionName("Typing") }
+    }
+
+    private func register(_ step: UndoStep) {
+        // The undo manager opens a group only once per event.
+        if startsUndoStep, let undoManager, undoManager.groupsByEvent, undoManager.groupingLevel == 1,
+           !undoManager.isUndoing, !undoManager.isRedoing {
+            undoManager.endUndoGrouping()
+            undoManager.beginUndoGrouping()
+        }
+        startsUndoStep = false
+        undoManager?.registerUndo(withTarget: self) { $0.takeBack(step) }
+    }
+
+    private func takeBack(_ step: UndoStep) {
+        coalescing = nil
+        let back = UndoStep(
+            step.parts.reversed().map { UndoStep.Part(location: $0.location, old: $0.new, new: $0.old) }, .other,
+            before: step.after, after: step.before
+        )
+        register(back)
+        show(
+            back.parts.map { document.apply(NSRange(location: $0.location, length: $0.old.length), $0.new) }, selection: back.after
+        )
+    }
+
+    /// Lets the changes from here on be undone alone, also in the same event.
+    private func startUndoStep() {
+        coalescing = nil
+        startsUndoStep = true
     }
 
     func setStyle(_ style: EditorStyle) {
@@ -136,7 +320,10 @@ open class MarkdownTextView: NSTextView {
 
     open override func setFrameSize(_ newSize: NSSize) {
         // The text moves under the popover. The height changes while typing.
-        if newSize.width != frame.width { emojiPicker?.end() }
+        if newSize.width != frame.width {
+            emojiPicker?.end()
+            linkHover?.end()
+        }
         super.setFrameSize(newSize)
         updateColumn()
     }
@@ -166,28 +353,46 @@ open class MarkdownTextView: NSTextView {
 
     /// Applies a toolbar or shortcut command to the current selection.
     public func perform(_ command: EditorCommand) {
-        guard isEditable else { return }
-        var suggestedURL: String?
-        if command == .link {
-            suggestedURL = NSPasteboard.general.string(forType: .string)?.trimmingCharacters(in: .whitespacesAndNewlines)
-        }
-        guard let edit = MarkdownCommands.edit(for: command, in: string, selection: selectedRange(), suggestedURL: suggestedURL, hasTitle: hasTitle) else {
+        guard isEditable, !hasMarkedText() else { return }
+        if command == .link { return showLinkPanel() }
+        switch document.result(of: command, in: selectedRange(), typed: typedStyle) {
+        case .edit(let edit):
+            startUndoStep()
+            make(edit, .other)
+        case .typing(let style):
+            typedStyle = style
+            reportFormatting()
+        case .nothing:
             NSSound.beep()
-            return
         }
-        breakUndoCoalescing()
-        apply(edit)
-        breakUndoCoalescing()
     }
 
-    /// Replaces text through the normal editing path, so it's undoable and the
-    /// delegate hears about it.
+    /// Makes a change that the document has found, as a step of its own.
+    func make(_ edit: DocumentEdit?, named name: String? = nil) {
+        guard isEditable, let edit else { return }
+        startUndoStep()
+        make(edit, .other, named: name)
+    }
+
+    /// Makes a change to the source that came from outside the editor.
+    func takeIn(_ edit: TextEdit) {
+        startUndoStep()
+        let old = document.source.substring(with: edit.range) as NSString
+        let new = edit.replacement as NSString
+        register(UndoStep.Part(location: edit.range.location, old: old, new: new), .other, after: selectedRange(), named: "Change from Another Mac")
+        let change = document.apply(edit.range, new)
+        let start = document.shownPlace(ofSource: edit.selection.location), end = document.shownPlace(ofSource: NSMaxRange(edit.selection))
+        show([change], selection: NSRange(start..<max(start, end)), scrolls: false)
+        startUndoStep()
+    }
+
+    /// Replaces text as it shows. It's undoable, and the delegate hears about it.
     public func apply(_ edit: TextEdit) {
-        guard isEditable, let textStorage, shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
-        textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
-        didChangeText()
+        guard isEditable,
+              let change = document.edit(replacing: edit.range, with: Array(edit.replacement.utf16), typed: typedStyle)
+        else { return }
+        make(change, .other)
         setSelectedRange(edit.selection)
-        scrollRangeToVisible(edit.selection)
     }
 
     open override func performKeyEquivalent(with event: NSEvent) -> Bool {
@@ -216,90 +421,198 @@ open class MarkdownTextView: NSTextView {
     }
 
     open override func insertNewline(_ sender: Any?) {
-        if !hasMarkedText(), let edit = MarkdownCommands.insertNewline(in: string, selection: selectedRange()) {
-            breakUndoCoalescing()
-            apply(edit)
-            return
-        }
-        super.insertNewline(sender)
+        guard !hasMarkedText(), isEditable else { return super.insertNewline(sender) }
+        let style = typedStyle
+        make(document.editForNewline(replacing: selectedRange()))
+        // Bold goes on in the next line.
+        typedStyle = style
+        reportFormatting()
     }
 
-    // MARK: - Title
-
-    /// Where text for `replacementRange` goes. Without one, text replaces the
-    /// selection or the marked text, so this moves the selection off the title's
-    /// mark. The mark never becomes part of the marked text.
-    private func keepingTitleMark(_ replacementRange: NSRange) -> NSRange {
-        guard hasTitle, let text = textStorage?.mutableString else { return replacementRange }
-        // `NSTextView` counts this range from the start of the text, also while
-        // there's marked text.
-        if replacementRange.location != NSNotFound { return TitleLine.afterMark(replacementRange, in: text) }
-        guard !hasMarkedText() else { return replacementRange }
-        let selection = selectedRanges.map(\.rangeValue)
-        let kept = selection.map { TitleLine.afterMark($0, in: text) }
-        if kept != selection { setSelectedRanges(kept.map { NSValue(range: $0) }, affinity: .downstream, stillSelecting: false) }
-        return replacementRange
+    open override func insertTab(_ sender: Any?) {
+        guard !hasMarkedText(), let edit = document.editIndenting(isOut: false, in: selectedRange()) else { return super.insertTab(sender) }
+        make(edit)
     }
 
-    /// Checks a change that didn't come from typing or pasting, such as a deletion
-    /// or Replace All. Returns false if it touches the title's mark; the rest of
-    /// the change has then been made already.
-    private func leavesTitleMark(_ ranges: [NSRange], _ replacements: [String]) -> Bool {
-        // Undo and redo only go back to texts whose title was right.
-        guard hasTitle, let text = textStorage?.mutableString,
-              undoManager?.isUndoing != true, undoManager?.isRedoing != true
-        else { return true }
-        switch TitleLine.check(replacing: ranges, with: replacements, in: text) {
-        case .allowed:
-            return true
-        case .changed(let edit):
-            breakUndoCoalescing()
-            apply(edit)
-            breakUndoCoalescing()
-            return false
-        case .refused:
-            return false
-        }
+    open override func insertBacktab(_ sender: Any?) {
+        guard !hasMarkedText(), let edit = document.editIndenting(isOut: true, in: selectedRange()) else { return super.insertBacktab(sender) }
+        make(edit)
     }
 
-    // MARK: - Emoji picker
+    /// Backspace, and the like, at the start of a list item takes away the bullet first. Returns
+    /// whether it did.
+    private func removesBlock() -> Bool {
+        let selection = selectedRange()
+        guard isEditable, !hasMarkedText(), selection.length == 0, let edit = document.editForBackspace(at: selection.location) else { return false }
+        make(edit)
+        return true
+    }
+
+    open override func deleteBackward(_ sender: Any?) {
+        if !removesBlock() { super.deleteBackward(sender) }
+    }
+
+    open override func deleteBackwardByDecomposingPreviousCharacter(_ sender: Any?) {
+        if !removesBlock() { super.deleteBackwardByDecomposingPreviousCharacter(sender) }
+    }
+
+    open override func deleteWordBackward(_ sender: Any?) {
+        if !removesBlock() { super.deleteWordBackward(sender) }
+    }
+
+    open override func deleteToBeginningOfLine(_ sender: Any?) {
+        if !removesBlock() { super.deleteToBeginningOfLine(sender) }
+    }
+
+    open override func deleteToBeginningOfParagraph(_ sender: Any?) {
+        if !removesBlock() { super.deleteToBeginningOfParagraph(sender) }
+    }
+
+    // MARK: - Changes by AppKit
 
     open override func insertText(_ string: Any, replacementRange: NSRange) {
-        isInsertingText = true
-        super.insertText(string, replacementRange: keepingTitleMark(replacementRange))
-        isInsertingText = false
         let inserted = (string as? NSAttributedString)?.string ?? string as? String ?? ""
+        isInsertingText = true
+        hasLookedForMarks = inserted.utf16.count != 1
+        super.insertText(string, replacementRange: replacementRange)
+        isInsertingText = false
+        repairStorage()
+        // What an input method ends with is in the text already.
+        if !hasLookedForMarks { completeMarks() }
+        reportFormatting()
         emojiPicker?.didType(inserted)
     }
 
+    /// Formats what the last key has completed, such as `**bold**`. Undo brings back the marks.
+    private func completeMarks() {
+        let selection = selectedRange()
+        guard isEditable, !hasMarkedText(), selection.length == 0,
+              let completed = document.editCompletingMarks(at: selection.location)
+        else { return }
+        make(completed.edit)
+        typedStyle = completed.typed
+    }
+
     open override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
-        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: keepingTitleMark(replacementRange))
+        leaveRule()
+        super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        repairStorage()
         emojiPicker?.end()
     }
 
+    /// A rule has no text, so what is typed there goes below it. That has to happen before an
+    /// input method begins, because it counts on finding its text where it has put it.
+    private func leaveRule() {
+        guard isEditable, !hasMarkedText() else { return }
+        let selection = selectedRange()
+        guard case .rule = document.line(atRow: document.row(atShown: selection.location).row).block.kind else { return }
+        if selection.length > 0, let edit = document.edit(replacing: selection, with: []) { make(edit, .typing) }
+        let place = selectedRange()
+        guard case .rule = document.line(atRow: document.row(atShown: place.location).row).block.kind else { return }
+        make(document.editForNewline(replacing: place), .typing)
+    }
+
+    open override func unmarkText() {
+        super.unmarkText()
+        repairStorage()
+    }
+
+    /// Every change that AppKit makes to the text asks here first. The document changes now, and
+    /// then AppKit changes the text storage. If the result would not be the same, this does it.
     open override func shouldChangeText(inRanges affectedRanges: [NSValue], replacementStrings: [String]?) -> Bool {
-        if let replacementStrings, !leavesTitleMark(affectedRanges.map(\.rangeValue), replacementStrings) { return false }
-        let shouldChange = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
         // Attribute-only changes (nil strings) leave the text alone.
-        if shouldChange, replacementStrings != nil { isChangingText = true }
-        return shouldChange
+        isAskingAppKit = true
+        let isAllowed = super.shouldChangeText(inRanges: affectedRanges, replacementStrings: replacementStrings)
+        isAskingAppKit = false
+        guard isAllowed, let replacementStrings, !isShowingChange else { return isAllowed }
+
+        let length = document.shownLength
+        var changes: [MarkdownDocument.Change] = []
+        var expectedLength = length, isSame = true, selection = selectedRange()
+        // From the end, so that the places of the others stay right.
+        for (affected, string) in zip(affectedRanges.map(\.rangeValue), replacementStrings).reversed() {
+            let range = NSRange(min(affected.location, length)..<min(NSMaxRange(affected), length))
+            let units = Array(string.utf16)
+            let isSelection = range == selectedRange() || hasMarkedText()
+            let style = isSelection ? typedStyle : document.typedStyle(at: range, from: nil)
+            guard let edit = document.edit(replacing: range, with: units, typed: style) else { continue }
+            if units.isEmpty, affectedRanges.count == 1 { typedStyle = style }
+            let isTyping = isInsertingText || hasMarkedText()
+            if affectedRanges.count > 1, changes.isEmpty { startUndoStep() }
+            let kind: UndoStep.Kind = affectedRanges.count > 1 || isTyping ? .typing : units.isEmpty && !isSelection ? .deleting : .other
+            changes.append(commit(edit, kind, named: isTyping ? nil : affectedRanges.count > 1 ? "Replace All" : nil))
+            selection = edit.selection
+            expectedLength += units.count - range.length
+            // The document has its own line breaks.
+            if units.contains(Char.carriageReturn) || units.contains(Char.paragraphSeparator) || range != affected { isSame = false }
+        }
+        if affectedRanges.count > 1 { coalescing = nil }
+        guard !changes.isEmpty else { return false }
+        // Laying out the text once for the character and what it completes takes half the time.
+        if isInsertingText, !hasLookedForMarks, !hasMarkedText(), isEditable, selection.length == 0 {
+            hasLookedForMarks = true
+            if let completed = document.editCompletingMarks(at: selection.location), !completed.edit.isEmpty {
+                startUndoStep()
+                changes.append(commit(completed.edit, .other, before: selection))
+                show(changes, selection: completed.edit.selection)
+                typedStyle = completed.typed
+                return false
+            }
+        }
+        if document.shownLength != expectedLength { isSame = false }
+        guard isSame || hasMarkedText() else {
+            show(changes, selection: selection)
+            return false
+        }
+        if !isSame { isStorageBehind = true }
+        if affectedRanges.count > 1 || !isSame {
+            styler?.isWaiting = true
+            waitingRange = NSRange(location: 0, length: document.shownLength)
+        }
+        isChangingText = true
+        return true
     }
 
     open override func didChangeText() {
         isChangingText = false
-        hasUnreportedChange = false
+        if let waitingRange, let textStorage {
+            styler?.isWaiting = false
+            self.waitingRange = nil
+            if !isStorageBehind { styler?.restyle(textStorage, in: waitingRange) }
+        }
+        repairStorage()
+        linkHover?.end()
         super.didChangeText()
-        if !isInsertingText { emojiPicker?.refresh() }
+        if !isInsertingText {
+            reportFormatting()
+            emojiPicker?.refresh()
+        }
     }
 
     open override func setSelectedRanges(_ ranges: [NSValue], affinity: NSSelectionAffinity, stillSelecting: Bool) {
-        var ranges = ranges
-        if hasTitle, !hasMarkedText(), let text = textStorage?.mutableString {
-            // A selection may include the title's mark, to copy it.
-            ranges = ranges.map { $0.rangeValue.length > 0 ? $0 : NSValue(range: TitleLine.afterMark($0.rangeValue, in: text)) }
+        // Not behind the placeholder, which isn't there for the user.
+        let end = isEditingText || hasMarkedText() ? textStorage?.length ?? 0 : document.shownLength
+        let ranges = ranges.map { value in
+            let range = value.rangeValue
+            guard NSMaxRange(range) > end else { return value }
+            let start = min(range.location, end)
+            return NSValue(range: NSRange(location: start, length: end - start))
         }
+        let old = selectedRange()
         super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelecting)
-        if !isEditingText { emojiPicker?.refresh() }
+        guard !isEditingText else { return }
+        let new = selectedRange()
+        if new != old {
+            coalescing = nil
+            typedStyle = document.typedStyle(at: new, from: isTrackingMouse ? nil : old)
+        }
+        reportFormatting()
+        emojiPicker?.refresh()
+    }
+
+    private func reportFormatting() {
+        guard let onFormattingChange, !hasMarkedText() else { return }
+        onFormattingChange(document.formatting(at: selectedRange(), typed: typedStyle))
     }
 
     open override func doCommand(by selector: Selector) {
@@ -317,6 +630,7 @@ open class MarkdownTextView: NSTextView {
     open override func viewWillMove(toWindow newWindow: NSWindow?) {
         super.viewWillMove(toWindow: newWindow)
         emojiPicker?.end()
+        linkPanel?.close()
     }
 
     // MARK: - Links
@@ -332,20 +646,35 @@ open class MarkdownTextView: NSTextView {
         isTrackingMouse = false
     }
 
+    open override func mouseMoved(with event: NSEvent) {
+        super.mouseMoved(with: event)
+        linkHover?.pointerMoved(to: convert(event.locationInWindow, from: nil))
+    }
+
     private func linkURL(at event: NSEvent) -> URL? {
-        guard let window, let textStorage else { return nil }
-        let screenPoint = window.convertPoint(toScreen: event.locationInWindow)
-        let index = characterIndex(for: screenPoint)
-        guard index != NSNotFound, index < textStorage.length,
-              let destination = textStorage.attribute(.markdownLinkDestination, at: index, effectiveRange: nil) as? String
-        else { return nil }
-        return LinkPolicy.openableURL(for: destination)
+        // Only on the text of a link. What opens is what `LinkHover` says.
+        link(at: convert(event.locationInWindow, from: nil)).flatMap { LinkPolicy.openableURL(for: $0.destination) }
     }
 
     // MARK: - Pasteboard
 
-    // Copy and drag out the Markdown source only, never the styled text.
-    open override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.string] }
+    // The Markdown for Rolltop itself and as plain text, and formatted text for other apps.
+    open override var writablePasteboardTypes: [NSPasteboard.PasteboardType] { [.markdown, .rtf, .string] }
+
+    open override func writeSelection(to pboard: NSPasteboard, type: NSPasteboard.PasteboardType) -> Bool {
+        let markdown = document.markdown(in: selectedRange())
+        guard !markdown.isEmpty else { return false }
+        switch type {
+        case .markdown, .string:
+            return pboard.setString(markdown, forType: type)
+        case .rtf:
+            let text = MarkdownText.attributedString(for: markdown, style: editorStyle, purpose: .pasteboard)
+            guard let data = text.rtf(from: NSRange(location: 0, length: text.length)) else { return false }
+            return pboard.setData(data, forType: .rtf)
+        default:
+            return false
+        }
+    }
 
     // Rich text converts to Markdown. Images and files aren't readable, so
     // they can't be pasted or dropped.
@@ -371,11 +700,27 @@ open class MarkdownTextView: NSTextView {
     }
 
     private func paste(_ markdown: String, over range: NSRange) {
-        if hasTitle, let text = textStorage?.mutableString {
-            apply(TitleLine.paste(markdown, over: range, in: text))
-        } else {
-            let caret = range.location + (markdown as NSString).length
-            apply(TextEdit(range: range, replacement: markdown, selection: NSRange(location: caret, length: 0)))
-        }
+        make(document.editPasting(markdown, over: range, typed: typedStyle), named: "Paste")
     }
+
+    // MARK: - VoiceOver
+
+    /// Bullets and numbers aren't in the text, so this says them.
+    open override func accessibilityAttributedString(for range: NSRange) -> NSAttributedString? {
+        guard let text = super.accessibilityAttributedString(for: range), text.length > 0 else { return nil }
+        let described = NSMutableAttributedString(attributedString: text)
+        document.forEachRow(in: range) { row, block, _ in
+            let shown = NSIntersectionRange(row, range)
+            guard shown.length > 0, NSMaxRange(shown) - range.location <= described.length else { return }
+            let place = NSRange(location: shown.location - range.location, length: shown.length)
+            if case .item(let marker, _) = block.kind {
+                described.addAttribute(.accessibilityListItemPrefix, value: NSAttributedString(string: marker), range: place)
+            }
+        }
+        return described
+    }
+}
+
+extension NSPasteboard.PasteboardType {
+    static let markdown = NSPasteboard.PasteboardType("net.daringfireball.markdown")
 }

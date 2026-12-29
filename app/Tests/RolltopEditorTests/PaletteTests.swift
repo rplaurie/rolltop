@@ -23,6 +23,18 @@ import Testing
         #expect(try contrast(Palette.link, on: Palette.paper, theme) >= 4.5)
     }
 
+    /// Code has its background over the paper, or over the highlight of selected text.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    func codeIsReadableAndSetApart(theme: NSAppearance.Name) throws {
+        for below in [Palette.paper, Palette.selection] {
+            let background = try components(Palette.code, theme, over: components(below, theme))
+            for (color, least) in [(Palette.text, 7), (Palette.secondaryText, 4), (Palette.link, 4)] as [(NSColor, Double)] {
+                #expect(try contrast(luminance(components(color, theme)), luminance(background)) >= least)
+            }
+            #expect(try contrast(luminance(background), luminance(components(below, theme))) > 1.05)
+        }
+    }
+
     @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
     func syntaxMarksAreDimmerThanText(theme: NSAppearance.Name) throws {
         let syntax = try contrast(Palette.syntax, on: Palette.paper, theme)
@@ -44,8 +56,11 @@ import Testing
     private func contrast(_ text: NSColor, on background: NSColor, _ theme: NSAppearance.Name) throws -> Double {
         let back = try components(background, theme)
         let front = try components(text, theme, over: back)
-        let a = luminance(front), b = luminance(back)
-        return (max(a, b) + 0.05) / (min(a, b) + 0.05)
+        return contrast(luminance(front), luminance(back))
+    }
+
+    private func contrast(_ a: Double, _ b: Double) -> Double {
+        (max(a, b) + 0.05) / (min(a, b) + 0.05)
     }
 
     /// Red, green and blue in sRGB, blended onto `background` if translucent.

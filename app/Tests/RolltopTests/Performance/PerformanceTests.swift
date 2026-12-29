@@ -91,6 +91,29 @@ struct PerformanceTests {
         }
     }
 
+    /// What changes more than one character, or what the lines below are.
+    @Test func formattingInALongNote() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        app.model.openNote(app.sample.longNote)
+        try await app.settle()
+        let editor = try app.editor()
+        for (place, character) in [("start", 50), ("end", editor.string.utf16.count - 10)] {
+            try app.moveCursor(to: character)
+            try await app.settle()
+            try await app.measure("move the cursor, \(place)", limit: 25, runs: 24) { _ in editor.moveLeft(nil) }
+            try await app.measure("make a word bold, \(place)", limit: 25) { _ in editor.perform(.bold) }
+            try await app.measure("Return, \(place)", limit: 25) { _ in editor.insertNewline(nil) }
+            try await app.measure("complete a mark, \(place)", limit: 25, before: { _ in
+                for mark in ["\n", "-"] { editor.insertText(mark, replacementRange: editor.selectedRange()) }
+            }) { _ in editor.insertText(" ", replacementRange: editor.selectedRange()) }
+            // Every line below could become code.
+            try await app.measure("type a fence, \(place)", limit: 60, before: { _ in
+                for mark in ["\n", "`", "`"] { editor.insertText(mark, replacementRange: editor.selectedRange()) }
+            }) { _ in editor.insertText("`", replacementRange: editor.selectedRange()) }
+        }
+    }
+
     // MARK: In the background
 
     @Test func exporting() async throws {
@@ -357,8 +380,11 @@ private final class TestApp {
         check(name, longest.min()!, limit: limit, location)
     }
 
+    /// The one with the keyboard focus.
+    func editor() throws -> MarkdownTextView { try #require(window.firstResponder as? MarkdownTextView) }
+
     func moveCursor(to character: Int) throws {
-        let editor = try #require(window.firstResponder as? MarkdownTextView)
+        let editor = try editor()
         editor.setSelectedRange(NSRange(location: character, length: 0))
         editor.scrollRangeToVisible(editor.selectedRange())
     }
@@ -377,8 +403,8 @@ private final class TestApp {
         _ name: String, typing: Double, saving: Double, location: SourceLocation = #_sourceLocation, save: (() -> Bool)? = nil
     ) async throws {
         try await settle()
-        let editor = try #require(window.firstResponder as? MarkdownTextView)
-        for (place, character) in [("start", 50), ("end", editor.nativeText.utf16.count - 10)] {
+        let editor = try editor()
+        for (place, character) in [("start", 50), ("end", editor.string.utf16.count - 10)] {
             try moveCursor(to: character)
             try await settle()
             func type() { editor.insertText("x", replacementRange: editor.selectedRange()) }

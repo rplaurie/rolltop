@@ -20,4 +20,27 @@ public enum LinkPolicy {
         guard host.contains("."), !host.hasPrefix("."), !host.contains(where: \.isWhitespace) else { return nil }
         return URL(string: "https://" + trimmed)
     }
+
+    /// True for text that is plainly a URL: a scheme like `https:` or `mailto:`, or a leading
+    /// `www.`, and no spaces.
+    static func looksLikeURL(_ text: String) -> Bool {
+        guard !text.isEmpty, !text.contains(where: \.isWhitespace) else { return false }
+        let lower = text.lowercased()
+        return ["http://", "https://", "mailto:", "www."].contains(where: lower.hasPrefix)
+    }
+
+    /// An address as it goes between the parentheses of a Markdown link.
+    static func markdown(for destination: String) -> String {
+        var written = ""
+        for character in destination {
+            switch character {
+            case "<": written += "%3C"
+            case ">": written += "%3E"
+            case "\\": written += "\\\\"
+            case _ where character.isNewline: written += " "
+            default: written.append(character)
+            }
+        }
+        return written.isEmpty || written.contains(where: { $0.isWhitespace || $0 == "(" || $0 == ")" }) ? "<\(written)>" : written
+    }
 }

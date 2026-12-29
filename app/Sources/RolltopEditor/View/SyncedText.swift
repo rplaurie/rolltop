@@ -22,27 +22,27 @@ extension MarkdownTextView {
         let old = shownText(for: old), new = shownText(for: new)
         guard shows(old) else { return .notShown }
         let change = TextChange(from: old, to: new)
-        guard let edit = change.edit(keeping: selectedRange()) else { return .done }
+        let selection = selectedRange()
+        let start = document.sourcePlace(ofShown: selection.location), end = document.sourcePlace(ofShown: NSMaxRange(selection))
+        guard let edit = change.edit(keeping: NSRange(start..<max(start, end))) else { return .done }
 
         emojiPicker?.end()
-        breakUndoCoalescing()
+        linkPanel?.close()
         isTakingInText = true
-        keepingPlace(movedBy: change.map) {
-            guard let textStorage, shouldChangeText(in: edit.range, replacementString: edit.replacement) else { return }
-            textStorage.replaceCharacters(in: edit.range, with: edit.replacement)
-            didChangeText()
-            setSelectedRange(edit.selection)
+        keepingPlace(movedBy: { [document] shown in
+            let place = change.map(document.sourcePlace(ofShown: shown))
+            return { document.shownPlace(ofSource: place) }
+        }) {
+            takeIn(edit)
         }
         isTakingInText = false
-        undoManager?.setActionName("Change from Another Mac")
-        breakUndoCoalescing()
         return shows(new) ? .done : .notShown
     }
 
-    /// The whole text as one of Swift's own strings. `string` is AppKit's, and reading or
+    /// The whole Markdown as one of Swift's own strings. The document's is Foundation's, and reading or
     /// comparing that character by character takes many milliseconds in a long note.
     var nativeText: String {
-        let source = string as NSString
+        let source = document.source
         let capacity = source.maximumLengthOfBytes(using: String.Encoding.utf8.rawValue)
         var isComplete = false
         // `makeContiguousUTF8` alone goes character by character too.
@@ -58,7 +58,7 @@ extension MarkdownTextView {
         }
         if isComplete { return text }
         // Half an emoji, for example, which UTF-8 can't hold.
-        var repaired = string
+        var repaired = source as String
         repaired.makeContiguousUTF8()
         return repaired
     }

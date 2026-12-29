@@ -11,15 +11,16 @@ public enum NoteTitle {
 
     /// The title for `body`, or an empty string if its title line has no text.
     public static func title(of body: String) -> String {
-        let text = TitleLine.added(to: body) as NSString
-        return visibleText(of: MarkdownParser.line(in: text, at: 0), in: text)
+        var title = start(of: MarkdownText.firstLine(of: TitleLine.added(to: body)))
+        // A character can be many bytes long, so bound the bytes as well.
+        while title.utf8.count > maxLength * 8 { title.removeLast() }
+        return title
     }
 
-    /// `body` with its title replaced by `title`, as a level 1 heading.
+    /// `body` with its title replaced by `title`, as a level 1 heading. Characters in `title`
+    /// that would be Markdown stay as they are on screen.
     public static func replacingTitle(of body: String, with title: String) -> String {
-        let text = TitleLine.added(to: body) as NSString
-        let line = MarkdownParser.line(in: text, at: 0)
-        return text.replacingCharacters(in: line.contentRange, with: title)
+        MarkdownText.replacingFirstLine(of: TitleLine.added(to: body), with: title)
     }
 
     /// `name` on one line, without surrounding spaces.
@@ -46,32 +47,5 @@ public enum NoteTitle {
             length += 1
         }
         return start
-    }
-
-    private static func visibleText(of line: MarkdownLine, in text: NSString) -> String {
-        var hidden = IndexSet()
-        for inline in line.inlines {
-            switch inline {
-            case .emphasis(let emphasis):
-                hidden.insert(integersIn: Range(emphasis.opening)!)
-                hidden.insert(integersIn: Range(emphasis.closing)!)
-            case .underline(let underline):
-                hidden.insert(integersIn: Range(underline.opening)!)
-                hidden.insert(integersIn: Range(underline.closing)!)
-            case .link(let link):
-                hidden.insert(integersIn: Range(link.opening)!)
-                hidden.insert(integersIn: Range(link.closing)!)
-            case .escape(let range):
-                hidden.insert(integersIn: Range(range)!)
-            }
-        }
-        var visible = ""
-        for range in IndexSet(integersIn: Range(line.contentRange)!).subtracting(hidden).rangeView {
-            visible += text.substring(with: NSRange(range))
-        }
-        // A character can be many bytes long, so bound the bytes as well.
-        var title = start(of: visible)
-        while title.utf8.count > maxLength * 8 { title.removeLast() }
-        return title
     }
 }

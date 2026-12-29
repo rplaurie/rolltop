@@ -135,14 +135,14 @@ import Testing
         #expect(notes.mailbox.unreadCount == 0)
 
         let text = try #require(window.firstResponder as? MarkdownTextView)
-        #expect(text.string == "# Hello\n\nText")
+        #expect(text.string == "Hello\n\nText")
         #expect(!text.isEditable && text.isSelectable)
         text.selectAll(nil)
         text.perform(.bold)
         text.insertText("x", replacementRange: text.selectedRange())
         text.deleteBackward(nil)
         text.paste(nil)
-        #expect(text.string == "# Hello\n\nText")
+        #expect(text.string == "Hello\n\nText")
         #expect(text.registeredDraggedTypes.isEmpty)
     }
 
@@ -183,7 +183,7 @@ import Testing
         mac.composer.start(.note(note))
         try await window.settle()
         #expect(!focusMode.isOn)
-        #expect(editors(in: window).map(\.string) == ["# Hello\n\nBen"])
+        #expect(editors(in: window).map(\.string) == ["Hello\n\nBen"])
         #expect(!editors(in: window).contains(noteEditor))
         // The buttons have their place below the letter.
         let canvas = try #require(editors(in: window).first?.enclosingScrollView)
@@ -218,7 +218,7 @@ import Testing
         defer { window.close() }
         let editor = try await editLetter(in: window)
         try await type("!", in: window) { mac.composer.text == "# Hello\n\nBen!" }
-        editor.setSelectedRange(NSRange(location: 9, length: 3))
+        editor.setSelectedRange(NSRange(location: 7, length: 3))
         let bold = try #require(NSEvent.keyEvent(
             with: .keyDown, location: .zero, modifierFlags: .command, timestamp: 0, windowNumber: window.windowNumber,
             context: nil, characters: "b", charactersIgnoringModifiers: "b", isARepeat: false, keyCode: 11
@@ -242,7 +242,7 @@ import Testing
         let window = try await openMainWindow()
         defer { window.close() }
         let editor = try await editLetter(in: window)
-        #expect(editor.string == "# Re: Hello\n\n")
+        #expect(editor.string == "Re: Hello\n\n")
         try await type("Hi :smil", in: window) { mac.composer.text.hasSuffix("Hi :smil") }
         try await mac.wait { window.childWindows?.isEmpty == false }
         try await window.press(.escape)
@@ -292,7 +292,7 @@ import Testing
         guard case .letter(let entry) = main.letterTarget else { throw TestMac.TimedOut() }
         mac.composer.start(.reply(entry))
         try await mac.wait { window.firstResponder is MarkdownTextView && window.firstResponder !== reading }
-        #expect(editors(in: window).map(\.string) == ["# Re: Hello\n\n"])
+        #expect(editors(in: window).map(\.string) == ["Re: Hello\n\n"])
         #expect(main.letterTarget == nil)
         try await window.press(.escape)
         try await mac.wait { window.firstResponder === reading }
@@ -316,11 +316,11 @@ import Testing
         mac.app.notes?.takeInSyncedChanges()
         try await window.settle()
         #expect(mac.composer.text == "# Hello\n\nBen")
-        #expect(noteEditor()?.string == "# Hello\n\nCleo" && noteEditor()?.isEditable == false)
+        #expect(noteEditor()?.string == "Hello\n\nCleo" && noteEditor()?.isEditable == false)
         #expect(window.firstResponder === editor)
         try await window.press(.escape)
         try await window.settle()
-        #expect(editors(in: window).map(\.string) == ["# Hello\n\nCleo"])
+        #expect(editors(in: window).map(\.string) == ["Hello\n\nCleo"])
         #expect(editors(in: window).first?.isEditable == true)
         #expect(mac.app.notes?.notes.count == 1)
     }

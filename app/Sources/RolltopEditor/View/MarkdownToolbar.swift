@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// The formatting buttons: heading level, bold, italic, underline, link and lists.
-/// Put it in a window toolbar (`ToolbarItemGroup`) or anywhere above the editor.
+/// The formatting buttons: text style, bold, italic, underline, link and lists. They show what is
+/// on at the cursor. Put it in a window toolbar (`ToolbarItemGroup`) or anywhere above the editor.
 public struct MarkdownToolbar: View {
     private let controller: MarkdownEditorController
 
@@ -10,35 +10,61 @@ public struct MarkdownToolbar: View {
     }
 
     public var body: some View {
-        Menu {
-            Button("Heading 1") { controller.perform(.heading(1)) }
-                .keyboardShortcut("1", modifiers: .command)
-            Button("Heading 2") { controller.perform(.heading(2)) }
-                .keyboardShortcut("2", modifiers: .command)
-            Button("Heading 3") { controller.perform(.heading(3)) }
-                .keyboardShortcut("3", modifiers: .command)
-            Divider()
-            Button("Body Text") { controller.perform(.heading(0)) }
-                .keyboardShortcut("0", modifiers: .command)
-        } label: {
-            Label("Heading", systemImage: "textformat.size")
-        }
-        .help("Heading level")
-
-        button("Bold", systemImage: "bold", help: "Bold (⌘B)", command: .bold)
-        button("Italic", systemImage: "italic", help: "Italic (⌘I)", command: .italic)
-        button("Underline", systemImage: "underline", help: "Underline (⌘U)", command: .underline)
-        button("Link", systemImage: "link", help: "Link (⌘K)", command: .link)
-        button("Bulleted List", systemImage: "list.bullet", help: "Bulleted list", command: .bulletList)
-        button("Numbered List", systemImage: "list.number", help: "Numbered list", command: .numberedList)
+        StyleMenu(controller: controller)
+        button("Bold", systemImage: "bold", help: "Bold (⌘B)", command: .bold, isOn: \.isBold)
+        button("Italic", systemImage: "italic", help: "Italic (⌘I)", command: .italic, isOn: \.isItalic)
+        button("Underline", systemImage: "underline", help: "Underline (⌘U)", command: .underline, isOn: \.isUnderlined)
+        button("Link", systemImage: "link", help: "Add, change or remove a link (⌘K)", command: .link, isOn: \.isLink)
+        button("Bulleted List", systemImage: "list.bullet", help: "Bulleted list", command: .bulletList, isOn: \.isBulletList)
+        button("Numbered List", systemImage: "list.number", help: "Numbered list", command: .numberedList, isOn: \.isNumberedList)
     }
 
-    private func button(_ title: String, systemImage: String, help: String, command: EditorCommand) -> some View {
-        Button {
-            controller.perform(command)
-        } label: {
+    private func button(
+        _ title: String, systemImage: String, help: String, command: EditorCommand, isOn: KeyPath<EditorFormatting, Bool>
+    ) -> some View {
+        FormatButton(title: title, systemImage: systemImage, help: help, command: command, isOn: isOn, controller: controller)
+    }
+}
+
+/// Reads the formatting itself, so that moving the cursor updates only the buttons.
+private struct FormatButton: View {
+    let title: String
+    let systemImage: String
+    let help: String
+    let command: EditorCommand
+    let isOn: KeyPath<EditorFormatting, Bool>
+    let controller: MarkdownEditorController
+
+    var body: some View {
+        Toggle(isOn: Binding(get: { controller.formatting[keyPath: isOn] }, set: { _ in controller.perform(command) })) {
             Label(title, systemImage: systemImage)
         }
+        .toggleStyle(.button)
         .help(help)
+    }
+}
+
+private struct StyleMenu: View {
+    let controller: MarkdownEditorController
+
+    var body: some View {
+        let formatting = controller.formatting
+        Menu {
+            item("Heading 1", .heading(1), key: "1", isOn: formatting.headingLevel == 1)
+            item("Heading 2", .heading(2), key: "2", isOn: formatting.headingLevel == 2)
+            item("Heading 3", .heading(3), key: "3", isOn: formatting.headingLevel == 3)
+            item("Body Text", .heading(0), key: "0", isOn: formatting.headingLevel == 0)
+            Divider()
+            item("Quote", .quote, isOn: formatting.isQuote)
+            item("Code", .code, isOn: formatting.isCode)
+        } label: {
+            Label("Text Style", systemImage: "textformat.size")
+        }
+        .help("Headings, quotes and code")
+    }
+
+    private func item(_ title: String, _ command: EditorCommand, key: KeyEquivalent? = nil, isOn: Bool) -> some View {
+        Toggle(title, isOn: Binding(get: { isOn }, set: { _ in controller.perform(command) }))
+            .keyboardShortcut(key.map { KeyboardShortcut($0, modifiers: .command) })
     }
 }

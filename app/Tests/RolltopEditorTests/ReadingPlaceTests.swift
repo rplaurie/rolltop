@@ -36,7 +36,7 @@ import Testing
             view.layoutSubtreeIfNeeded()
         }
 
-        func location(of string: String) -> Int { (text as NSString).range(of: string).location }
+        func location(of string: String) -> Int { (textView.string as NSString).range(of: string).location }
 
         /// Scrolls a character's line to `offset` points below the top.
         func scroll(to character: Int, offset: CGFloat) throws {
@@ -93,7 +93,7 @@ import Testing
 
     @Test func theCaretAtTheEndStaysInView() throws {
         let editor = Editor()
-        let end = (editor.text as NSString).length
+        let end = (editor.textView.string as NSString).length
         editor.textView.setSelectedRange(NSRange(location: end, length: 0))
         try editor.scroll(to: end, offset: 300)
         for size in [28, 12, 17] as [CGFloat] {

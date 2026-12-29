@@ -20,7 +20,7 @@ import Testing
             var onChange: (String) -> Void = { _ in }
             init(undoManager: UndoManager) { self.undoManager = undoManager }
             func undoManager(for view: NSTextView) -> UndoManager? { undoManager }
-            func textDidChange(_ notification: Notification) { onChange((notification.object as! NSTextView).string) }
+            func textDidChange(_ notification: Notification) { onChange((notification.object as! MarkdownTextView).markdown) }
         }
 
         init(_ text: String = "") {
@@ -29,10 +29,10 @@ import Testing
             textView.frame = NSRect(x: 0, y: 0, width: 900, height: 600)
             textView.configure(style: .standard)
             textView.delegate = coordinator
-            textView.string = text
+            textView.markdown = text
             window.contentView?.addSubview(textView)
             window.makeFirstResponder(textView)
-            textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+            textView.setSelectedRange(NSRange(location: textView.document.shownLength, length: 0))
             coordinator.onChange = { [unowned self] in saved = $0 }
         }
 
@@ -69,9 +69,9 @@ import Testing
             editor.type("hi :wink")
             #expect(editor.isOpen)
             editor.press(key)
-            #expect(editor.textView.string == "- hi 😉")
+            #expect(editor.textView.markdown == "- hi 😉")
             #expect(editor.saved == "- hi 😉")
-            #expect(editor.textView.selectedRange() == NSRange(location: 7, length: 0))
+            #expect(editor.textView.selectedRange() == NSRange(location: 5, length: 0))
             #expect(!editor.isOpen)
             #expect(editor.popover == nil)
         }
@@ -88,7 +88,7 @@ import Testing
         #expect(escapes == 0)
         editor.press(escape)
         #expect(escapes == 1)
-        #expect(editor.textView.string == ":wink")
+        #expect(editor.textView.markdown == ":wink")
     }
 
     @Test func arrowsChoose() throws {
@@ -101,31 +101,31 @@ import Testing
         editor.press(up)
         #expect(editor.textView.selectedRange() == caret)
         editor.press(enter)
-        #expect(editor.textView.string == "first line\n" + matches[1].emoji)
+        #expect(editor.textView.markdown == "first line\n" + matches[1].emoji)
     }
 
     @Test func keysWorkNormallyWhenClosed() {
         let editor = Editor("- one")
         editor.press(enter)
-        #expect(editor.textView.string == "- one\n- ")
+        #expect(editor.textView.markdown == "- one\n- ")
         editor.type(":wi")
         editor.press(escape)
         #expect(!editor.isOpen)
         #expect(editor.popover == nil)
-        #expect(editor.textView.string == "- one\n- :wi")
+        #expect(editor.textView.markdown == "- one\n- :wi")
         editor.type("n")
         #expect(!editor.isOpen)
         editor.press(enter)
-        #expect(editor.textView.string == "- one\n- :win\n- ")
+        #expect(editor.textView.markdown == "- one\n- :win\n- ")
     }
 
     @Test func closingColonReplaces() {
         let editor = Editor()
         editor.type("a :wink:")
-        #expect(editor.textView.string == "a 😉")
+        #expect(editor.textView.markdown == "a 😉")
         #expect(editor.saved == "a 😉")
         editor.type(" :nonsense: 10:30:")
-        #expect(editor.textView.string == "a 😉 :nonsense: 10:30:")
+        #expect(editor.textView.markdown == "a 😉 :nonsense: 10:30:")
     }
 
     @Test func insertingIsOneUndoStep() {
@@ -134,20 +134,20 @@ import Testing
         editor.press(tab)
         editor.type(" b")
         editor.event { editor.undoManager.undo() }
-        #expect(editor.textView.string == "a 😉")
+        #expect(editor.textView.markdown == "a 😉")
         editor.event { editor.undoManager.undo() }
-        #expect(editor.textView.string == "a :wink")
+        #expect(editor.textView.markdown == "a :wink")
         #expect(editor.saved == "a :wink")
         #expect(!editor.isOpen)
         editor.event { editor.undoManager.redo() }
-        #expect(editor.textView.string == "a 😉")
+        #expect(editor.textView.markdown == "a 😉")
     }
 
     @Test func undoingAClosingColonKeepsTheCode() {
         let editor = Editor()
         editor.type("a :wink:")
         editor.event { editor.undoManager.undo() }
-        #expect(editor.textView.string == "a :wink:")
+        #expect(editor.textView.markdown == "a :wink:")
     }
 
     @Test func restylesTheLine() {
@@ -155,7 +155,7 @@ import Testing
         editor.type("# :wink:")
         let font = editor.textView.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
         #expect(font?.pointSize == EditorStyle.standard.headingFont(level: 1).pointSize)
-        #expect(editor.textView.string == "# 😉")
+        #expect(editor.textView.markdown == "# 😉")
     }
 
     @Test func notDuringComposition() {
@@ -199,7 +199,7 @@ import Testing
         #expect(editor.isOpen)
         editor.press(#selector(NSResponder.deleteBackward(_:)))
         editor.press(#selector(NSResponder.deleteBackward(_:)))
-        #expect(editor.textView.string == ":w")
+        #expect(editor.textView.markdown == ":w")
         #expect(!editor.isOpen)
     }
 

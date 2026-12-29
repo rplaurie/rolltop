@@ -16,13 +16,14 @@ struct ReadingPlace {
 extension MarkdownTextView {
     /// Runs `change` and then scrolls so that the reader's place hasn't moved: the
     /// caret's line if it's visible, otherwise the top line. If `change` edits the text,
-    /// `newPlace` says where a character is afterwards.
-    func keepingPlace(movedBy newPlace: (Int) -> Int = { $0 }, _ change: () -> Void) {
+    /// `newPlace` gets a character before that, and says afterwards where it is.
+    func keepingPlace(movedBy newPlace: (Int) -> (() -> Int) = { place in { place } }, _ change: () -> Void) {
         guard let layout = textLayoutManager, let clipView = enclosingScrollView?.contentView,
               var place = heldPlace(in: clipView) ?? currentPlace(in: clipView)
         else { return change() }
-        place.character = newPlace(place.character)
+        let moved = newPlace(place.character)
         change()
+        place.character = moved()
         // TextKit only estimates the height of text it hasn't laid out, and the view's height
         // limits scrolling, so both have to be right first, down to the end of what will be
         // visible. Laying out the rest of a long note too would take far longer.
