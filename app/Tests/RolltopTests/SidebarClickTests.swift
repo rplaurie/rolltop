@@ -72,7 +72,9 @@ private final class SidebarClicks {
         let defaults = try #require(UserDefaults(suiteName: defaultsName))
         model = NotesModel(vault: vault, defaults: defaults)
         model.expandedFolders = [outer]
-        NSApplication.shared.setActivationPolicy(.accessory)
+        // With another policy, macOS sometimes makes this the active app when it launches.
+        // What the user types then goes into the test's note.
+        NSApplication.shared.setActivationPolicy(.prohibited)
         AppOverrides.install()
         window = ClickableWindow(
             contentRect: NSRect(x: -20000, y: -20000, width: 1000, height: 600),
@@ -83,6 +85,11 @@ private final class SidebarClicks {
             rootView: MainWindow(model: model, settings: AppearanceSettings(defaults: defaults), focusMode: focusMode)
         )
         window.orderFrontRegardless()
+        // These tests press no keys.
+        NSEvent.addLocalMonitorForEvents(matching: .keyDown) { _ in
+            Issue.record("The test's window got a key press, probably from the user")
+            return nil
+        }
         // The app finishes launching, which takes the key window's status away.
         runApp(for: 0.1) {}
         try await waitFor("the sidebar's rows") { self.table?.numberOfRows == self.items.count }
@@ -294,23 +301,31 @@ private func after(_ delay: TimeInterval, _ action: @escaping @MainActor () -> V
     RunLoop.main.add(timer, forMode: .common)
 }
 
-/// Calls `start` and handles events as the running app does, for `time`. What the
-/// app puts on the main queue meanwhile waits for the next `await`.
+/// Calls `start` and handles events as the running app does, for `time` and until it
+/// has handled those posted by then, however busy the Mac is. What the app puts on the
+/// main queue meanwhile waits for the next `await`.
 @MainActor
 private func runApp(for time: TimeInterval, _ start: @escaping @MainActor () -> Void) {
     var isDone = false
     RunLoop.main.perform {
         MainActor.assumeIsolated {
-            after(0, start)
-            after(time) {
-                NSApp.stop(nil)
-                // It stops only after an event.
-                NSApp.postEvent(NSEvent.otherEvent(
-                    with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
-                    windowNumber: 0, context: nil, subtype: 0, data1: 0, data2: 0
-                )!, atStart: false)
+            // Marks the event that ends this.
+            let end = 70
+            let monitor = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined) { event in
+                if event.data1 == end { NSApp.stop(nil) }
+                return event
+            }
+            after(0) {
+                start()
+                after(time) {
+                    NSApp.postEvent(NSEvent.otherEvent(
+                        with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                        windowNumber: 0, context: nil, subtype: 0, data1: end, data2: 0
+                    )!, atStart: false)
+                }
             }
             NSApp.run()
+            monitor.map(NSEvent.removeMonitor)
             isDone = true
         }
     }

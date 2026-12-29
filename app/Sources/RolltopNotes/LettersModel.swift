@@ -86,6 +86,7 @@ public final class LettersModel {
     @ObservationIgnored private let scheduler: any Scheduler
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private let jitter: ClosedRange<Double>
+    @ObservationIgnored private let now: () -> Date
 
     /// Make this before the account is restored, like `sync`, which also tells it about new
     /// letters. `make` gives the letters of a session.
@@ -96,7 +97,8 @@ public final class LettersModel {
         make: @escaping (Vault, AccountSession) -> (any LettersProtocol)?,
         scheduler: any Scheduler = TaskScheduler(),
         defaults: UserDefaults = .standard,
-        jitter: ClosedRange<Double> = 1...1.25
+        jitter: ClosedRange<Double> = 1...1.25,
+        now: @escaping () -> Date = { .now }
     ) {
         self.app = app
         self.account = account
@@ -104,6 +106,7 @@ public final class LettersModel {
         self.scheduler = scheduler
         self.defaults = defaults
         self.jitter = jitter
+        self.now = now
         // `sync` listens to these two already, and comes first.
         app.onOpen = { [weak self, onOpen = app.onOpen] in
             onOpen()
@@ -482,7 +485,7 @@ public final class LettersModel {
             }
         }
         // The core counts whole seconds.
-        return times.min().map { max($0.timeIntervalSinceNow, 0) + 1 }
+        return times.min().map { max($0.timeIntervalSince(now()), 0) + 1 }
     }
 
     private func cancelRetry() {

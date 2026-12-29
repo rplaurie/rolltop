@@ -103,11 +103,13 @@ import Testing
     }
 
     @Test func aLetterThatHasToWaitIsTriedAgainInTime() async throws {
-        mail.waiting = [waitingLetter(status: .tooManyTries(until: .now.addingTimeInterval(600)))]
+        let start = Date.now
+        mac.now = { [scheduler] in start.addingTimeInterval(scheduler.now / .seconds(1)) }
+        mail.waiting = [waitingLetter(status: .tooManyTries(until: start.addingTimeInterval(600)))]
         try await launch()
-        try await advance(.seconds(590))
+        try await advance(.seconds(600))
         #expect(exchanges == 1)
-        try await advance(.seconds(12))
+        try await advance(.seconds(1))
         #expect(exchanges == 2)
     }
 

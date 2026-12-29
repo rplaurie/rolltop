@@ -16,7 +16,7 @@ final class ManualScheduler: Scheduler {
         func cancel() { action = nil }
     }
 
-    private var now: Duration = .zero
+    private(set) var now: Duration = .zero
     private var scheduled: [Scheduled] = []
 
     func schedule(after delay: Duration, _ action: @escaping @MainActor () -> Void) -> any ScheduledAction {

@@ -17,6 +17,8 @@ final class TestMac {
     let flow: AccountFlow
     /// Set this before `sync` is used.
     var scheduler: any Scheduler = TaskScheduler()
+    /// The time for `letters`. Set this before that is used.
+    var now: () -> Date = { .now }
     /// Opens a live connection. Set this before `sync` is used too.
     var connect: (AccountSession) -> (any LiveConnectionProtocol)? = { _ in nil }
     /// Nothing syncs until a test uses this.
@@ -30,7 +32,7 @@ final class TestMac {
     private(set) lazy var letters: LettersModel = {
         let letters = LettersModel(
             app: app, account: flow.account, sync: sync, make: { [unowned self] in makeLetters($0, $1) },
-            scheduler: scheduler, defaults: settings.defaults, jitter: 1...1
+            scheduler: scheduler, defaults: settings.defaults, jitter: 1...1, now: now
         )
         flow.letters = letters
         return letters
