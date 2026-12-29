@@ -1,7 +1,7 @@
 import AppKit
 
 /// Converts rich text (from RTF or HTML on the pasteboard) to Rolltop's
-/// Markdown subset: headings, bold, italic, underline, links and lists. Other
+/// Markdown subset: headings, bold, italic, underline, strikethrough, links and lists. Other
 /// formatting is dropped, and attachments such as images are removed.
 public enum RichTextMarkdownConverter {
     public static func markdown(from attributed: NSAttributedString) -> String {
@@ -33,7 +33,7 @@ public enum RichTextMarkdownConverter {
                !style.textLists.isEmpty || style.headerLevel > 0 { found = true }
             if ((attributes[.obliqueness] as? NSNumber)?.doubleValue ?? 0) > 0 { found = true }
             if string.substring(with: run).contains(where: { !$0.isWhitespace }) {
-                if isUnderlined(attributes) { found = true }
+                if isUnderlined(attributes) || isStruckThrough(attributes) { found = true }
                 if let font = attributes[.font] as? NSFont,
                    isBold(font) || isItalic(font) || font.pointSize >= baseSize * 1.1 { found = true }
             }
@@ -158,11 +158,13 @@ public enum RichTextMarkdownConverter {
         var bold: Bool
         var italic: Bool
         var underline: Bool
+        var strikethrough: Bool
         var link: String?
         var isWhitespace: Bool { text.allSatisfy(\.isWhitespace) }
 
         func hasSameStyle(as other: Piece) -> Bool {
-            bold == other.bold && italic == other.italic && underline == other.underline && link == other.link
+            bold == other.bold && italic == other.italic && underline == other.underline
+                && strikethrough == other.strikethrough && link == other.link
         }
     }
 
@@ -190,9 +192,13 @@ public enum RichTextMarkdownConverter {
             let trailing = core.isEmpty ? "" : String(text.reversed().prefix { $0.isWhitespace }.reversed())
             let style = Piece(
                 text: core, bold: allowBold && font.map(isBold) == true,
-                italic: font.map(isItalic) == true || oblique > 0, underline: isUnderlined(attributes), link: link
+                italic: font.map(isItalic) == true || oblique > 0, underline: isUnderlined(attributes),
+                strikethrough: isStruckThrough(attributes), link: link
             )
-            if !leading.isEmpty { pieces.append(Piece(text: leading, bold: false, italic: false, underline: false, link: link)) }
+            func space(_ text: String) -> Piece {
+                Piece(text: text, bold: false, italic: false, underline: false, strikethrough: false, link: link)
+            }
+            if !leading.isEmpty { pieces.append(space(leading)) }
             if !core.isEmpty {
                 // Join runs that differ only in, say, colour, so `escape` sees a
                 // whole `<u>`.
@@ -202,7 +208,7 @@ public enum RichTextMarkdownConverter {
                     pieces.append(style)
                 }
             }
-            if !trailing.isEmpty { pieces.append(Piece(text: trailing, bold: false, italic: false, underline: false, link: link)) }
+            if !trailing.isEmpty { pieces.append(space(trailing)) }
         }
         // Whitespace between two bold (or italic or underlined) pieces stays inside the marks.
         for i in pieces.indices where pieces[i].isWhitespace {
@@ -211,6 +217,7 @@ public enum RichTextMarkdownConverter {
             pieces[i].bold = previous?.bold == true && next?.bold == true
             pieces[i].italic = previous?.italic == true && next?.italic == true
             pieces[i].underline = previous?.underline == true && next?.underline == true
+            pieces[i].strikethrough = previous?.strikethrough == true && next?.strikethrough == true
         }
 
         var output = ""
@@ -230,14 +237,17 @@ public enum RichTextMarkdownConverter {
         return output
     }
 
-    /// Text with marks around bold, italic and underlined stretches, properly nested.
+    /// Text with marks around bold, italic, underlined and struck stretches, properly nested.
     private static func emphasized(_ pieces: [Piece]) -> String {
         let underline = intervals(pieces.map(\.underline))
         // Underline goes outermost, because `a**<u>b</u>**c` isn't bold in CommonMark.
-        let bold = split(intervals(pieces.map(\.bold)), around: underline.map { ($0, sharingEdge: true) })
+        let strikethrough = split(intervals(pieces.map(\.strikethrough)), around: underline.map { ($0, sharingEdge: true) })
+        let bold = split(
+            intervals(pieces.map(\.bold)), around: underline.map { ($0, sharingEdge: true) } + strikethrough.map { ($0, sharingEdge: false) }
+        )
         let italic = split(
             intervals(pieces.map(\.italic)),
-            around: underline.map { ($0, sharingEdge: true) } + bold.map { ($0, sharingEdge: false) }
+            around: underline.map { ($0, sharingEdge: true) } + (strikethrough + bold).map { ($0, sharingEdge: false) }
         )
         // Delimiters must touch text, not spaces.
         func trimmed(_ range: Range<Int>) -> Range<Int>? {
@@ -247,7 +257,9 @@ public enum RichTextMarkdownConverter {
             return lower < upper ? lower..<upper : nil
         }
         // Outermost first, for stretches of the same text.
-        let marks = [(underline, UnderlineTag.opening, UnderlineTag.closing), (bold, "**", "**"), (italic, "*", "*")]
+        let marks = [
+            (underline, UnderlineTag.opening, UnderlineTag.closing), (strikethrough, "~~", "~~"), (bold, "**", "**"), (italic, "*", "*"),
+        ]
         let spans = marks.enumerated().flatMap { depth, mark in
             mark.0.compactMap(trimmed).map { (range: $0, depth: depth, opening: mark.1, closing: mark.2) }
         }
@@ -305,6 +317,10 @@ public enum RichTextMarkdownConverter {
         attributes[.link] == nil && ((attributes[.underlineStyle] as? NSNumber)?.intValue ?? 0) != 0
     }
 
+    private static func isStruckThrough(_ attributes: [NSAttributedString.Key: Any]) -> Bool {
+        ((attributes[.strikethroughStyle] as? NSNumber)?.intValue ?? 0) != 0
+    }
+
     private static func isBold(_ font: NSFont) -> Bool {
         let descriptor = font.fontDescriptor
         if descriptor.symbolicTraits.contains(.bold) { return true }
@@ -334,13 +350,14 @@ public enum RichTextMarkdownConverter {
             if "\\*_[]`".contains(character) { result.append("\\") }
             result.append(character)
         }
-        return result.replacingOccurrences(of: "</?[uU]>", with: #"\\$0"#, options: .regularExpression)
+        // One `~` is always text.
+        return result.replacingOccurrences(of: "</?[uU]>|~(?=~)|(?<=~)~", with: #"\\$0"#, options: .regularExpression)
     }
 
-    /// Escapes a paragraph start that would read as a heading, a list item, a quote, a rule or
-    /// the start of code.
+    /// Escapes a paragraph start that would read as a heading, a list item, a quote, a rule, the
+    /// start of code, or a line that makes a heading of the one above it.
     static func escapeLineStart(_ line: String) -> String {
-        if line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("---") || line.hasPrefix("~~~") { return "\\" + line }
+        if line.hasPrefix("#") || line.hasPrefix(">") || line.hasPrefix("---") || line.hasPrefix("===") { return "\\" + line }
         if line.hasPrefix("- ") || line.hasPrefix("+ ") { return "\\" + line }
         let digits = line.prefix { $0.isASCII && $0.isNumber }
         if !digits.isEmpty, digits.count <= 9 {

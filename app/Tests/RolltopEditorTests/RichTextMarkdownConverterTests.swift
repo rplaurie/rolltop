@@ -188,6 +188,15 @@ private func headerStyle(_ level: Int) -> NSParagraphStyle {
         #expect(RichTextMarkdownConverter.markdown(from: text) == "- **one**\n- two")
     }
 
+    @Test func struckText() {
+        let struck: [NSAttributedString.Key: Any] = [.strikethroughStyle: NSUnderlineStyle.single.rawValue]
+        #expect(RichTextMarkdownConverter.markdown(from: rich(plain("a"), (" b ", struck), plain("c"))) == "a ~~b~~ c")
+        #expect(RichTextMarkdownConverter.markdown(from: rich(plain("a ~~b~~\n===\n~~~"))) == "a \\~\\~b\\~\\~\n\\===\n\\~\\~\\~")
+        #expect(RichTextMarkdownConverter.hasFormatting(rich(("x", struck))))
+        let text = MarkdownText.attributedString(for: "a **~~b~~** ~~*c*~~", style: .standard, purpose: .pasteboard)
+        #expect(RichTextMarkdownConverter.markdown(from: text) == "a ~~**b** *c*~~")
+    }
+
     @Test func escapesMarkdownCharacters() {
         let text = rich(("x", [.font: bold]), plain(" 2 * 3 [a] snake_case\n# not a heading\n1. not a list"))
         #expect(RichTextMarkdownConverter.markdown(from: text)

@@ -212,6 +212,9 @@ private func backspace(_ marked: String, hasTitle: Bool = false) -> Shown? {
         #expect(run(.quote, "wo⟨⟩rds") == Shown("> words", "wo⟨⟩rds"))
         #expect(run(.quote, "> wo⟨⟩rds") == Shown("words", "wo⟨⟩rds"))
         #expect(run(.quote, "⟨a\n- b⟩") == Shown("> a\n> - b", "⟨a\nb⟩"))
+        // All of a block of code goes along.
+        #expect(run(.quote, "```\na\n⟨b⟩\n```\nc") == Shown("> ```\n> a\n> b\n> ```\nc", "a\n⟨b⟩\nc"))
+        #expect(run(.quote, "> ```\n> a⟨⟩\n> ```\nc") == Shown("```\na\n```\nc", "a⟨⟩\nc"))
     }
 }
 
@@ -289,6 +292,8 @@ private func backspace(_ marked: String, hasTitle: Bool = false) -> Shown? {
 
     @Test func aFenceBecomesCode() {
         #expect(enter("```⟨⟩") == Shown("```\n\n```", "⟨⟩"))
+        #expect(enter("> ```⟨⟩") == Shown("> ```\n>\n> ```", "⟨⟩") || enter("> ```⟨⟩") == Shown("> ```\n> \n> ```", "⟨⟩"))
+        #expect(enter("> ```\n> a⟨⟩\n> ```\nb")?.source == "> ```\n> a\n> \n> ```\nb")
         #expect(enter("a\n~~~swift⟨⟩\nb") == Shown("a\n~~~swift\n\n~~~\nb", "a\n⟨⟩\nb"))
         #expect(enter("```\nco⟨⟩de\n```") == Shown("```\nco\nde\n```", "co\n⟨⟩de"))
     }
@@ -329,5 +334,29 @@ private func backspace(_ marked: String, hasTitle: Bool = false) -> Shown? {
         #expect(LinkPolicy.openableURL(for: "someapp://do") == nil)
         #expect(LinkPolicy.openableURL(for: "notes") == nil)
         #expect(LinkPolicy.openableURL(for: "") == nil)
+    }
+}
+
+@Suite struct StrikethroughCommand {
+    @Test func strikesAndUnstrikes() {
+        #expect(run(.strikethrough, "a ⟨word⟩ b") == Shown("a ~~word~~ b", "a ⟨word⟩ b"))
+        #expect(run(.strikethrough, "a wo⟨⟩rd b") == Shown("a ~~word~~ b", "a wo⟨⟩rd b"))
+        #expect(run(.strikethrough, "a ~~⟨word⟩~~ b") == Shown("a word b", "a ⟨word⟩ b"))
+        #expect(run(.strikethrough, "**⟨a⟩ b**")?.source == "**~~a~~ b**")
+        #expect(run(.strikethrough, "⟨a\n- b⟩")?.source == "~~a~~\n- ~~b~~")
+        #expect(typing(.strikethrough, "a ⟨⟩")?[.strikethrough] == true)
+    }
+
+    @Test func aHeadingWithALineBelowGetsAMark() {
+        #expect(run(.strikethrough, "⟨a⟩ b\n===\nc")?.source == "# ~~a~~ b\nc")
+        #expect(run(.heading(3), "⟨⟩a\n---\nc")?.source == "### a\nc")
+        #expect(run(.heading(0), "⟨⟩a\n---\nc")?.source == "a\nc")
+        #expect(run(.quote, "⟨⟩a\n---\nc")?.source == "> ## a\nc")
+        #expect(backspace("⟨⟩a\n===\nc")?.source == "a\nc")
+        #expect(enter("a⟨⟩\n===\nc")?.source == "# a\n\nc")
+    }
+
+    @Test func bodyTextAboveARuleKeepsTheRule() {
+        #expect(run(.heading(0), "# ⟨⟩a\n---\nc")?.source == "a\n***\nc")
     }
 }

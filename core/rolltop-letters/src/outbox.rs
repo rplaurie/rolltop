@@ -209,7 +209,7 @@ pub(crate) fn unsent(vault: &Vault) -> Result<Vec<Unsent>> {
             let contents = entry.read_contents().ok()?;
             Some(Unsent {
                 name: entry.name,
-                title: contents.title,
+                title: vault.shown_title(&contents.title, &contents.body),
                 body: contents.body,
                 written_at: UNIX_EPOCH + Duration::from_millis(entry.written_at),
                 may_be_sent: entry.may_be_sent,
@@ -285,9 +285,10 @@ pub(crate) fn write(
 
 pub(crate) fn waiting(vault: &Vault, me: &AccountId) -> Result<Vec<Waiting>> {
     let entries = list(vault, me)?.into_iter().map(|(id, entry)| {
+        let contents = entry.read_contents()?;
         Ok(Waiting {
             id,
-            title: entry.read_contents()?.title,
+            title: vault.shown_title(&contents.title, &contents.body),
             name: entry.name,
             written_at: UNIX_EPOCH + Duration::from_millis(entry.written_at),
             status: entry.status,

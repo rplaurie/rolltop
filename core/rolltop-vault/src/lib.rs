@@ -23,6 +23,7 @@ pub mod mail;
 mod merge;
 mod search;
 pub mod sync;
+mod titles;
 
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
@@ -42,6 +43,7 @@ pub use uuid;
 use crate::history::History;
 use crate::mail::{ContactPart, LetterPart, Mail};
 use crate::search::{SearchIndex, Words};
+pub use crate::titles::TitleReader;
 
 /// Most bytes of UTF-8 text a note may hold, title and body together (1 MiB).
 /// Folder titles have the same limit.
@@ -269,13 +271,14 @@ struct Node {
 }
 
 impl Node {
-    /// Shows the record in its stored parent. [`Vault::repair_tree`] checks that.
-    fn new(kind: Kind, payload: &Payload, version: u64) -> Self {
+    /// Shows the record in its stored parent. [`Vault::repair_tree`] checks that. `title` is
+    /// [`Payload::shown_title`].
+    fn new(kind: Kind, payload: &Payload, title: String, version: u64) -> Self {
         Self {
             kind,
             stored_parent: payload.parent_id,
             parent: payload.parent_id,
-            title: payload.title.clone(),
+            title,
             version,
             created_at: payload.created_at,
             edited_at: payload.edited_at,
@@ -294,6 +297,7 @@ pub struct Vault {
     /// when read later.
     unreadable: HashSet<Uuid>,
     index: SearchIndex,
+    titles: Option<TitleReader>,
     /// The current time. Tests replace it.
     clock: Box<dyn Fn() -> SystemTime + Send>,
     /// Makes the ids of new records. Tests replace it.
@@ -332,11 +336,24 @@ impl Vault {
     /// key. Records that fail authentication don't stop the vault from opening:
     /// they are left out and listed by [`Vault::unreadable_records`].
     pub fn open(path: impl AsRef<Path>, key: RecordKey) -> Result<Self> {
-        let conn = Connection::open(path)?;
-        Self::from_connection(conn, key)
+        Self::from_connection(Connection::open(path)?, key, None)
     }
 
-    fn from_connection(mut conn: Connection, key: RecordKey) -> Result<Self> {
+    /// Does the same, and shows titles from older versions as `titles` reads them from the
+    /// text. Nothing that is stored changes.
+    pub fn open_reading_titles(
+        path: impl AsRef<Path>,
+        key: RecordKey,
+        titles: TitleReader,
+    ) -> Result<Self> {
+        Self::from_connection(Connection::open(path)?, key, Some(titles))
+    }
+
+    fn from_connection(
+        mut conn: Connection,
+        key: RecordKey,
+        titles: Option<TitleReader>,
+    ) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::migrate(&mut conn)?;
         Self::check_key(&conn, &key)?;
@@ -348,6 +365,7 @@ impl Vault {
             mail: Mail::default(),
             unreadable: HashSet::new(),
             index: SearchIndex::default(),
+            titles,
             clock: Box::new(SystemTime::now),
             new_id: Box::new(Uuid::new_v4),
             commits_left: None,
@@ -545,7 +563,7 @@ impl Vault {
             if batch.is_empty() {
                 break;
             }
-            for (id, record) in read_records(&self.key, &batch) {
+            for (id, record) in read_records(&self.key, self.titles.as_ref(), &batch) {
                 match record {
                     // A borrow of `self.conn` is still in use, so not `Vault::show`.
                     Some(ReadRecord::InTree(node, words)) => {
@@ -677,12 +695,14 @@ impl Vault {
     /// folder that may be in a new place, [`Vault::repair_tree`] has to follow.
     fn show(&mut self, id: Uuid, payload: &Payload, version: u64) {
         self.unreadable.remove(&id);
+        let title = payload.shown_title(self.titles.as_ref());
         match payload.kind.in_tree() {
             Some(kind) => {
-                self.index.insert(id, &payload.title, &payload.body);
-                self.nodes.insert(id, Node::new(kind, payload, version));
+                self.index.insert(id, &title, &payload.body);
+                self.nodes
+                    .insert(id, Node::new(kind, payload, title, version));
             }
-            None => self.mail.show(id, payload, version),
+            None => self.mail.show(id, payload, title, version),
         }
     }
 
@@ -741,16 +761,16 @@ impl Vault {
             ..Payload::new(Kind::Note, parent_id, title)
         };
         self.write(id, payload)?;
-        self.note_with_text(id, title, body)
+        self.note_with_text(id, body)
     }
 
     /// The note `id` as it is now, whose text is known to be this.
-    fn note_with_text(&self, id: Uuid, title: &str, body: &str) -> Result<Note> {
+    fn note_with_text(&self, id: Uuid, body: &str) -> Result<Note> {
         let node = self.node(id)?;
         Ok(Note {
             id,
             parent_id: node.parent,
-            title: title.to_owned(),
+            title: node.title.clone(),
             body: body.to_owned(),
             version: node.version,
             created_at: node.created_at.map(Into::into),
@@ -771,7 +791,7 @@ impl Vault {
             return Err(VaultError::NotANote(id));
         }
         let payload = self.read_payload(id)?;
-        self.note_with_text(id, &payload.title, &payload.body)
+        self.note_with_text(id, &payload.body)
     }
 
     /// Replaces a note's title and body. The edited date changes only if one of
@@ -803,7 +823,7 @@ impl Vault {
         };
         self.write(id, payload)?;
         self.nodes.get_mut(&id).unwrap().parent = parent;
-        self.note_with_text(id, title, body)
+        self.note_with_text(id, body)
     }
 
     /// Saves what the user typed into a note, whose body was `loaded_body` when the
@@ -827,7 +847,7 @@ impl Vault {
             Ok(stored) if stored.kind != RecordKind::Note => return Err(VaultError::NotANote(id)),
             Ok(stored) if stored.body != loaded_body && stored.body != body => {
                 if body == loaded_body {
-                    self.note_with_text(id, &stored.title, &stored.body)?
+                    self.note_with_text(id, &stored.body)?
                 } else {
                     conflict_copy = self.keep_conflict_copy(id)?;
                     self.update_note(id, title, body)?
@@ -1056,17 +1076,22 @@ enum ReadRecord {
 }
 
 /// Decrypts records on several threads. `None` stands for a damaged one.
-fn read_records(key: &RecordKey, records: &[StoredRecord]) -> Vec<(Uuid, Option<ReadRecord>)> {
+fn read_records(
+    key: &RecordKey,
+    titles: Option<&TitleReader>,
+    records: &[StoredRecord],
+) -> Vec<(Uuid, Option<ReadRecord>)> {
     let read = |record: &StoredRecord| {
         let decrypted =
             decrypt_payload(key, record.id, &record.kind, record.version, &record.sealed);
         let record_read = decrypted
             .ok()
             .map(|(payload, version)| match payload.kind.in_tree() {
-                Some(kind) => ReadRecord::InTree(
-                    Node::new(kind, &payload, version),
-                    Words::of(&payload.title, &payload.body),
-                ),
+                Some(kind) => {
+                    let title = payload.shown_title(titles);
+                    let words = Words::of(&title, &payload.body);
+                    ReadRecord::InTree(Node::new(kind, &payload, title, version), words)
+                }
                 None => ReadRecord::Mail(payload, version),
             });
         (record.id, record_read)

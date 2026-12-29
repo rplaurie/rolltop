@@ -7,8 +7,11 @@ struct InlineStyle: Hashable, Sendable {
     static let plain = InlineStyle()
 
     enum Trait: UInt32, CaseIterable, Sendable {
-        case bold = 1, italic = 2, underline = 4, code = 8
+        case bold = 1, italic = 2, underline = 4, code = 8, strikethrough = 16
     }
+
+    /// Those whose marks must touch text, not spaces. A space at the edge of one is without it.
+    static let hugging = [Trait.bold, .italic, .strikethrough]
 
     init(_ traits: Trait...) {
         for trait in traits { self[trait] = true }
@@ -33,10 +36,11 @@ struct InlineStyle: Hashable, Sendable {
         return style
     }
 
-    /// Bold, italic and underline, which go on when typing at their edges.
+    /// All but links and code, which don't go on when typing at their edges.
     var typed: InlineStyle {
         var style = self
-        style.bits &= 7
+        style.link = nil
+        style[.code] = false
         return style
     }
 }
@@ -119,6 +123,11 @@ struct LineText {
                     style: InlineStyle(emphasis.strong ? .bold : .italic),
                     opening: local(emphasis.opening), content: local(emphasis.content), closing: local(emphasis.closing)
                 ))
+            case .strikethrough(let strikethrough):
+                pairs.append(Pair(
+                    style: InlineStyle(.strikethrough), opening: local(strikethrough.opening), content: local(strikethrough.content),
+                    closing: local(strikethrough.closing)
+                ))
             case .underline(let underline):
                 pairs.append(Pair(
                     style: InlineStyle(.underline),
@@ -151,7 +160,9 @@ struct LineText {
             // Links and code don't nest in others of their kind.
             if pair.style[.code] { for place in pair.content { special[place][.code] = true } }
             if let link = pair.style.link { for place in pair.content { special[place].link = link } }
-            let change = SIMD4<Int32>(pair.style[.bold] ? 1 : 0, pair.style[.italic] ? 1 : 0, pair.style[.underline] ? 1 : 0, 0)
+            let change = SIMD4<Int32>(
+                pair.style[.bold] ? 1 : 0, pair.style[.italic] ? 1 : 0, pair.style[.underline] ? 1 : 0, pair.style[.strikethrough] ? 1 : 0
+            )
             changes[pair.content.lowerBound] &+= change
             changes[pair.content.upperBound] &-= change
         }
@@ -171,6 +182,7 @@ struct LineText {
             if open.x > 0 { style[.bold] = true }
             if open.y > 0 { style[.italic] = true }
             if open.z > 0 { style[.underline] = true }
+            if open.w > 0 { style[.strikethrough] = true }
             while nextEscape < escapes.count, escapes[nextEscape] < place - 1 { nextEscape += 1 }
             units.append(content[place])
             places.append(place)
@@ -234,6 +246,12 @@ struct LineDraft {
     /// Whether some of it is from a line without hidden marks. Then marks are to appear or
     /// disappear with the length of the line.
     var isLong = false
+
+    /// The text of a line that has this source behind its marks.
+    init(source: [unichar]) {
+        let text = NSString(units: source)
+        self.init(LineText(MarkdownParser.parseLine(text, NSRange(location: 0, length: source.count)), in: text))
+    }
 
     /// `units` as they are, without any style.
     init(literal units: [unichar]) {
@@ -382,7 +400,7 @@ extension LineText {
         let start = range.lowerBound > 0 ? places[range.lowerBound - 1] + 1 : 0
         let end = range.upperBound < count ? places[range.upperBound] - (isEscaped[range.upperBound] ? 1 : 0) : content.count
         guard start <= end else { return nil }
-        var changes = [SIMD4<Int32>](repeating: .zero, count: end - start + 2)
+        var changes = [SIMD8<Int32>](repeating: .zero, count: end - start + 2)
         var isInMark = [Bool](repeating: false, count: end - start + 1)
         var links = [Int?](repeating: nil, count: end - start + 1)
         for pair in pairs where pair.opening.lowerBound <= end && pair.closing.upperBound >= start {
@@ -393,13 +411,13 @@ extension LineText {
             }
             let from = max(pair.content.lowerBound, start), to = min(pair.content.upperBound, end)
             guard from <= to else { continue }
-            let traits = InlineStyle.Trait.allCases.map { pair.style[$0] ? Int32(1) : 0 }
-            let change = SIMD4(traits[0], traits[1], traits[2], traits[3])
+            var change = SIMD8<Int32>.zero
+            for (index, trait) in InlineStyle.Trait.allCases.enumerated() where pair.style[trait] { change[index] = 1 }
             changes[from - start] &+= change
             changes[to + 1 - start] &-= change
             if let link = pair.style.link { for place in from...to { links[place - start] = link } }
         }
-        var open = SIMD4<Int32>.zero
+        var open = SIMD8<Int32>.zero
         for place in start...end {
             open &+= changes[place - start]
             guard !isInMark[place - start] else { continue }
@@ -423,7 +441,7 @@ extension LineText {
         var start = end - 1
         var marks = 1
         switch mark {
-        case Char.asterisk, Char.underscore, Char.backtick:
+        case Char.asterisk, Char.underscore, Char.tilde, Char.backtick:
             while start > 0, units[start - 1] == mark { start -= 1 }
             marks = end - start
             guard mark == Char.backtick else { break }
@@ -482,7 +500,7 @@ extension LineText {
         }
         // Otherwise something shows that didn't before.
         guard next == text.count else { return nil }
-        if mark == Char.asterisk || mark == Char.underscore {
+        if mark == Char.asterisk || mark == Char.underscore || mark == Char.tilde {
             // The first `*` at the end of `**bold*` isn't for italics. One more is about to come.
             guard hidden.count == 2 * marks, hidden.suffix(marks).first == start, let first = hidden.first,
                   hidden.prefix(marks).elementsEqual(first..<first + marks), units[first..<first + marks].allSatisfy({ $0 == mark }),
@@ -533,7 +551,10 @@ extension LineDraft {
             if middle == units.indices { break }
         }
         // Some of the bold or italic can't be written, so do without. The text itself matters more.
-        for traits in [[InlineStyle.Trait.italic], [.bold], [.bold, .italic]] {
+        for traits in [
+            [InlineStyle.Trait.italic], [.bold], [.strikethrough], [.bold, .italic], [.bold, .strikethrough], [.italic, .strikethrough],
+            InlineStyle.hugging,
+        ] {
             var other = self
             for index in units.indices { for trait in traits { other.styles[index][trait] = false } }
             for way in MarkdownWriter.Way.all where way.escapes { _ = check(MarkdownWriter(other, way).write(units.indices)) }
@@ -563,7 +584,8 @@ extension LineDraft {
         let all = prefix + content
         let source = NSString(characters: all, length: all.count)
         let line = MarkdownParser.parseLine(source, NSRange(location: 0, length: all.count))
-        let isFence = prefix.isEmpty && MarkdownParser.fence(length: all.count, { all[$0] }) != nil
+        // Only a quote can have code in it.
+        let isFence = line.block == .paragraph && MarkdownParser.fence(content) != nil
         guard line.contentRange.location == prefix.count, !isFence else {
             return (LineText(literal: content), false)
         }
@@ -588,7 +610,7 @@ extension LineDraft {
         for index in units.indices {
             var wanted = styles[index], found = text.styles[index]
             if Char.isWhitespace(units[index]) {
-                for trait in [InlineStyle.Trait.bold, .italic] {
+                for trait in InlineStyle.hugging {
                     wanted[trait] = false
                     found[trait] = false
                 }
@@ -610,7 +632,7 @@ private struct MarkdownWriter {
         var escapes: Bool
         /// `_` works where the `*` of another mark is next to it, but not inside a word.
         var italic: unichar
-        /// Whether bold and italic always go inside of links and `<u>`. In `**[a](b)**c`, they
+        /// Whether bold, italic and strikethrough always go inside of links and `<u>`. In `**[a](b)**c`, they
         /// couldn't end, because there is punctuation before them and a letter after them.
         var isInside: Bool
 
@@ -623,7 +645,11 @@ private struct MarkdownWriter {
     }
 
     /// From the outermost to the innermost, for those that end at the same place.
-    private enum Mark: Int, CaseIterable { case underline, link, bold, italic, code }
+    private enum Mark: Int, CaseIterable {
+        case underline, link, strikethrough, bold, italic, code
+
+        var isHugging: Bool { self == .strikethrough || self == .bold || self == .italic }
+    }
 
     private struct Open {
         var mark: Mark
@@ -650,7 +676,7 @@ private struct MarkdownWriter {
         for index in units.indices.dropFirst() where styles[index][.code] && styles[index - 1][.code] && styles[index].link == styles[index - 1].link {
             styles[index] = styles[index - 1]
         }
-        for trait in [InlineStyle.Trait.bold, .italic] {
+        for trait in InlineStyle.hugging {
             // The marks must touch text, not spaces. Between two bold words, the space is bold too.
             var last: Int?
             for index in units.indices where !Char.isWhitespace(units[index]) || styles[index][.code] {
@@ -674,6 +700,7 @@ private struct MarkdownWriter {
         switch mark {
         case .underline: styles[index][.underline]
         case .link: styles[index].link != nil
+        case .strikethrough: styles[index][.strikethrough]
         case .bold: styles[index][.bold]
         case .italic: styles[index][.italic]
         case .code: styles[index][.code]
@@ -710,13 +737,13 @@ private struct MarkdownWriter {
             // Links and code are never cut in two, so what ends inside of them starts there again.
             for mark in starting where mark == .link || mark == .code || mark == .underline && way.isInside {
                 let cuts = way.isInside && mark != .code
-                if let first = open.firstIndex(where: { $0.end < end(mark) || cuts && ($0.mark == .bold || $0.mark == .italic) }) {
+                if let first = open.firstIndex(where: { $0.end < end(mark) || cuts && $0.mark.isHugging }) {
                     close(from: first)
                 }
             }
             starting = Mark.allCases.filter { mark in has(mark, index) && !open.contains { $0.mark == mark } }
             starting.sort { a, b in
-                if way.isInside, (a == .bold || a == .italic) != (b == .bold || b == .italic) { return b == .bold || b == .italic || a == .code }
+                if way.isInside, a.isHugging != b.isHugging { return b.isHugging || a == .code }
                 return end(a) == end(b) ? a.rawValue < b.rawValue : end(a) > end(b)
             }
             for mark in starting {
@@ -734,6 +761,7 @@ private struct MarkdownWriter {
     private func marks(_ mark: Mark, _ range: Range<Int>) -> (opening: [unichar], closing: [unichar]) {
         switch mark {
         case .underline: return (Array(UnderlineTag.opening.utf16), Array(UnderlineTag.closing.utf16))
+        case .strikethrough: return ([Char.tilde, Char.tilde], [Char.tilde, Char.tilde])
         case .bold: return ([Char.asterisk, Char.asterisk], [Char.asterisk, Char.asterisk])
         case .italic: return ([way.italic], [way.italic])
         case .link:
@@ -761,6 +789,10 @@ private struct MarkdownWriter {
         guard way.escapes else { return false }
         switch units[index] {
         case Char.backslash, Char.asterisk, Char.underscore, Char.backtick, Char.openBracket, Char.closeBracket, Char.exclamation: return true
+        case Char.tilde:
+            return [index - 1, index, index + 1].contains {
+                units.indices.contains($0) && ($0 != index && units[$0] == Char.tilde || styles[$0][.strikethrough])
+            }
         case Char.lessThan: return UnderlineTag.tag(at: index) { units.indices.contains($0) ? units[$0] : nil } != nil
         default: return false
         }

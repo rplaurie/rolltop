@@ -1,9 +1,9 @@
 import Foundation
 
-/// Parses Rolltop's Markdown subset into lines with block and inline structure. Doesn't look
-/// for fenced blocks of code: `MarkdownDocument` does.
+/// Parses Rolltop's Markdown subset into lines with block and inline structure. Looks at one
+/// line at a time: `MarkdownDocument` finds fenced blocks of code and underlined headings.
 ///
-/// Emphasis follows the CommonMark delimiter rules (flanking, the rule of
+/// Emphasis and `~~` follow the CommonMark delimiter rules (flanking, the rule of
 /// three, `_` not matching inside words), but only within one line. As in
 /// CommonMark, `<u>` and `</u>` are ordinary punctuation to those rules.
 public enum MarkdownParser {
@@ -75,14 +75,21 @@ public enum MarkdownParser {
     /// The space after `>` can be missing. What the user types never lacks it: without one, it's
     /// stored as text.
     private static func parseQuote(_ text: NSString, _ range: NSRange) -> (range: NSRange, depth: Int) {
-        let end = NSMaxRange(range)
-        var index = range.location, depth = 0
-        while index < end, text.character(at: index) == Char.greaterThan {
+        let quote = quote(length: range.length) { text.character(at: range.location + $0) }
+        return (NSRange(location: range.location, length: quote.length), quote.depth)
+    }
+
+    /// The marks of a quote at the start of a line, and how many levels they are. In code, what
+    /// comes after the levels of the block is text, so there is a `limit`.
+    @inline(__always)
+    static func quote(length: Int, limit: Int = .max, _ character: (Int) -> unichar) -> (length: Int, depth: Int) {
+        var index = 0, depth = 0
+        while index < length, depth < limit, character(index) == Char.greaterThan {
             index += 1
             depth += 1
-            if index < end, Char.isSpaceOrTab(text.character(at: index)) { index += 1 }
+            if index < length, Char.isSpaceOrTab(character(index)) { index += 1 }
         }
-        return (NSRange(location: range.location, length: index - range.location), depth)
+        return (index, depth)
     }
 
     private static func parseHeading(_ text: NSString, _ range: NSRange) -> MarkdownHeading? {
@@ -178,6 +185,42 @@ public enum MarkdownParser {
         }
         return Fence(character: mark, count: count, hasInfo: hasInfo)
     }
+
+    /// The level of the heading that a line makes of the text above it: 1 for `===` and 2 for
+    /// `---`, or else 0. `character` gives the units of the line behind any quote marks.
+    ///
+    /// CommonMark also takes one or two of them. Here those are text: people write `-- ` above
+    /// their name, and a lone `-` is a list that has just begun.
+    static func underlineLevel(length: Int, _ character: (Int) -> unichar) -> Int {
+        guard length <= longestStyledLine else { return 0 }
+        var start = 0
+        while start < length, start < 4, character(start) == Char.space { start += 1 }
+        guard start < 4, length - start >= 3 else { return 0 }
+        let mark = character(start)
+        guard mark == Char.equals || mark == Char.hyphen else { return 0 }
+        var index = start
+        while index < length, character(index) == mark { index += 1 }
+        guard index - start >= 3 else { return 0 }
+        while index < length, Char.isSpaceOrTab(character(index)) { index += 1 }
+        return index < length ? 0 : mark == Char.equals ? 1 : 2
+    }
+
+    /// Whether `===` or `---` in the next line, behind as many quote marks, makes a heading of
+    /// this one. Only of this one: in Rolltop, each line is a paragraph of its own.
+    static func canBeUnderlined(_ text: NSString, _ range: NSRange) -> Bool {
+        guard range.length <= longestStyledLine else { return false }
+        let line = parseLine(text, range, limit: -1), content = line.contentRange
+        guard line.block == .paragraph else { return false }
+        func character(_ index: Int) -> unichar { text.character(at: content.location + index) }
+        var start = 0
+        while start < content.length, Char.isWhitespace(character(start)) {
+            // Text that is this far in is code to other apps.
+            guard start < 3, character(start) == Char.space else { return false }
+            start += 1
+        }
+        return start < content.length && fence(length: content.length, character) == nil
+            && underlineLevel(length: content.length, character) == 0
+    }
 }
 
 // MARK: - Inlines
@@ -256,7 +299,7 @@ private struct InlineParser {
                 } else {
                     index += 1
                 }
-            case Char.asterisk, Char.underscore:
+            case Char.asterisk, Char.underscore, Char.tilde:
                 index = scanDelimiterRun(at: index, character: c)
             case Char.backtick:
                 index = scanCode(at: index)
@@ -289,6 +332,8 @@ private struct InlineParser {
     private mutating func scanDelimiterRun(at start: Int, character: unichar) -> Int {
         var index = start
         while char(index) == character { index += 1 }
+        // One `~` means "about", and three can start code.
+        if character == Char.tilde, index - start != 2 { return index }
         let before = char(start - 1)
         let after = char(index)
         let beforeIsSpace = before.map(Char.isWhitespace) ?? true
@@ -300,7 +345,7 @@ private struct InlineParser {
 
         let canOpen: Bool
         let canClose: Bool
-        if character == Char.asterisk {
+        if character != Char.underscore {
             canOpen = leftFlanking
             canClose = rightFlanking
         } else {
@@ -487,7 +532,7 @@ private struct InlineParser {
         guard bottom < delimiters.count else { return }
         // Where the search for an opener ends, for each kind of closer. Below that, an
         // earlier closer of the same kind found none.
-        var openersBottom = [Int](repeating: bottom, count: 12)
+        var openersBottom = [Int](repeating: bottom, count: 18)
         var closerIndex = bottom
         while closerIndex < delimiters.count {
             let closer = delimiters[closerIndex]
@@ -495,7 +540,7 @@ private struct InlineParser {
                 closerIndex += 1
                 continue
             }
-            let kind = (closer.character == Char.asterisk ? 6 : 0) + (closer.canOpen ? 3 : 0) + closer.originalCount % 3
+            let kind = (closer.character == Char.asterisk ? 6 : closer.character == Char.tilde ? 12 : 0) + (closer.canOpen ? 3 : 0) + closer.originalCount % 3
             var openerIndex = closer.previous
             while openerIndex >= openersBottom[kind], !delimiters[openerIndex].opens(closer) {
                 openerIndex = delimiters[openerIndex].previous
@@ -510,12 +555,12 @@ private struct InlineParser {
             let used = opener.count >= 2 && closer.count >= 2 ? 2 : 1
             let openingRange = NSRange(location: opener.start + opener.count - used, length: used)
             let closingRange = NSRange(location: closer.start, length: used)
-            inlines.append(.emphasis(MarkdownEmphasis(
-                strong: used == 2,
-                opening: openingRange,
-                content: NSRange(location: NSMaxRange(openingRange), length: closingRange.location - NSMaxRange(openingRange)),
-                closing: closingRange
-            )))
+            let content = NSRange(location: NSMaxRange(openingRange), length: closingRange.location - NSMaxRange(openingRange))
+            inlines.append(
+                closer.character == Char.tilde
+                    ? .strikethrough(MarkdownStrikethrough(opening: openingRange, content: content, closing: closingRange))
+                    : .emphasis(MarkdownEmphasis(strong: used == 2, opening: openingRange, content: content, closing: closingRange))
+            )
             delimiters[openerIndex].count -= used
             delimiters[closerIndex].count -= used
             delimiters[closerIndex].start += used
@@ -533,6 +578,7 @@ private extension MarkdownInline {
     var sortRange: NSRange {
         switch self {
         case .emphasis(let emphasis): return emphasis.range
+        case .strikethrough(let strikethrough): return strikethrough.range
         case .underline(let underline): return underline.range
         case .link(let link): return link.range
         case .code(let code): return code.range
@@ -545,6 +591,7 @@ private extension MarkdownInline {
 
 enum Char {
     static let hash = unichar(UInt8(ascii: "#"))
+    static let equals = unichar(UInt8(ascii: "="))
     static let hyphen = unichar(UInt8(ascii: "-"))
     static let asterisk = unichar(UInt8(ascii: "*"))
     static let plus = unichar(UInt8(ascii: "+"))

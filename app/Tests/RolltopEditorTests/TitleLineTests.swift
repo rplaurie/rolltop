@@ -81,4 +81,14 @@ import Testing
         #expect(run(.bold, "⟨# Title⟩") == Shown("# **Title**", "⟨Title⟩"))
         #expect(run(.italic, "# Ti⟨⟩tle") == Shown("# *Title*", "Ti⟨⟩tle"))
     }
+
+    /// The line that made the title a heading would be text below it.
+    @Test(arguments: [
+        ("Title\n===\nBody", "# Title\nBody"), ("Title\n---", "# Title\n"), ("\n Title\r\n---\r\n\r\nBody", "# Title\r\n\r\nBody"),
+        ("Title\n\n---\nBody", "# Title\n\n---\nBody"), ("- Title\n---\nBody", "# Title\n---\nBody"), ("Title\n--", "# Title\n--"),
+        ("# Title\n===", "# Title\n==="),
+    ])
+    func takesALineBelowAway(text: String, expected: String) {
+        #expect(TitleLine.added(to: text) == expected)
+    }
 }

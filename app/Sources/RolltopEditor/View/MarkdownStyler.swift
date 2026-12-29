@@ -226,6 +226,7 @@ final class Looks {
             // Underlined text has its line in the text's own colour, also under a link.
             if !run[.underline] { attributes[.underlineColor] = style.linkUnderlineColor }
         }
+        if run[.strikethrough] { attributes[.strikethroughStyle] = NSUnderlineStyle.single.rawValue }
         return attributes
     }
 }

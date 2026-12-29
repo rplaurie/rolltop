@@ -231,7 +231,8 @@ impl NewLetter {
 }
 
 impl Mail {
-    pub fn show(&mut self, id: Uuid, payload: &Payload, version: u64) {
+    /// `title` is [`Payload::shown_title`].
+    pub fn show(&mut self, id: Uuid, payload: &Payload, title: String, version: u64) {
         if let Some(letter) = &payload.letter {
             let date = payload.created_at.unwrap_or(Millis(0));
             let entry = LetterEntry {
@@ -239,7 +240,7 @@ impl Mail {
                 mailbox: letter.mailbox,
                 account: letter.account.clone(),
                 name: letter.name.clone(),
-                title: payload.title.clone(),
+                title,
                 date: date.into(),
                 is_read: letter.is_read,
                 from_removed_device: letter.from_removed_device,

@@ -1,12 +1,12 @@
 import Foundation
 
 // The Markdown subset Rolltop formats: headings, quotes, bulleted and numbered lists,
-// rules, bold, italic, links, images as links, and code. Markdown has no underline, so that
-// is the HTML `<u>text</u>`. Anything else, other HTML included, stays plain text.
+// rules, bold, italic, strikethrough, links, images as links, and code. Markdown has no
+// underline, so that is the HTML `<u>text</u>`. Anything else, other HTML included, stays plain text.
 //
 // All ranges are UTF-16 `NSRange`s into the text that was parsed. Parsing is line by line:
-// only a fenced block of code spans line breaks, and `MarkdownDocument` finds those. That
-// keeps the work for each key local to the edited paragraph.
+// only a fenced block of code and an underlined heading span line breaks, and
+// `MarkdownDocument` finds those. That keeps the work for each key local to the edited paragraph.
 //
 // Only what has text to show is formatting. The marks of `[](address)` or `<u></u>` would
 // otherwise be somewhere that nobody can see, so they are plain text.
@@ -84,6 +84,7 @@ public struct MarkdownListItem: Equatable, Sendable {
 
 public enum MarkdownInline: Equatable, Sendable {
     case emphasis(MarkdownEmphasis)
+    case strikethrough(MarkdownStrikethrough)
     case underline(MarkdownUnderline)
     case link(MarkdownLink)
     case code(MarkdownCode)
@@ -99,6 +100,16 @@ public struct MarkdownEmphasis: Equatable, Sendable {
     public var closing: NSRange
 
     /// Delimiters and content together.
+    public var range: NSRange { NSRange(location: opening.location, length: NSMaxRange(closing) - opening.location) }
+}
+
+/// `~~struck through~~`.
+public struct MarkdownStrikethrough: Equatable, Sendable {
+    public var opening: NSRange
+    public var content: NSRange
+    public var closing: NSRange
+
+    /// Tildes and content together.
     public var range: NSRange { NSRange(location: opening.location, length: NSMaxRange(closing) - opening.location) }
 }
 

@@ -1,4 +1,5 @@
 import Foundation
+import RolltopCore
 import RolltopEditor
 
 /// A note's title is its title line, without Markdown marks. The body keeps the
@@ -47,5 +48,14 @@ public enum NoteTitle {
             length += 1
         }
         return start
+    }
+}
+
+/// Reads titles for the vault, which shows those that an older version stored with marks as
+/// they are made now. The vault asks from several threads.
+final class NoteTitleReader: TitleReader {
+    func title(start: String) -> String {
+        // The vault can ask for thousands in one call.
+        autoreleasepool { NoteTitle.title(of: start) }
     }
 }

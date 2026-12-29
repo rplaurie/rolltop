@@ -1157,3 +1157,84 @@ fn a_v2_vault_can_hold_letters() {
     assert_eq!(vault.get_note(note.id).unwrap(), note);
     assert_eq!(vault.letters(Mailbox::Inbox).len(), 1);
 }
+
+/// Stands in for the app: the first line without asterisks, and with `\*` as one.
+fn title_reader() -> TitleReader {
+    Arc::new(|start| {
+        let line = start.lines().next().unwrap_or_default();
+        let line = line.trim_start_matches("# ").replace("\\*", "\0");
+        line.replace('*', "").replace('\0', "*")
+    })
+}
+
+#[test]
+fn old_titles_are_shown_without_marks_and_stay_stored() {
+    let (_dir, path, mut vault) = new_vault();
+    let folder = vault.create_folder(None, "*Work*").unwrap();
+    let old = vault
+        .create_note(None, "**Old** plan", "# **Old** plan\ntext")
+        .unwrap();
+    let literal = vault.create_note(None, "2 * 3", "# 2 \\* 3\ntext").unwrap();
+    drop(vault);
+
+    let stored = |path: &Path| {
+        let conn = Connection::open(path).unwrap();
+        let mut rows = conn
+            .prepare("SELECT id, version, ciphertext FROM records ORDER BY id")
+            .unwrap();
+        let rows = rows
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, Vec<u8>>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, Vec<u8>>(2)?,
+                ))
+            })
+            .unwrap();
+        rows.collect::<rusqlite::Result<Vec<_>>>().unwrap()
+    };
+    let before = stored(&path);
+    let mut vault = Vault::open_reading_titles(&path, key(), title_reader()).unwrap();
+    assert_eq!(
+        titles(&vault.list_children(None).unwrap()),
+        ["*Work*", "2 * 3", "Old plan"]
+    );
+    assert_eq!(titles(&vault.search("old")), ["Old plan"]);
+    let note = vault.get_note(old.id).unwrap();
+    assert_eq!(
+        (note.title.as_str(), note.edited_at),
+        ("Old plan", old.edited_at)
+    );
+    assert_eq!(vault.get_note(literal.id).unwrap().title, "2 * 3");
+    assert_eq!(stored(&path), before);
+
+    // Moving it writes the title as it was, and still shows it without marks.
+    let moved = vault.move_entry(old.id, Some(folder.id)).unwrap();
+    assert_eq!(
+        (moved.title.as_str(), moved.edited_at),
+        ("Old plan", old.edited_at)
+    );
+    assert_eq!(vault.stored_payload(old.id).unwrap().title, "**Old** plan");
+    // Saving a change stores the new one.
+    let body = "# **Old** plan\nmore";
+    let saved = vault
+        .save_note(old.id, &old.body, "Old plan", body)
+        .unwrap();
+    assert_eq!(saved.note.title, "Old plan");
+    assert_eq!(vault.stored_payload(old.id).unwrap().title, "Old plan");
+}
+
+#[test]
+fn old_titles_of_letters_are_shown_without_marks() {
+    let (_dir, path, mut vault) = new_vault();
+    let mut old = letter("a");
+    old.title = "**Hello** 2 \\* 3".into();
+    old.body = "# **Hello** 2 \\* 3\n\nzebrabody".into();
+    let id = save(&mut vault, old).unwrap();
+    drop(vault);
+
+    let mut vault = Vault::open_reading_titles(&path, key(), title_reader()).unwrap();
+    assert_eq!(vault.letters(Mailbox::Inbox)[0].title, "Hello 2 * 3");
+    assert_eq!(vault.letter(id).unwrap().entry.title, "Hello 2 * 3");
+    assert_eq!(vault.stored_payload(id).unwrap().title, "**Hello** 2 \\* 3");
+}

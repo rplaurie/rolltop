@@ -977,7 +977,7 @@ impl Vault {
         };
         self.write(id, payload)?;
         self.repair_tree();
-        self.note_with_text(id, title, body)
+        self.note_with_text(id, body)
     }
 }
 

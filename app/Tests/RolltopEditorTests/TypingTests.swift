@@ -88,6 +88,11 @@ final class TypingEditor {
         ("—-x", "---\nx", "\nx"),
         ("```\na *b* c\nd", "```\na *b* c\nd\n```", "a *b* c\nd"),
         ("***both***", "***both***", "both"),
+        ("a ~~word~~ b", "a ~~word~~ b", "a word b"),
+        ("**a ~~b~~** ~c~", "**a ~~b~~** ~c~", "a b ~c~"),
+        ("~~~~", "\\~~~~", "~~~~"),
+        ("a\n===\nb", "a\n\\===\nb", "a\n===\nb"),
+        ("> ```\nx\ny", "> ```\n> x\n> y\n> ```", "x\ny"),
     ])
     func marksBecomeFormatting(typed: String, markdown: String, screen: String) {
         let editor = TypingEditor()
@@ -264,9 +269,9 @@ final class TypingEditor {
     }
 
     @Test func typingOnARuleGoesBelowIt() {
-        let editor = TypingEditor("a\n---")
+        let editor = TypingEditor("a\n\n---")
         editor.type("x")
-        #expect(editor.saved == "a\n---\nx")
+        #expect(editor.saved == "a\n\n---\nx")
         editor.check()
         let none = NSRange(location: NSNotFound, length: 0)
         let composed = TypingEditor("---\nb")
@@ -443,6 +448,23 @@ final class TypingEditor {
         #expect(hover.text == nil)
     }
 
+    /// None of the marks that don't show may hide where a link goes.
+    @Test(arguments: [
+        "~~[good.com](https://bad.com)~~", "[~~good.com~~](https://bad.com)", "[good.com](https://bad.com)\n===", "> [good.com](https://bad.com)\n> ---",
+        "a\n\n**~~[good.com](https://bad.com)~~**", "> > ~~<u>[good.com](https://bad.com)</u>~~",
+    ])
+    func everyLinkHasItsAddress(source: String) {
+        let editor = TypingEditor(source)
+        let place = (editor.view.string as NSString).range(of: "good").location
+        #expect(editor.view.textStorage?.attribute(.markdownLinkDestination, at: place, effectiveRange: nil) as? String == "https://bad.com")
+        #expect(editor.view.document.link(at: NSRange(location: place + 1, length: 0))?.destination == "https://bad.com")
+    }
+
+    /// In code, a link is text, so its address shows.
+    @Test func linksInQuotedCodeShowWhole() {
+        #expect(TypingEditor("> ```\n> [good.com](https://bad.com)\n> ```").screen == "[good.com](https://bad.com)")
+    }
+
     // MARK: VoiceOver
 
     @Test func voiceOverHearsTheTextAndItsBullets() throws {
@@ -458,7 +480,7 @@ final class TypingEditor {
 
     /// Whatever the user does, the screen shows what the Markdown says, and undo goes all the
     /// way back.
-    @Test(arguments: 1...12) func randomUse(seed: UInt64) {
+    @Test(arguments: 1...24) func randomUse(seed: UInt64) {
         var random = SeededRandom(state: seed)
         let start = RandomText.make(&random, pieces: 8)
         let editor = TypingEditor(start)
@@ -468,19 +490,20 @@ final class TypingEditor {
             let length = editor.view.document.shownLength
             if Int.random(in: 0..<3, using: &random) == 0 {
                 let location = Int.random(in: 0...length, using: &random)
-                editor.select(location, Bool.random(using: &random) ? 0 : min(length - location, Int.random(in: 0...6, using: &random)))
+                let selected = NSRange(location: location, length: Bool.random(using: &random) ? 0 : min(length - location, Int.random(in: 0...6, using: &random)))
+                editor.view.setSelectedRange((editor.view.string as NSString).wholeCharacters(in: selected))
             }
             let before = editor.saved
             switch Int.random(in: 0..<12, using: &random) {
             case 0...4:
-                let text = ["*", "**", "`", "_", "a", " ", "\n", "- ", "# ", "> ", "word ", "~", "[a](b)", "\\", "1. "].randomElement(using: &random)!
+                let text = ["*", "**", "`", "_", "a", " ", "\n", "- ", "# ", "> ", "word ", "~", "~~", "[a](b)", "\\", "1. "].randomElement(using: &random)!
                 log.append("type \(text.debugDescription)")
                 editor.type(text)
             case 5, 6:
                 log.append("backspace")
                 editor.press(backspace)
             case 7:
-                let command = [EditorCommand.bold, .italic, .underline, .code, .quote, .bulletList, .numberedList, .heading(2)].randomElement(using: &random)!
+                let command = [EditorCommand.bold, .italic, .underline, .strikethrough, .code, .quote, .bulletList, .numberedList, .heading(2)].randomElement(using: &random)!
                 log.append("\(command)")
                 editor.perform(command)
             case 8:

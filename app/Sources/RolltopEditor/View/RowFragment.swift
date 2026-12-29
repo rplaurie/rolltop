@@ -130,7 +130,9 @@ final class RowFragment: NSTextLayoutFragment {
             let start = (isFirst && isStart ? top - padding : point.y).rounded()
             // The lines have their own space only above the text.
             let end = (isEnd ? bottom + style.textSize * 0.55 : point.y + layoutFragmentFrame.height).rounded()
-            let rect = NSRect(x: left, y: start, width: column.width, height: end - start)
+            // Beside the bars of a quote.
+            let x = left + CGFloat(decoration.quoteDepth) * decoration.quoteStep
+            let rect = NSRect(x: x, y: start, width: max(0, left + column.width - x), height: end - start)
             let radius: CGFloat = 6
             // Rounded only at the start and the end of the block.
             var shape = rect

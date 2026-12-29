@@ -11,7 +11,8 @@ enum HostileText {
     static let patterns: [(name: String, start: String, unit: String, end: String)] = [
         ("prose", "", "The quick **brown** fox [jumps](https://example.com) over. ", ""),
         ("closers", "", "x* ", ""), ("openers", "", "*x ", ""), ("mixed marks", "", "*a_ ", ""),
-        ("threes", "", "a**b*c*** ", ""), ("italics", "", "*b* ", ""), ("only marks", "", "*", ""),
+        ("threes", "", "a**b*c*** ", ""), ("italics", "", "*b* ", ""), ("struck", "", "~~b~~ ", ""), ("struck openers", "", "~~b ", ""), ("struck closers", "", "b~~ ", ""),
+        ("struck and italic", "", "~~a *b", ""), ("only tildes", "", "~", ""), ("pairs of tildes", "", "~~ ", ""), ("equals signs", "", "=", ""), ("hyphens", "", "-", ""), ("only marks", "", "*", ""),
         ("open brackets, then links", "[", "[a](b)", ""), ("open links", "", "[](", ""), ("open links with text", "", "[](\(String(repeating: "x", count: 100))", ""),
         ("open links in marks", "", "[*a](b", ""), ("open titles", "", "[](a (", ""), ("titles with one end", "", "[](a (", ") x"),
         ("open quotes", "", "[](a \"", ""), ("angle brackets", "", "[](<", ""), ("tags", "", "<u>", ""), ("less than", "", "<", ""),
@@ -74,7 +75,8 @@ enum HostileText {
     }
 
     /// Many short lines that each could be the start of something.
-    @MainActor @Test(arguments: ["```\n", "~~~\nx\n~~~\n", "> ", "> > a\n", "---\n", "- a\n", "1. a\n", "# \n", "\n", "```\n~~~\n"])
+    @MainActor @Test(arguments: ["```\n", "~~~\nx\n~~~\n", "> ", "> > a\n", "---\n", "- a\n", "1. a\n", "# \n", "\n", "```\n~~~\n", "===\n", "a\n===\n", "a\n---\n", "> ```js\n", "> ```\n", "> ```\n> x\n> ```\n", "> ~~~\n> > ```\n",
+        "> ```\n> > ```\n> > > ```\n"])
     func manyRows(rows: String) {
         for length in [1 << 13, 1 << 16, 1 << 20] {
             let text = String(repeating: rows, count: length / rows.utf16.count)

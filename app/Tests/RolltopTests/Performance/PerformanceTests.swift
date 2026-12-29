@@ -24,12 +24,22 @@ struct PerformanceTests {
         var vault: Vault!
         try measure("open the vault, off the main thread", limit: 400, runs: 4) { _ in
             vault = nil
-            vault = try Vault.open(path: sample.path, key: SampleVault.key)
+            vault = try Vault.openReadingTitles(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
         }
         let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
         measure("make the notes model", limit: 20) { _ in _ = NotesModel(vault: vault, defaults: defaults) }
         try measure("read all entries", limit: 12) { _ in _ = try vault.entries() }
         measure("search for a letter", limit: 16) { _ in _ = vault.search(query: "a") }
+
+        // Every title could have been stored with marks by an older version.
+        for id in sample.notes {
+            let note = try vault.note(id: id)
+            _ = try vault.updateNote(id: id, title: "**\(note.title)**", body: note.body.replacing("# \(note.title)", with: "# **\(note.title)**", maxReplacements: 1))
+        }
+        try measure("open the vault with 5,000 old titles, off the main thread", limit: 400, runs: 4) { _ in
+            vault = nil
+            vault = try Vault.openReadingTitles(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
+        }
     }
 
     // MARK: The list
@@ -374,7 +384,7 @@ private final class TestApp {
             }
             self.mac = mac
         } else {
-            vault = try Vault.open(path: sample.path, key: SampleVault.key)
+            vault = try Vault.openReadingTitles(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
             model = NotesModel(vault: vault, defaults: defaults)
             mac = nil
         }

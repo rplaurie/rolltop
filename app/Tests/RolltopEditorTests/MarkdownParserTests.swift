@@ -18,7 +18,7 @@ private func emphases(_ text: String) -> [MarkdownEmphasis] {
 
 /// What a part of a line can be, for compact assertions.
 private enum Part: Equatable {
-    case bold, italic, underline, code, link(destination: String)
+    case bold, italic, underline, strikethrough, code, link(destination: String)
     /// Doesn't show.
     case mark
 }
@@ -37,6 +37,7 @@ private func covered(_ text: String, _ match: (Part) -> Bool) -> [String] {
         switch inline {
         case .emphasis(let e): [(.mark, e.opening), (e.strong ? .bold : .italic, e.content), (.mark, e.closing)]
         case .underline(let u): [(.mark, u.opening), (.underline, u.content), (.mark, u.closing)]
+        case .strikethrough(let s): [(.mark, s.opening), (.strikethrough, s.content), (.mark, s.closing)]
         case .code(let c): [(.mark, c.opening), (.code, c.content), (.mark, c.closing)]
         case .link(let l): [(.mark, l.opening), (.link(destination: l.destination), l.text), (.mark, l.closing)]
         case .escape(let range): [(.mark, range)]
@@ -316,6 +317,28 @@ private func covered(_ text: String, _ match: (Part) -> Bool) -> [String] {
         #expect(line("😀<u>😀</u>").inlines == [
             .underline(MarkdownUnderline(opening: r(2, 3), content: r(5, 2), closing: r(7, 4))),
         ])
+    }
+}
+
+@Suite struct StrikethroughParsing {
+    private func struck(_ text: String) -> [String] { covered(text, { $0 == .strikethrough }) }
+
+    @Test func twoTildesOnEachSide() {
+        #expect(struck("a ~~b c~~ d") == ["b c"])
+        #expect(struck("~~a~~ ~~b~~") == ["a", "b"])
+        #expect(struck("a~~b~~c") == ["b"])
+        #expect(struck("# ~~a~~") == ["a"])
+        #expect(struck("**a ~~b~~** ~~*c*~~") == ["b", "*c*"])
+        #expect(struck("[~~a~~](b)") == ["a"])
+    }
+
+    @Test(arguments: ["~a~", "~~a", "a~~", "~~ a ~~", "~~~a~~~", "\\~~a~~", "~~a\nb~~", "`~~a~~`", "~~a~", "~~~~", "[~~a](b)~~", "about ~5 or ~~6"])
+    func otherTildesAreText(text: String) {
+        #expect(struck(text).isEmpty)
+    }
+
+    @Test func crossingMarksDontPair() {
+        #expect(struck("**a ~~b** c~~").isEmpty)
     }
 }
 

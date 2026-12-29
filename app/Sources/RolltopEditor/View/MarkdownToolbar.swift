@@ -55,16 +55,19 @@ private struct StyleMenu: View {
             item("Heading 3", .heading(3), key: "3", isOn: formatting.headingLevel == 3)
             item("Body Text", .heading(0), key: "0", isOn: formatting.headingLevel == 0)
             Divider()
+            item("Strikethrough", .strikethrough, key: "x", modifiers: [.command, .shift], isOn: formatting.isStruckThrough)
             item("Quote", .quote, isOn: formatting.isQuote)
             item("Code", .code, isOn: formatting.isCode)
         } label: {
             Label("Text Style", systemImage: "textformat.size")
         }
-        .help("Headings, quotes and code")
+        .help("Headings, strikethrough, quotes and code")
     }
 
-    private func item(_ title: String, _ command: EditorCommand, key: KeyEquivalent? = nil, isOn: Bool) -> some View {
+    private func item(
+        _ title: String, _ command: EditorCommand, key: KeyEquivalent? = nil, modifiers: EventModifiers = .command, isOn: Bool
+    ) -> some View {
         Toggle(title, isOn: Binding(get: { isOn }, set: { _ in controller.perform(command) }))
-            .keyboardShortcut(key.map { KeyboardShortcut($0, modifiers: .command) })
+            .keyboardShortcut(key.map { KeyboardShortcut($0, modifiers: modifiers) })
     }
 }

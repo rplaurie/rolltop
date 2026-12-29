@@ -20,6 +20,10 @@ import Testing
         ("<u>Unclosed <b>tag</b>", "<u>Unclosed <b>tag</b>"),
         (#"\<u>Escaped\</u>"#, "<u>Escaped</u>"),
         ("- item", "item"),
+        ("~~Old~~ new", "Old new"),
+        ("Title\n===\nText", "Title"),
+        ("**Title**\n---", "Title"),
+        ("~a~ # 2 * 3 * 4", "~a~ # 2 * 3 * 4"),
         ("2. item", "item"),
         ("See [the site](https://example.com) now", "See the site now"),
         (#"2 \* 3"#, "2 * 3"),
@@ -64,7 +68,7 @@ import Testing
         }
     }
 
-    @Test(arguments: ["*New*", "a_b_ `c`", "[x](y)", "<u>x</u>", "\\*", "#"])
+    @Test(arguments: ["*New*", "~~New~~", "===", "a_b_ `c`", "[x](y)", "<u>x</u>", "\\*", "#"])
     func aTitleShowsAsItWasWritten(title: String) {
         #expect(NoteTitle.title(of: NoteTitle.replacingTitle(of: "# **Old**\nBody", with: title)) == title)
     }

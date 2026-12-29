@@ -20,6 +20,20 @@ private struct RowDraft {
         var opening: [unichar]
         /// With the line break before it.
         var closing: [unichar]
+        /// The marks of the quote that the block is in, which each of its lines has.
+        var quote: [unichar] = []
+
+        /// The opening fence itself.
+        var mark: MarkdownParser.Fence? { MarkdownParser.fence(Array(opening.dropLastLineBreak[MarkdownParser.quoteLength(opening)...])) }
+
+        /// The same block in another quote.
+        func moved(_ change: ([unichar]) -> [unichar]) -> Fences {
+            let line = closing.dropFirstLineBreak, length = MarkdownParser.quoteLength(line), start = MarkdownParser.quoteLength(opening)
+            return Fences(
+                id: id, opening: change(Array(opening[..<start])) + opening[start...],
+                closing: closing[..<(closing.count - line.count)] + change(Array(line[..<length])) + line[length...], quote: change(quote)
+            )
+        }
     }
 
     /// `> ` marks.
@@ -31,9 +45,15 @@ private struct RowDraft {
     var content: [unichar] = []
     /// How long that is on screen.
     var count = 0
+    /// The line of `===` or `---` that makes the row a heading, with the line break before it.
+    /// Only for a row that stays as it is. When it changes, it gets marks instead.
+    var underline: [unichar] = []
     var lineBreak: [unichar] = [Char.lineFeed]
 
     var prefix: [unichar] { quote + marks }
+    var quoteDepth: Int { quote.count { $0 == Char.greaterThan } }
+    /// Whether it has no marks but those of a quote.
+    private var isText: Bool { fences == nil && marks.isEmpty && underline.isEmpty }
 
     init(quote: [unichar] = [], marks: [unichar] = [], _ text: LineDraft = LineDraft(literal: [])) {
         self.quote = quote
@@ -41,8 +61,10 @@ private struct RowDraft {
         set(text)
     }
 
-    init(code: [unichar], in fences: Fences) {
+    init(code: [unichar], in fences: Fences, quote: [unichar]? = nil) {
         self.fences = fences
+        self.quote = quote ?? fences.quote
+        if self.quote.last == Char.greaterThan, !code.isEmpty { self.quote.append(Char.space) }
         content = code
         count = code.count
     }
@@ -54,11 +76,42 @@ private struct RowDraft {
     }
 
     mutating func set(_ text: LineDraft) {
+        if let mark = underline.last(where: { $0 == Char.equals || $0 == Char.hyphen }) {
+            marks = Array(repeating: Char.hash, count: mark == Char.equals ? 1 : 2) + [Char.space]
+            underline = []
+        }
         // Written by another app without a space. The text could start with one.
         if quote.last == Char.greaterThan, !marks.isEmpty || text.units.count > 0 { quote.append(Char.space) }
         let resolved = text.resolved(after: prefix)
         content = resolved.content
         count = resolved.count
+    }
+
+    /// Makes sure that a fence in a row of text can't start or end a block of code.
+    mutating func escapeFence() {
+        if isText, MarkdownParser.fence(content) != nil { set(LineDraft(source: content)) }
+    }
+
+    /// Whether the row, as it is now, would make a heading of text above it.
+    var isUnderline: Bool {
+        let line = marks + content
+        return fences == nil && underline.isEmpty && MarkdownParser.underlineLevel(length: line.count) { line[$0] } > 0
+    }
+
+    /// Changes a rule or text so that it can't make a heading of the text above it. It looks
+    /// the same.
+    mutating func separateFromTextAbove() {
+        if marks.isEmpty {
+            content.insert(Char.backslash, at: content.firstIndex(of: Char.equals) ?? 0)
+        } else {
+            marks = marks.map { $0 == Char.hyphen ? Char.asterisk : $0 }
+        }
+    }
+
+    func canBeUnderlined(by next: RowDraft) -> Bool {
+        guard isText, next.quoteDepth == quoteDepth else { return false }
+        let line = quote + content
+        return MarkdownParser.canBeUnderlined(NSString(units: line), NSRange(location: 0, length: line.count))
     }
 }
 
@@ -83,7 +136,10 @@ private extension MarkdownDocument.Line {
     var isHeading: Bool { if case .heading = block.kind { true } else { false } }
     var isRule: Bool { block.kind == .rule }
     var quote: [unichar] { Array(prefix[..<quoteLength]) }
-    var marks: [unichar] { Array(prefix[quoteLength...]) }
+    /// For a heading with a line below it, those that it has once it changes.
+    var marks: [unichar] {
+        underlineLevel > 0 ? Array(repeating: Char.hash, count: underlineLevel) + [Char.space] : Array(prefix[quoteLength...])
+    }
 
     func part(_ range: Range<Int>) -> LineDraft {
         isCode ? LineDraft(literal: Array(text.units[range])) : text.slice(range)
@@ -121,10 +177,15 @@ extension MarkdownDocument {
         var draft: RowDraft
         if line.isCode {
             draft = RowDraft(code: line.text.units, in: fences(around: row))
+            if !rows[row].isWithoutLine { draft.quote = line.quote }
         } else {
-            draft = RowDraft(rule: line.marks, quote: line.quote)
+            draft = RowDraft(rule: line.underlineLevel > 0 ? [] : line.marks, quote: line.quote)
             draft.content = line.text.content
             draft.count = line.text.count
+            if line.underlineLevel > 0 {
+                let end = position(ofRow: row).sourceStart + Int(rows[row].source) - Int(rows[row].lineBreak)
+                draft.underline = source.units(in: NSRange(end - Int(rows[row].closing)..<end))
+            }
         }
         draft.lineBreak = lineBreak(ofRow: row)
         return draft
@@ -143,7 +204,30 @@ extension MarkdownDocument {
         let end = position(ofRow: last).sourceStart + Int(rows[last].source) - Int(rows[last].lineBreak)
         let opening = source.units(in: NSRange(location: start, length: Int(rows[first].opening)))
         let closing = source.units(in: NSRange(location: end - Int(rows[last].closing), length: Int(rows[last].closing)))
-        return RowDraft.Fences(id: first, opening: opening, closing: rows[last].isWithoutLine ? [Char.lineFeed] + closing : closing)
+        return RowDraft.Fences(
+            id: first, opening: opening, closing: rows[last].isWithoutLine ? [Char.lineFeed] + closing : closing,
+            quote: Array(opening[..<MarkdownParser.quoteLength(opening)])
+        )
+    }
+
+    /// A draft of a row with other text, or with other styles. The rest stays as it is.
+    private func draft(ofRow row: Int, _ line: Line, _ text: LineDraft) -> RowDraft {
+        var draft = draft(ofRow: row)
+        if line.underlineLevel > 0 {
+            draft.set(text)
+        } else {
+            let resolved = text.resolved(after: line.prefix)
+            draft.content = resolved.content
+            draft.count = resolved.count
+        }
+        return draft
+    }
+
+    /// Keeps rules, and text such as `===`, from making headings of the text above them.
+    private static func separateUnderlines(in drafts: inout [RowDraft]) {
+        for index in drafts.indices.dropFirst() where drafts[index].isUnderline && drafts[index - 1].canBeUnderlined(by: drafts[index]) {
+            drafts[index].separateFromTextAbove()
+        }
     }
 
     /// The change that puts `drafts` in place of rows. The selection is in places in the text of
@@ -164,7 +248,7 @@ extension MarkdownDocument {
         // A line of code that would end its block needs longer fences around all of it.
         for index in drafts.indices {
             guard let fences = drafts[index].fences, let mark = MarkdownParser.fence(drafts[index].content),
-                  let opening = MarkdownParser.fence(fences.opening.dropLastLineBreak), mark.closes(opening)
+                  let opening = fences.mark, mark.closes(opening)
             else { continue }
             let id = fences.id
             if id >= 0, id < first { prepend(from: id) }
@@ -175,15 +259,34 @@ extension MarkdownDocument {
             let more = Array(repeating: mark.character, count: mark.count + 1 - opening.count)
             for other in drafts.indices where drafts[other].fences?.id == id {
                 drafts[other].fences?.opening.insert(contentsOf: more, at: fences.opening.firstIndex(of: mark.character)!)
-                drafts[other].fences?.closing.append(contentsOf: more)
+                drafts[other].fences?.closing.insert(contentsOf: more, at: fences.closing.firstIndex(of: mark.character)!)
             }
         }
         // A fence without a partner above could take a new one for it.
-        if drafts.contains(where: { $0.fences != nil }) {
-            if let loose = rows[..<first].firstIndex(where: \.isLooseFence) { prepend(from: loose) }
-            for index in drafts.indices where drafts[index].fences == nil && drafts[index].prefix.isEmpty {
-                if MarkdownParser.fence(drafts[index].content) != nil { drafts[index].set(LineDraft(literal: drafts[index].content)) }
+        var hasNewFence = drafts.contains { $0.fences != nil }
+        if hasNewFence, let loose = rows[..<first].firstIndex(where: \.isLooseFence) { prepend(from: loose) }
+        // The same goes for one in a quote that ended here, and doesn't any more.
+        if hasLooseFenceInQuote, !hasNewFence {
+            let depth = rows[first...last].reduce(Int32.max) { min($0, $1.quoteDepth) }
+            if drafts.allSatisfy({ $0.quoteDepth > depth }) {
+                hasNewFence = true
+                let end = rows[..<first].lastIndex { $0.quoteDepth <= depth }.map { $0 + 1 } ?? 0
+                if let loose = rows[end..<first].firstIndex(where: \.isLooseFence) { prepend(from: loose) }
             }
+        }
+        if hasNewFence { for index in drafts.indices { drafts[index].escapeFence() } }
+
+        // Text that comes to stand above a rule must not become a heading, and the rule must stay.
+        if drafts[0].isUnderline, first > 0, !rows[first - 1].isCode, draft(ofRow: first - 1).canBeUnderlined(by: drafts[0]) {
+            drafts[0].separateFromTextAbove()
+        }
+        Self.separateUnderlines(in: &drafts)
+        while last + 1 < rows.count, rows[last + 1].isUnderline {
+            var next = draft(ofRow: last + 1)
+            guard drafts[drafts.count - 1].canBeUnderlined(by: next) else { break }
+            next.separateFromTextAbove()
+            drafts.append(next)
+            last += 1
         }
 
         // The last row of a text has no line break until another one follows.
@@ -223,11 +326,11 @@ extension MarkdownDocument {
             let isLast = index == drafts.count - 1
             let lineBreak = draft.lineBreak.isEmpty && !isLast ? [Char.lineFeed] : draft.lineBreak
             guard let fences = draft.fences else {
-                source += draft.quote + draft.marks + draft.content + lineBreak
+                source += draft.quote + draft.marks + draft.content + draft.underline + lineBreak
                 continue
             }
             if (index == 0 ? before?.fences.id : drafts[index - 1].fences?.id) != fences.id { source += fences.opening }
-            source += draft.content
+            source += draft.quote + draft.content
             if (isLast ? after?.id : drafts[index + 1].fences?.id) != fences.id { source += fences.closing }
             source += lineBreak
         }
@@ -238,7 +341,7 @@ extension MarkdownDocument {
     // MARK: - Text
 
     /// The style of text that replaces the units from `start` to `end`. `typed` has whether it's
-    /// bold, italic and underlined. Links and code go on only in their middle, or there would be
+    /// bold, italic, underlined and struck through. Links and code go on only in their middle, or there would be
     /// no way to write behind them.
     private func style(from start: Int, to end: Int, in text: LineText, typed: InlineStyle) -> InlineStyle {
         var style = typed
@@ -282,7 +385,7 @@ extension MarkdownDocument {
             if model.isCode {
                 draft = RowDraft(
                     code: Array(head.text.units[..<ends.start]) + inserted + Array(tail.text.units[ends.end...]),
-                    in: fences(around: isTail ? ends.last : ends.first)
+                    in: fences(around: isTail ? ends.last : ends.first), quote: model.quote.isEmpty ? nil : model.quote
                 )
             } else {
                 draft = RowDraft(quote: model.quote, marks: model.marks)
@@ -308,7 +411,7 @@ extension MarkdownDocument {
         let isMoved = ends.isOneRow && !ends.hasHead && lines[0].isEmpty && ends.hasTail && head.isHeading && !isTitle(ends.first)
         let fences = head.isCode ? fences(around: ends.first) : nil
         func row(_ text: LineDraft) -> RowDraft {
-            fences.map { RowDraft(code: text.units, in: $0) } ?? RowDraft(quote: head.quote, text)
+            fences.map { RowDraft(code: text.units, in: $0, quote: head.quote.isEmpty ? nil : head.quote) } ?? RowDraft(quote: head.quote, text)
         }
         if head.isRule {
             drafts = ends.isOneRow ? [draft(ofRow: ends.first)] : []
@@ -377,11 +480,12 @@ extension MarkdownDocument {
             let units = line.text.units, rows = ends.first...ends.first
             let lineBreak = lineBreak(ofRow: ends.first)
             let isAtEnd = ends.end == units.count && line.text.styles.allSatisfy { $0 == .plain }
-            if isAtEnd, line.prefix.isEmpty, !line.isCode, let fence = MarkdownParser.fence(units) {
+            if isAtEnd, line.block.kind == .paragraph, let fence = MarkdownParser.fence(units) {
                 let indent = units.prefix { Char.isSpaceOrTab($0) }
+                let quote = line.quote.last == Char.greaterThan ? line.quote + [Char.space] : line.quote
                 let fences = RowDraft.Fences(
-                    id: -1, opening: units + [Char.lineFeed],
-                    closing: [Char.lineFeed] + indent + Array(repeating: fence.character, count: fence.count)
+                    id: -1, opening: quote + units + [Char.lineFeed],
+                    closing: [Char.lineFeed] + quote + indent + Array(repeating: fence.character, count: fence.count), quote: quote
                 )
                 return edit(rows, [with(RowDraft(code: [], in: fences), lineBreak)], select: (0, 0))
             }
@@ -394,7 +498,7 @@ extension MarkdownDocument {
                     return editRemovingBlock(ofRow: ends.first, line)
                 }
                 if line.isCode, self.rows[ends.first].isLastOfCode, !self.rows[ends.first].isFirstOfCode {
-                    return edit(rows, [with(RowDraft(), lineBreak)], select: (0, 0))
+                    return edit(rows, [with(RowDraft(quote: line.quote), lineBreak)], select: (0, 0))
                 }
             }
         }
@@ -432,9 +536,7 @@ extension MarkdownDocument {
             return isTitle(ends.first) ? nil : editCompletingBlock(ends).map { ($0, .plain) }
         }
         guard let completed = text.completingMarks(at: ends.start, after: line.prefix) else { return nil }
-        var draft = draft(ofRow: ends.first)
-        draft.content = completed.text.content
-        draft.count = completed.text.count
+        let draft = draft(ofRow: ends.first, line, LineDraft(completed.text))
         return (edit(ends.first...ends.first, [draft], select: (0, completed.caret)), completed.typed)
     }
 
@@ -470,6 +572,7 @@ public enum EditorCommand: Hashable, Sendable {
     case bold
     case italic
     case underline
+    case strikethrough
     case code
     case link
     /// 1 to 6 for a heading, 0 for body text.
@@ -494,6 +597,7 @@ extension MarkdownDocument {
         case .bold: return toggle(.bold, in: selection, typed: typed)
         case .italic: return toggle(.italic, in: selection, typed: typed)
         case .underline: return toggle(.underline, in: selection, typed: typed)
+        case .strikethrough: return toggle(.strikethrough, in: selection, typed: typed)
         case .code: return toggle(.code, in: selection, typed: typed)
         case .link: return .nothing
         case .heading(let level): edit = editTogglingHeading(level, in: selection)
@@ -548,9 +652,9 @@ extension MarkdownDocument {
         var drafts = (ends.first...ends.last).map { draft(ofRow: $0) }
         for part in parts {
             let changed = part.line.text.restyled(part.range) { _, style in style[trait] = !isOn }
-            let resolved = changed.resolved(after: part.line.prefix)
-            drafts[part.row - ends.first].content = resolved.content
-            drafts[part.row - ends.first].count = part.isLong ? resolved.content.count : resolved.count
+            var draft = draft(ofRow: part.row, part.line, changed)
+            if part.isLong { draft.count = draft.content.count }
+            drafts[part.row - ends.first] = draft
         }
         func place(_ part: (row: Int, line: Line, isLong: Bool, range: Range<Int>), _ unit: Int) -> (row: Int, unit: Int) {
             guard part.isLong else { return (part.row - ends.first, unit) }
@@ -639,9 +743,18 @@ extension MarkdownDocument {
         return first <= last ? (first...last, ends) : nil
     }
 
-    /// Changes rows, and leaves the selection where it is in their text.
-    private func edit(_ selection: NSRange, _ change: (Int, Line, inout RowDraft) -> Void) -> DocumentEdit? {
-        guard let (rows, ends) = rowRange(of: selection) else { return nil }
+    /// Changes rows, and leaves the selection where it is in their text. With `wholeBlocks`, all
+    /// lines of a block of code change together.
+    private func edit(
+        _ selection: NSRange, wholeBlocks: Bool = false, _ change: (Int, Line, inout RowDraft) -> Void
+    ) -> DocumentEdit? {
+        guard var (rows, ends) = rowRange(of: selection) else { return nil }
+        if wholeBlocks {
+            var first = rows.lowerBound, last = rows.upperBound
+            while self.rows[first].isCode, !self.rows[first].isFirstOfCode { first -= 1 }
+            while self.rows[last].isCode, !self.rows[last].isLastOfCode { last += 1 }
+            rows = first...last
+        }
         var drafts: [RowDraft] = []
         for row in rows {
             var draft = draft(ofRow: row)
@@ -658,7 +771,8 @@ extension MarkdownDocument {
             last += 1
             drafts.append(draft(ofRow: last))
         }
-        return edit(first...last, drafts, select: (0, min(ends.start, drafts[0].count)), to: (last - first, min(ends.end, drafts[last - first].count)))
+        let start = ends.first - first, end = ends.last - first
+        return edit(first...last, drafts, select: (start, min(ends.start, drafts[start].count)), to: (end, min(ends.end, drafts[end].count)))
     }
 
     /// `line` as a row with other marks.
@@ -678,11 +792,15 @@ extension MarkdownDocument {
 
     private func editTogglingQuote(in selection: NSRange) -> DocumentEdit? {
         guard let rows = rowRange(of: selection)?.rows else { return nil }
-        let isOn = rows.allSatisfy { self.rows[$0].isCode || line(atRow: $0).block.quoteDepth > 0 }
-        return edit(selection) { _, line, draft in
-            guard !line.isCode, !line.isRule else { return }
-            let quote = isOn ? Self.removingLevel(from: line.quote) : [Char.greaterThan, Char.space] + line.quote
-            draft = self.draft(line, quote: quote, marks: line.marks, draft.lineBreak)
+        let isOn = rows.allSatisfy { self.rows[$0].quoteDepth > 0 }
+        func moved(_ quote: [unichar]) -> [unichar] { isOn ? Self.removingLevel(from: quote) : [Char.greaterThan, Char.space] + quote }
+        return edit(selection, wholeBlocks: true) { _, line, draft in
+            guard !line.isRule else { return }
+            if let fences = draft.fences {
+                draft = self.with(RowDraft(code: line.text.units, in: fences.moved(moved), quote: moved(draft.quote)), draft.lineBreak)
+            } else {
+                draft = self.draft(line, quote: moved(line.quote), marks: line.marks, draft.lineBreak)
+            }
         }
     }
 
@@ -737,6 +855,7 @@ public struct EditorFormatting: Equatable, Sendable {
     public var isBold = false
     public var isItalic = false
     public var isUnderlined = false
+    public var isStruckThrough = false
     public var isCode = false
     public var isLink = false
     public var isQuote = false
@@ -756,6 +875,7 @@ extension MarkdownDocument {
         formatting.isBold = typed[.bold]
         formatting.isItalic = typed[.italic]
         formatting.isUnderlined = typed[.underline]
+        formatting.isStruckThrough = typed[.strikethrough]
         formatting.isLink = link(at: start) != nil
         formatting.isQuote = line.block.quoteDepth > 0
         formatting.isBulletList = line.item?.isOrdered == false
@@ -772,7 +892,7 @@ extension MarkdownDocument {
         return formatting
     }
 
-    /// Whether text that is typed at a selection is bold, italic or underlined. At an edge, it
+    /// Whether text that is typed at a selection is bold, for example. At an edge, it
     /// goes on with the side that the cursor came from, and otherwise with the text before it.
     func typedStyle(at selection: NSRange, from old: NSRange?) -> InlineStyle {
         let position = row(atShown: min(selection.location, shownLength))
@@ -816,6 +936,7 @@ extension MarkdownDocument {
             if ends.hasTail { cut(drafts.count - 1, ends.tail, 0..<ends.end, keepsMarks: true) }
             drafts[drafts.count - 1].lineBreak = []
         }
+        Self.separateUnderlines(in: &drafts)
         let text = Self.source(of: drafts, after: nil, before: nil)
         return String(utf16CodeUnits: text, count: text.count)
     }
@@ -836,7 +957,7 @@ extension MarkdownDocument {
             return draft
         }
         if (rows.contains { $0.isCode || $0.isLooseFence }) {
-            for row in pasted.rows.indices where pasted.rows[row].isLooseFence { drafts[row].set(LineDraft(literal: drafts[row].content)) }
+            for row in pasted.rows.indices where pasted.rows[row].isLooseFence { drafts[row].escapeFence() }
         }
         let firstLine = pasted.line(atRow: 0), lastLine = pasted.line(atRow: last)
         let lineBreak = lineBreak(ofRow: ends.last)
@@ -851,7 +972,8 @@ extension MarkdownDocument {
             if head.isRule, ends.isOneRow {
                 return edit(ends.first...ends.last, [draft(ofRow: ends.first), with(drafts[0], lineBreak)], select: (1, drafts[0].count))
             }
-            if ends.hasHead || isInTitle || firstLine.prefix.isEmpty && !firstLine.isCode && !head.isRule {
+            let isText = firstLine.block == .paragraph
+            if ends.hasHead || isInTitle || isText && !head.isRule {
                 return editInserting(ends.hasHead || !isInTitle ? inline(firstLine) : LineDraft(firstLine.text), ends, typed: typed)
             }
             // At the start of a row, the row becomes what was pasted.
@@ -956,4 +1078,6 @@ private extension [unichar] {
 
 extension MarkdownParser {
     static func fence(_ line: [unichar]) -> Fence? { fence(length: line.count) { line[$0] } }
+
+    static func quoteLength(_ line: [unichar]) -> Int { quote(length: line.count) { line[$0] }.length }
 }

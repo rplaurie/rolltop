@@ -5,7 +5,7 @@ import Foundation
 /// The text on screen has one row for each line of the source, and each UTF-16 unit of a row is
 /// one of its line. What a line is, such as a list item, is an attribute of the row and has no
 /// characters in it. A fenced block of code has a row for each line of code; the fences belong
-/// to its first and last row.
+/// to its first and last row. The `===` or `---` that makes a heading belongs to the row above it.
 ///
 /// The source changes only through `apply`, which parses the lines around the change again.
 /// `DocumentEdits.swift` finds the change for an edit to what shows. Two kinds of places are used
@@ -37,14 +37,20 @@ final class MarkdownDocument {
         var shown: Int32
         /// The opening fence with its line break, before the first line of code.
         var opening: Int32 = 0
-        /// The closing fence, with the line break before it, after the last line of code.
+        /// The closing fence, with the line break before it, after the last line of code. Or the
+        /// line that makes a heading of the row.
         var closing: Int32 = 0
+        var quoteDepth: Int32 = 0
         var lineBreak: UInt8
         var isCode = false
         /// Whether no part of the line has marks.
         var isPlain = true
         /// Whether it's a fence without a partner, which shows as text.
         var isLooseFence = false
+        /// The level of a heading that has a line of `===` or `---` below it, or 0.
+        var underlineLevel: UInt8 = 0
+        /// Whether it would make a heading of text above it.
+        var isUnderline = false
         /// Whether its fences follow each other, so that the closing one has no line break before it.
         var isWithoutLine = false
 
@@ -72,12 +78,21 @@ final class MarkdownDocument {
     private(set) var hasPlaceholder = false
     /// Whether the first line is a `TitleLine`, which stays a heading.
     let hasTitle: Bool
+    /// Whether a quote has a fence without a partner. If a line that ends the quote changes, the
+    /// fence could find one.
+    private(set) var hasLooseFenceInQuote = false
 
     init(_ text: String, hasTitle: Bool = false) {
         source = NSMutableString(string: text)
         self.hasTitle = hasTitle
+        findAllRows()
+    }
+
+    private func findAllRows() {
         rows = Self.rows(of: source, in: NSRange(location: 0, length: source.length), findsCode: true)
-        didChangeRows(by: rows.reduce(0) { $0 + Int($1.shown) })
+        finger = Position(row: 0, shownStart: 0, sourceStart: 0)
+        hasLooseFenceInQuote = rows.contains { $0.isLooseFence && $0.quoteDepth > 0 }
+        didChangeRows(by: rows.reduce(0) { $0 + Int($1.shown) } - shownLength)
     }
 
     /// The whole text as it shows, with the placeholder.
@@ -160,6 +175,8 @@ final class MarkdownDocument {
         /// What the marks after a quote's are.
         var item: MarkdownListItem?
         var quoteLength = 0
+        /// See `Row`. The prefix has no marks for it.
+        var underlineLevel = 0
     }
 
     private var lineCache: [(row: Int, line: Line)] = []
@@ -180,12 +197,22 @@ final class MarkdownDocument {
             length: Int(row.source) - Int(row.opening) - Int(row.closing) - Int(row.lineBreak)
         )
         guard !row.isCode else {
+            let units = source.units(in: range)
+            let quote = MarkdownParser.quote(length: units.count, limit: Int(row.quoteDepth)) { units[$0] }.length
             return Line(
-                block: Block(kind: .code(isFirst: row.isFirstOfCode, isLast: row.isLastOfCode)), prefix: [],
-                text: LineText(literal: source.units(in: range))
+                block: Self.codeBlock(row), prefix: Array(units[..<quote]), text: LineText(literal: Array(units[quote...])), quoteLength: quote
             )
         }
-        return Self.line(MarkdownParser.parseLine(source, range), in: source)
+        var line = Self.line(MarkdownParser.parseLine(source, range), in: source)
+        if row.underlineLevel > 0 {
+            line.underlineLevel = Int(row.underlineLevel)
+            line.block.kind = .heading(line.underlineLevel)
+        }
+        return line
+    }
+
+    private static func codeBlock(_ row: Row) -> Block {
+        Block(quoteDepth: Int(row.quoteDepth), kind: .code(isFirst: row.isFirstOfCode, isLast: row.isLastOfCode))
     }
 
     static func line(_ line: MarkdownLine, in text: NSString) -> Line {
@@ -219,12 +246,14 @@ final class MarkdownDocument {
             let isLast = position.row == rows.count - 1
             let shown = NSRange(location: position.shownStart, length: Int(row.shown) + (isLast && hasPlaceholder ? 1 : 0))
             if row.isCode {
-                body(shown, Block(kind: .code(isFirst: row.isFirstOfCode, isLast: row.isLastOfCode)), nil)
+                body(shown, Self.codeBlock(row), nil)
             } else if row.isPlain, row.shown == row.source {
                 body(shown, .paragraph, nil)
             } else if row.isPlain {
-                let contents = NSRange(location: position.sourceStart, length: Int(row.source) - Int(row.lineBreak))
-                body(shown, Self.block(of: MarkdownParser.parseLine(source, contents, limit: -1), in: source), nil)
+                let contents = NSRange(location: position.sourceStart, length: Int(row.source) - Int(row.closing) - Int(row.lineBreak))
+                var block = Self.block(of: MarkdownParser.parseLine(source, contents, limit: -1), in: source)
+                if row.underlineLevel > 0 { block.kind = .heading(Int(row.underlineLevel)) }
+                body(shown, block, nil)
             } else {
                 let line = line(at: position.row, sourceStart: position.sourceStart)
                 body(shown, line.block, line.text)
@@ -266,9 +295,8 @@ final class MarkdownDocument {
         while first.row > 0, first.sourceStart == range.location, source.character(at: first.sourceStart - 1) == Char.carriageReturn {
             first = position(ofRow: first.row - 1)
         }
-        let last = row(atSource: NSMaxRange(range))
-        let isEnd = last.row == rows.count - 1
-        let end = last.sourceStart + Int(rows[last.row].source)
+        var last = row(atSource: NSMaxRange(range))
+        var end = last.sourceStart + Int(rows[last.row].source)
 
         let isInCode = isInCode(range, first, last)
         let opening = isInCode ? Int(rows[first.row].opening) : 0
@@ -278,24 +306,36 @@ final class MarkdownDocument {
         lines.append(replacement as String)
         lines.append(source.substring(with: NSRange(NSMaxRange(range)..<end - closing)))
 
+        let newLines = Self.lines(of: lines, in: NSRange(location: 0, length: lines.length), isEnd: true)
         let changesFences = !isInCode && (first.row...last.row).contains { rows[$0].isCode || rows[$0].isLooseFence }
-        if changesFences || Self.lines(of: lines, in: NSRange(location: 0, length: lines.length), isEnd: true).contains(where: { $0.fence != nil }) {
+        // A quote with code in it can have ended, or go on where it ended before.
+        let depth = (first.row...last.row).reduce(Int32.max) { min($0, rows[$1].quoteDepth) }
+        let newDepth = newLines.reduce(Int32.max) { min($0, $1.quoteDepth) }
+        let changesQuotes = isInCode ? newDepth < depth : hasLooseFenceInQuote && newDepth != depth
+        if changesFences || changesQuotes || newLines.contains(where: { $0.fence != nil }) {
             // What is code can change anywhere below.
             let before = shownText
             source.replaceCharacters(in: range, with: replacement as String)
-            rows = Self.rows(of: source, in: NSRange(location: 0, length: source.length), findsCode: true)
-            finger = Position(row: 0, shownStart: 0, sourceStart: 0)
-            didChangeRows(by: rows.reduce(0) { $0 + Int($1.shown) } - shownLength)
+            findAllRows()
             let after = shownText
             return Change(from: before, to: after, at: 0, restyled: NSRange(location: 0, length: after.length))
         }
 
+        if !isInCode {
+            // The first line can make a heading of the one above it, and the last one can become one.
+            if newLines[0].underlineLevel > 0, first.row > 0, !rows[first.row - 1].isCode { first = position(ofRow: first.row - 1) }
+            if last.row + 1 < rows.count, rows[last.row + 1].isUnderline {
+                last = position(ofRow: last.row + 1)
+                end = last.sourceStart + Int(rows[last.row].source)
+            }
+        }
+        let isEnd = last.row == rows.count - 1
         let before = shownText(first.row..<last.row + 1, at: first, isEnd: isEnd)
         source.replaceCharacters(in: range, with: replacement as String)
         let region = NSRange(first.sourceStart + opening..<end + delta - closing)
         var new: [Row]
         if isInCode {
-            new = Self.lines(of: source, in: region, isEnd: true).map(Self.codeRow)
+            new = Self.lines(of: source, in: region, isEnd: true).map { Self.codeRow($0, in: source, quoteDepth: depth) }
             new[0].opening = Int32(opening)
             new[0].source += Int32(opening)
             let lastRow = rows[last.row]
@@ -352,7 +392,10 @@ final class MarkdownDocument {
         var range: NSRange
         var lineBreak: Int
         var hasMarks: Bool
+        var quoteDepth: Int32
+        /// Both inside of a quote, too.
         var fence: MarkdownParser.Fence?
+        var underlineLevel: Int
     }
 
     /// The lines in `range`. With `isEnd`, a line break at the end has an empty line after it.
@@ -361,16 +404,19 @@ final class MarkdownDocument {
         text.units(in: range).withUnsafeBufferPointer { units in
             var start = 0
             while true {
-                var end = start, hasMarks = false
-                var mayBeFence: Bool?
+                let quote = MarkdownParser.quote(length: units.count - start) { units[start + $0] }
+                let text = start + quote.length
+                var end = text, hasMarks = false
+                /// The first unit that isn't a space.
+                var mark: unichar = 0
                 while end < units.count {
                     let c = units[end]
                     if c == Char.lineFeed || c == Char.carriageReturn || c == Char.paragraphSeparator { break }
                     switch c {
-                    case Char.backslash, Char.asterisk, Char.underscore, Char.backtick, Char.openBracket, Char.lessThan: hasMarks = true
+                    case Char.backslash, Char.asterisk, Char.underscore, Char.tilde, Char.backtick, Char.openBracket, Char.lessThan: hasMarks = true
                     default: break
                     }
-                    if mayBeFence == nil, !Char.isSpaceOrTab(c) { mayBeFence = c == Char.backtick || c == Char.tilde }
+                    if mark == 0, !Char.isSpaceOrTab(c) { mark = c }
                     end += 1
                 }
                 var lineBreak = 0
@@ -379,7 +425,10 @@ final class MarkdownDocument {
                 }
                 lines.append(SourceLine(
                     range: NSRange(location: range.location + start, length: end - start), lineBreak: lineBreak, hasMarks: hasMarks,
-                    fence: mayBeFence == true ? MarkdownParser.fence(length: end - start) { units[start + $0] } : nil
+                    quoteDepth: Int32(quote.depth),
+                    fence: mark == Char.backtick || mark == Char.tilde ? MarkdownParser.fence(length: end - text) { units[text + $0] } : nil,
+                    underlineLevel: mark == Char.equals || mark == Char.hyphen
+                        ? MarkdownParser.underlineLevel(length: end - text) { units[text + $0] } : 0
                 ))
                 start = end + lineBreak
                 if lineBreak == 0 || start == units.count && !isEnd { break }
@@ -394,15 +443,15 @@ final class MarkdownDocument {
         rows.reserveCapacity(lines.count)
         var next = 0
         for (opening, closing) in findsCode ? pairs(of: lines) : [] {
-            for line in lines[next..<opening] { rows.append(row(line, in: text)) }
-            let first = rows.count
-            for line in lines[opening + 1..<closing] { rows.append(codeRow(line)) }
+            append(lines[next..<opening], in: text, to: &rows)
+            let first = rows.count, depth = lines[opening].quoteDepth
+            for line in lines[opening + 1..<closing] { rows.append(codeRow(line, in: text, quoteDepth: depth)) }
             let fence = Int32(lines[opening].range.length + lines[opening].lineBreak)
             let end = lines[closing]
             if rows.count == first {
                 rows.append(Row(
                     source: fence + Int32(end.range.length + end.lineBreak), shown: Int32(end.lineBreak), opening: fence,
-                    closing: Int32(end.range.length), lineBreak: UInt8(end.lineBreak), isCode: true, isWithoutLine: true
+                    closing: Int32(end.range.length), quoteDepth: depth, lineBreak: UInt8(end.lineBreak), isCode: true, isWithoutLine: true
                 ))
             } else {
                 rows[first].opening = fence
@@ -416,47 +465,82 @@ final class MarkdownDocument {
             }
             next = closing + 1
         }
-        for line in lines[next...] { rows.append(row(line, in: text)) }
+        append(lines[next...], in: text, to: &rows)
         return rows
     }
 
+    /// Appends the rows of lines that aren't code.
+    private static func append(_ lines: ArraySlice<SourceLine>, in text: NSString, to rows: inout [Row]) {
+        var index = lines.startIndex
+        while index < lines.endIndex {
+            let line = lines[index]
+            var row = row(line, in: text)
+            index += 1
+            if index < lines.endIndex, lines[index].underlineLevel > 0, lines[index].quoteDepth == line.quoteDepth,
+               MarkdownParser.canBeUnderlined(text, line.range) {
+                // As with a fence, the line's own break is hidden, and the one behind it shows.
+                let underline = lines[index]
+                row.closing = Int32(line.lineBreak + underline.range.length)
+                row.source += Int32(underline.range.length + underline.lineBreak)
+                row.shown += Int32(underline.lineBreak - line.lineBreak)
+                row.lineBreak = UInt8(underline.lineBreak)
+                row.underlineLevel = UInt8(underline.underlineLevel)
+                index += 1
+            }
+            rows.append(row)
+        }
+    }
+
     /// The fences that start and end blocks of code. One that nothing closes is ordinary text:
-    /// it's probably being typed, and would make everything below it code.
+    /// it's probably being typed, and would make everything below it code. A block in a quote
+    /// can't go on where the quote ends, which is a line with fewer marks.
     private static func pairs(of lines: [SourceLine]) -> [(opening: Int, closing: Int)] {
         let fences = lines.indices.filter { lines[$0].fence != nil }
         guard fences.count > 1 else { return [] }
-        // The longest fence of each kind from there on that can close. So nothing is searched twice.
-        var longest = [(backtick: Int, tilde: Int)](repeating: (0, 0), count: fences.count + 1)
-        for index in fences.indices.reversed() {
-            let fence = lines[fences[index]].fence!
-            longest[index] = longest[index + 1]
+        // For each fence, the longest one after it that can close one of its kind in the same
+        // quote. So nothing is searched twice.
+        var longest = [Int](repeating: 0, count: fences.count)
+        /// For the quotes around a line, from the outermost to the innermost.
+        var open: [(depth: Int32, backtick: Int, tilde: Int)] = []
+        var next = fences.count - 1
+        for index in (fences[0]...fences[next]).reversed() {
+            let depth = lines[index].quoteDepth
+            while let last = open.last, last.depth > depth { open.removeLast() }
+            guard let fence = lines[index].fence else { continue }
+            if open.last?.depth != depth { open.append((depth, 0, 0)) }
+            let isBacktick = fence.character == Char.backtick, place = open.count - 1
+            longest[next] = isBacktick ? open[place].backtick : open[place].tilde
+            next -= 1
             guard !fence.hasInfo else { continue }
-            if fence.character == Char.backtick {
-                longest[index].backtick = max(longest[index].backtick, fence.count)
+            if isBacktick {
+                open[place].backtick = max(open[place].backtick, fence.count)
             } else {
-                longest[index].tilde = max(longest[index].tilde, fence.count)
+                open[place].tilde = max(open[place].tilde, fence.count)
             }
         }
         var pairs: [(Int, Int)] = []
         var index = 0
         while index < fences.count {
-            let opening = lines[fences[index]].fence!
-            let closers = longest[index + 1]
-            guard (opening.character == Char.backtick ? closers.backtick : closers.tilde) >= opening.count else {
+            let opening = lines[fences[index]].fence!, depth = lines[fences[index]].quoteDepth
+            guard longest[index] >= opening.count else {
                 index += 1
                 continue
             }
             var closing = index + 1
-            while !lines[fences[closing]].fence!.closes(opening) { closing += 1 }
+            while lines[fences[closing]].quoteDepth != depth || !lines[fences[closing]].fence!.closes(opening) { closing += 1 }
             pairs.append((fences[index], fences[closing]))
             index = closing + 1
         }
         return pairs
     }
 
-    private static func codeRow(_ line: SourceLine) -> Row {
-        let length = Int32(line.range.length + line.lineBreak)
-        return Row(source: length, shown: length, lineBreak: UInt8(line.lineBreak), isCode: true)
+    private static func codeRow(_ line: SourceLine, in text: NSString, quoteDepth: Int32) -> Row {
+        let length = line.range.length + line.lineBreak
+        let quote = quoteDepth == 0 ? 0
+            : MarkdownParser.quote(length: line.range.length, limit: Int(quoteDepth)) { text.character(at: line.range.location + $0) }.length
+        return Row(
+            source: Int32(length), shown: Int32(length - quote), quoteDepth: quoteDepth, lineBreak: UInt8(line.lineBreak), isCode: true
+        )
     }
 
     private static func row(_ line: SourceLine, in text: NSString) -> Row {
@@ -465,6 +549,7 @@ final class MarkdownDocument {
         for inline in parsed.inlines {
             switch inline {
             case .emphasis(let mark): shown -= mark.opening.length + mark.closing.length
+            case .strikethrough(let mark): shown -= mark.opening.length + mark.closing.length
             case .underline(let mark): shown -= mark.opening.length + mark.closing.length
             case .code(let mark): shown -= mark.opening.length + mark.closing.length
             case .link(let mark): shown -= mark.opening.length + mark.closing.length
@@ -472,8 +557,9 @@ final class MarkdownDocument {
             }
         }
         return Row(
-            source: Int32(line.range.length + line.lineBreak), shown: Int32(shown), lineBreak: UInt8(line.lineBreak),
-            isPlain: parsed.inlines.isEmpty, isLooseFence: line.fence != nil
+            source: Int32(line.range.length + line.lineBreak), shown: Int32(shown), quoteDepth: line.quoteDepth,
+            lineBreak: UInt8(line.lineBreak), isPlain: parsed.inlines.isEmpty, isLooseFence: line.fence != nil,
+            isUnderline: line.underlineLevel > 0
         )
     }
 }

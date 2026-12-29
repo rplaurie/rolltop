@@ -358,18 +358,20 @@ Notes and letters are stored as Markdown, but the editor shows only formatted te
 | `# `, `## `, … at the start of a line | A heading. The first line of a note is always its title. |
 | `- `, `* `, `+ ` or `1. ` | A list. Return goes on with it, and in an empty item ends it. Tab and ⇧Tab change the level. |
 | `> ` | A quote |
-| `**bold**`, `*italic*`, `<u>underlined</u>`, `` `code` `` | That formatting |
+| `**bold**`, `*italic*`, `<u>underlined</u>`, `~~struck through~~`, `` `code` `` | That formatting |
 | `[text](address)` | A link. Its address shows when the pointer is on it, and ⌘-click opens it. |
 | ```` ``` ```` and Return | A block of code. Return in an empty last line ends it. |
 | `---` | A line across the page |
 
 Marks are normal text until the last one is typed. Then they become formatting, and ⌘Z right after that turns them back into text. Text like `2 * 3` stays as it is, and if other Markdown apps would take it for formatting, it's stored with a backslash.
 
-⌘B, ⌘I and ⌘U format the selection, the word at the cursor, or what is typed next. ⌘K adds a link, or changes or removes the one at the cursor. ⌘1 to ⌘3 make a heading and ⌘0 makes body text. The toolbar has these too, and shows what is on at the cursor. Backspace at the start of a heading, list item or quote first makes it a normal line.
+⌘B, ⌘I, ⌘U and ⇧⌘X (strikethrough) format the selection, the word at the cursor, or what is typed next. ⌘K adds a link, or changes or removes the one at the cursor. ⌘1 to ⌘3 make a heading and ⌘0 makes body text. The toolbar and its style menu have these too, and show what is on at the cursor. Backspace at the start of a heading, list item or quote first makes it a normal line.
 
 Copying puts formatted text on the pasteboard for other apps, and Markdown for Rolltop and plain text fields. Pasted Markdown becomes formatted text.
 
-Tables, strikethrough, footnotes and HTML other than `<u>` have no formatting, so their marks show as text. An image shows its description, as a link. **A line of more than 8,000 characters has no formatting inside it and shows its marks,** because someone could send a letter that would otherwise freeze the app.
+Notes from other apps can also have headings with a line of `===` or `---` below their text. They show as headings, and an edit in one writes it with `#`. So `---` is a line across the page only if there is no text directly above it; Rolltop writes `***` where it has to be one. A block of code in a quote needs the marks of the quote on each fence.
+
+Tables, footnotes and HTML other than `<u>` have no formatting, so their marks show as text. An image shows its description, as a link. **A line of more than 8,000 characters has no formatting inside it and shows its marks,** because someone could send a letter that would otherwise freeze the app.
 
 [`MarkdownDocument`](app/Sources/RolltopEditor/Markdown/MarkdownDocument.swift) holds the Markdown and says how it shows, and every edit goes through it. The text view only has what is on screen. [`MarkdownText`](app/Sources/RolltopEditor/Markdown/MarkdownText.swift) turns Markdown into formatted or plain text outside the editor.
 

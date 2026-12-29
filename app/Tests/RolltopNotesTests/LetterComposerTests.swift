@@ -341,6 +341,11 @@ import Testing
     @Test func answersToAnswersHaveOneRe() {
         #expect(LetterComposer.openingLine(for: "Re: Hello") == "# Re: Hello\n\n")
         #expect(LetterComposer.openingLine(for: "") == "# ")
+        // The title of the answer is the same text, not formatted.
+        for title in ["*a* `b`", "~~a~~", "[a](b)", "2 * 3 # 4"] {
+            #expect(NoteTitle.title(of: LetterComposer.openingLine(for: title)) == "Re: \(title)")
+        }
+        #expect(LetterComposer.openingLine(for: "2 * 3 # 4") == "# Re: 2 * 3 # 4\n\n")
     }
 
     @Test func lettersAreTurnedOnBeforeTheFirstOne() async throws {

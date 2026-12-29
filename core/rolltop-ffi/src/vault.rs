@@ -166,6 +166,14 @@ fn entries(list: Vec<core::Entry>) -> Vec<Entry> {
     list.into_iter().map(Entry::from).collect()
 }
 
+/// Finds the title in the Markdown of a note or letter.
+#[uniffi::export(with_foreign)]
+pub trait TitleReader: Send + Sync {
+    /// The title that this text is stored with now. Gets only its first lines. Can be called on
+    /// any thread, and with the vault locked, so don't use the vault here.
+    fn title(&self, start: String) -> String;
+}
+
 /// An open, unlocked vault. Safe to share between threads; calls are serialized.
 #[derive(uniffi::Object)]
 pub struct Vault {
@@ -221,6 +229,21 @@ impl Vault {
     #[uniffi::constructor]
     pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, VaultError> {
         let vault = core::Vault::open(path, vault_key(key)?)?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(Some(vault)),
+        }))
+    }
+
+    /// Does the same, and shows titles that an older version of the app stored with Markdown
+    /// marks as `titles` reads them from the text. What is stored stays as it is.
+    #[uniffi::constructor]
+    pub fn open_reading_titles(
+        path: String,
+        key: Vec<u8>,
+        titles: Arc<dyn TitleReader>,
+    ) -> Result<Arc<Self>, VaultError> {
+        let titles = Arc::new(move |start: &str| titles.title(start.to_owned()));
+        let vault = core::Vault::open_reading_titles(path, vault_key(key)?, titles)?;
         Ok(Arc::new(Self {
             inner: Mutex::new(Some(vault)),
         }))

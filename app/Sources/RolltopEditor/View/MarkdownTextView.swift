@@ -13,7 +13,7 @@ open class MarkdownTextView: NSTextView {
 
     private let rowLayout = RowLayout()
 
-    /// Whether what is typed next is bold, italic or underlined.
+    /// Whether what is typed next is bold, italic, underlined or struck through.
     var typedStyle = InlineStyle.plain
 
     /// Tells the toolbar what is on at the cursor.
@@ -403,10 +403,12 @@ open class MarkdownTextView: NSTextView {
         return super.performKeyEquivalent(with: event)
     }
 
-    /// ⌘B, ⌘I, ⌘U, ⌘K, ⌘1 to ⌘3 and ⌘0.
+    /// ⌘B, ⌘I, ⌘U, ⇧⌘X, ⌘K, ⌘1 to ⌘3 and ⌘0.
     static func command(for event: NSEvent) -> EditorCommand? {
         let modifiers = event.modifierFlags.intersection([.command, .shift, .option, .control])
-        guard modifiers == .command, let key = event.charactersIgnoringModifiers?.lowercased() else { return nil }
+        guard let key = event.charactersIgnoringModifiers?.lowercased() else { return nil }
+        if modifiers == [.command, .shift], key == "x" { return .strikethrough }
+        guard modifiers == .command else { return nil }
         switch key {
         case "b": return .bold
         case "i": return .italic
@@ -568,6 +570,16 @@ open class MarkdownTextView: NSTextView {
         if affectedRanges.count > 1 || !isSame {
             styler?.isWaiting = true
             waitingRange = NSRange(location: 0, length: document.shownLength)
+        } else if let restyled = changes.first?.restyled {
+            // The styler restyles the rows that AppKit changes. Others can look different too,
+            // such as the next line of a block of code whose first one is gone.
+            let start = affectedRanges[0].rangeValue.location, end = document.row(atShown: start + (replacementStrings[0] as NSString).length)
+            let rows = NSRange(document.row(atShown: start).shownStart...end.shownStart + Int(document.rows[end.row].shown))
+            let all = NSUnionRange(rows, restyled)
+            if all != rows {
+                styler?.isWaiting = true
+                waitingRange = all
+            }
         }
         isChangingText = true
         return true
@@ -578,7 +590,7 @@ open class MarkdownTextView: NSTextView {
         if let waitingRange, let textStorage {
             styler?.isWaiting = false
             self.waitingRange = nil
-            if !isStorageBehind { styler?.restyle(textStorage, in: waitingRange) }
+            if !isStorageBehind { styler?.restyle(textStorage, in: NSIntersectionRange(waitingRange, NSRange(location: 0, length: textStorage.length))) }
         }
         repairStorage()
         linkHover?.end()

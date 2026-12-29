@@ -243,7 +243,8 @@ public final class LetterComposer {
     /// The title of an answer.
     static func openingLine(for title: String) -> String {
         if title.isEmpty { return "# " }
-        return "# " + (title.lowercased().hasPrefix("re: ") ? title : "Re: \(title)") + "\n\n"
+        // The title is what shows, so none of it is a mark.
+        return NoteTitle.replacingTitle(of: "# ", with: title.lowercased().hasPrefix("re: ") ? title : "Re: \(title)") + "\n\n"
     }
 
     // MARK: Writing
