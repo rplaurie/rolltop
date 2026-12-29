@@ -157,6 +157,7 @@ impl<'a> Desk<'a> {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn letters_arrive_once_over_a_bad_connection() {
+    reset_limits();
     let client = Client::new(&std::env::var("ROLLTOP_TEST_SERVER").unwrap()).unwrap();
     let (ada, ben) = ("Flaky Ada", "Flaky Ben");
     let (ada_session, ada_key) = sign_up(&client, ada);
@@ -394,6 +395,7 @@ fn a_letter_is_uploaded_and_stored_once_for_all_macs() {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_server_that_swaps_parts_of_letters_is_noticed() {
+    reset_limits();
     let client = Client::new(&std::env::var("ROLLTOP_TEST_SERVER").unwrap()).unwrap();
     let (ada, ben) = ("Swapped Ada", "Swapped Ben");
     let (ada_session, ada_key) = sign_up(&client, ada);
