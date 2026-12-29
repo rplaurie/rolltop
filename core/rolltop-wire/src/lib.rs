@@ -31,14 +31,18 @@
 //!
 //! 1. C: `ClientRegistration::start(password)`, then `SignUpStartRequest`.
 //! 2. S: answers `IdentityTaken` if the pair has an account. Otherwise
-//!    `ServerRegistration::start`, then `SignUpStartResponse`. It stores nothing.
+//!    `ServerRegistration::start`, then `SignUpStartResponse`. For 7 days, it remembers
+//!    a keyed hash of the identity, and nothing else.
 //! 3. C: `ClientRegistration::finish` (runs Argon2id) gives the upload and the
 //!    `export_key`. Makes the account master key and the recovery key, wraps the
 //!    former with each, and wraps the vault key this Mac already has. Sends
 //!    `SignUpFinishRequest`, with the recovery proof's verifier but not the proof.
-//! 4. S: `ServerRegistration::finish`, then creates the account. The unique lookup id
+//! 4. S: answers `AttemptExpired` if it doesn't remember step 2. Otherwise
+//!    `ServerRegistration::finish`, then creates the account. The unique lookup id
 //!    decides a race between two sign-ups; the loser gets `IdentityTaken`. Sends
 //!    `SignUpFinishResponse`.
+//!
+//! Both steps answer `ServerFull` if there is no room for new accounts.
 //!
 //! If the last answer is lost, trying again gives `IdentityTaken`. The client can
 //! find out whether it was its own account by signing in.
@@ -156,6 +160,10 @@
 //!      outcome as a version above the server's.
 //!    - `StorageFull`: see [`vault::Storage`]. Nothing changed. Deleting records always
 //!      works, and makes room.
+//!
+//! What an account can store grows with its age, so the first push of a big vault doesn't
+//! fit. The client gets [`vault::Storage`] with every pull and push, sends what fits, and
+//! tries the rest when the limit has grown. A push can also be `RateLimited`, by its bytes.
 //!
 //! **If the answer is lost,** the client sends exactly the same push again: the same
 //! versions and the same ciphertext, not sealed anew. What the server already stored is

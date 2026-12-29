@@ -788,6 +788,72 @@ fn a_full_account_still_takes_deletions_and_small_notes() {
     assert_eq!(title(&s.b, too_big), "too big");
 }
 
+/// A big vault that signs up. The account's limit grows from day to day.
+#[test]
+fn a_big_vault_follows_as_the_limit_grows() {
+    let s = setup();
+    let notes: Vec<_> = (0..10)
+        .map(|n| {
+            s.time.pass(1000);
+            let title = format!("{n}");
+            s.a.app(|v| v.create_note(None, &title, &"x".repeat(100_000)));
+            title
+        })
+        .collect();
+    // An old note that was edited last.
+    s.time.pass(1000);
+    let first = s.a.everything().into_iter().find(|n| n.entry.title == "0");
+    let first = first.unwrap().entry.id;
+    let edited = "y".repeat(100_000);
+    s.a.app(|v| v.update_note(first, "0", &edited));
+
+    let on_server = |days: u64| {
+        s.server.borrow_mut().limit = 250_000 + days * 150_000;
+        let report = s.a.sync(&s.server).unwrap();
+        assert_eq!(report.is_storage_full, report.waiting > 0);
+        s.b.sync(&s.server).unwrap();
+        let mut titles: Vec<_> =
+            s.b.everything()
+                .into_iter()
+                .map(|n| n.entry.title)
+                .collect();
+        titles.sort();
+        assert_eq!(report.waiting as usize, notes.len() - titles.len());
+        titles
+    };
+    assert_eq!(on_server(0), ["0", "9"]);
+    let pushes = s.server.borrow().pushes;
+    // Trying again too early sends nothing.
+    assert_eq!(on_server(0), ["0", "9"]);
+    assert_eq!(s.server.borrow().pushes, pushes);
+    assert_eq!(on_server(1), ["0", "8", "9"]);
+    assert_eq!(on_server(2), ["0", "6", "7", "8", "9"]);
+    assert_eq!(on_server(10), notes);
+    s.settle();
+}
+
+#[test]
+fn a_full_server_loses_nothing() {
+    for is_new in [true, false] {
+        let s = setup();
+        s.server.borrow_mut().is_new = is_new;
+        let note = s.shared_note("note");
+        s.server.borrow_mut().is_full = true;
+        s.a.note("new");
+        s.a.edit(note, "a longer title");
+        let report = s.a.sync(&s.server).unwrap();
+        assert!(report.is_storage_full && report.storage.unwrap().server_is_full);
+        assert_eq!(report.waiting, 2);
+        assert_eq!(s.a.notes(), ["a longer title", "new"]);
+        // Deleting works.
+        s.a.app(|v| v.delete(note));
+        assert_eq!(s.a.sync(&s.server).unwrap().waiting, 1);
+        s.server.borrow_mut().is_full = false;
+        s.settle();
+        assert_eq!(s.b.notes(), ["new"]);
+    }
+}
+
 #[test]
 fn a_note_that_is_too_large_does_not_hold_up_the_others() {
     let s = setup();

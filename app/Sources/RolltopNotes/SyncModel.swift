@@ -22,6 +22,8 @@ public final class SyncModel {
     /// How long to wait after the first error. This doubles with each one that follows.
     static let firstRetryDelay = 5.0
     static let longestRetryDelay = 300.0
+    /// How long to wait while the server is full.
+    static let fullServerDelay = 3600.0
 
     /// What a sync is for. A later one may cut a longer wait short.
     private enum Trigger: Int, Comparable {
@@ -343,15 +345,27 @@ public final class SyncModel {
 
     private func handle(_ report: SyncReport, hasNewChanges: Bool) {
         if !hasNewChanges { hasUnsentChanges = false }
-        let problem = problem(in: report)
+        let lack = lackOfRoom(in: report)
         // Other Macs were faster several times, for example.
-        let isUnfinished = report.status.waiting > 0 && problem == nil && !hasNewChanges
-        outcome = isUnfinished ? .delayed : problem.map(SyncState.problem) ?? .synced
-        if isUnfinished { retryLater(.trouble) } else { failures = 0 }
+        let isUnfinished = report.status.waiting > 0 && !hasNewChanges
+        outcome = problem(in: report).map(SyncState.problem) ?? lack?.state ?? (isUnfinished ? .delayed : .synced)
+        if outcome == .delayed { return retryLater(.trouble) }
+        failures = 0
+        // Until then, a sync still sends what fits. So this doesn't hold up any other.
+        if let lack { schedule(after: lack.seconds) }
+    }
+
+    /// What to show, and when to try again, if there will be room for the rest later.
+    private func lackOfRoom(in report: SyncReport) -> (state: SyncState, seconds: Double)? {
+        guard report.isStorageFull, let storage = report.storage else { return nil }
+        if storage.serverIsFull { return (.serverFull, Self.fullServerDelay) }
+        return storage.limitGrowsInSeconds.map {
+            (.partlySynced(used: storage.used, limit: storage.limit), max(Double($0), Self.firstRetryDelay))
+        }
     }
 
     private func problem(in report: SyncReport) -> SyncProblem? {
-        if report.isStorageFull { return .storageFull(limit: report.storage?.limit) }
+        if report.isStorageFull, lackOfRoom(in: report) == nil { return .storageFull(limit: report.storage?.limit) }
         if let first = report.status.tooLarge.first {
             return .tooLarge(titles: report.status.tooLarge.map { app.notes?.title(of: $0) ?? "" }, first: first)
         }
@@ -389,7 +403,11 @@ public final class SyncModel {
         let delay = min(Self.firstRetryDelay * pow(2, Double(failures)), Self.longestRetryDelay)
         failures += 1
         wait = reason
-        retryTimer = scheduler.schedule(after: .seconds(max(delay, seconds) * Double.random(in: jitter))) { [weak self] in
+        schedule(after: max(delay, seconds))
+    }
+
+    private func schedule(after seconds: Double) {
+        retryTimer = scheduler.schedule(after: .seconds(seconds * Double.random(in: jitter))) { [weak self] in
             self?.cancelRetry()
             self?.start(.resume)
         }

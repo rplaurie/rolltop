@@ -30,8 +30,18 @@ pub fn variable(name: &str) -> String {
     std::env::var(name).unwrap_or_else(|_| panic!("{name} isn't set; run scripts/test-server.sh"))
 }
 
+thread_local! {
+    static SERVER: RefCell<&'static str> = const { RefCell::new("ROLLTOP_TEST_SERVER") };
+}
+
 pub fn server() -> String {
-    variable("ROLLTOP_TEST_SERVER")
+    variable(SERVER.with_borrow(|name| *name))
+}
+
+/// Makes the rest of this thread's requests go to the server whose database can only have
+/// 4 MB. It isn't shared, so use it in only one test.
+pub fn use_small_server() {
+    SERVER.set("ROLLTOP_TEST_SMALL_SERVER");
 }
 
 thread_local! {
@@ -211,6 +221,14 @@ pub fn sign_up(identity: Identity) -> Account {
         recovery_key,
         note,
     }
+}
+
+/// Makes an account as old as if it had signed up that long ago.
+pub fn make_older(session: &Session, days: u32) {
+    sql(&format!(
+        "UPDATE accounts SET created_at = created_at - {days} * 86400 WHERE hex(id) = '{}'",
+        hex(session.account_id.as_bytes())
+    ));
 }
 
 #[derive(Debug, PartialEq)]

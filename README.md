@@ -109,6 +109,12 @@ Later deploys need only `bun run publish`. To release a new version, follow [Rel
 
 Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database. `bunx cf d1 migrations list <uuid>` shows those that haven't been applied.
 
+### How much the server stores
+
+`DATABASE_MAX_BYTES` in `server/cloudflare.config.ts` says how large the database may get. It must not be more than Cloudflare allows for one database: 500 MB on the free plan, which is what it's set to, and 10 GB on the paid one. There, set it to `"10000000000"` and deploy.
+
+The Worker refuses sign-ups, and more data from new accounts, once the database is at 75% of that. The longer an account has existed, the later that happens: at 95% after 100 days. Everyone can still read, delete and make notes shorter, and the app says that the server is full. [`space.rs`](server/src/space.rs) has these numbers, the quota of each account, and what one account and one network can send in a day.
+
 ### Turn on accounts
 
 Accounts need the tables from `server/migrations/` and two Worker secrets:
@@ -251,6 +257,8 @@ The name and password fields are marked for password managers. Without an Apple 
 When two Macs edit a note offline, the newer text stays in the note and the other becomes a conflict copy beside it. An edit survives a concurrent deletion. The app marks conflict copies in the note list and above their text. The [merge rules](core/rolltop-sync/src/lib.rs) cover clock differences, folder moves and server restores.
 
 [`SyncModel`](app/Sources/RolltopNotes/SyncModel.swift) decides when the app syncs: at launch, a few seconds after typing stops, when the Mac wakes up or goes online, for Sync Now in the Account menu, and when another Mac has changed something, and for at most 1.5 seconds when quitting. After errors it waits longer each time, from 5 seconds up to 5 minutes, or as long as the server says. Without an account it sends nothing and shows nothing.
+
+A new account has room for 2 MB, and for 1 MB more each day, up to 100 MB. Until everything fits, the core sends what does, starting with deletions, folders and contacts, and then the notes that were edited last. Letters come after the notes, and those from others may take up at most half of the room, so that nobody can keep someone's notes from syncing by writing to them. Only the Macs can keep that rule, because the server can't tell a letter from a note. The rest stays on the Mac, which tries again when the room grows, or once an hour while the whole server is full. The status in the sidebar says how much is stored and how many changes are only on this Mac.
 
 The open note takes in a synced text as one step for undo, with the cursor and the scroll position kept. If it has unsaved typing, that stays, and the synced text becomes a conflict copy.
 

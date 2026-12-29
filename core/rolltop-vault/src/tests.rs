@@ -863,6 +863,7 @@ fn first_sync_of_a_v1_vault_sends_the_original_ciphertext() {
     let push = vault
         .next_push(&account, &HashSet::new(), None)
         .unwrap()
+        .request
         .unwrap();
     assert_eq!(push.records.len(), 1);
     assert_eq!(push.records[0].ciphertext.as_bytes(), sealed);

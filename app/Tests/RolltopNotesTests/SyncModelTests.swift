@@ -303,7 +303,7 @@ import Testing
     }
 
     @Test func aLimitThatMakesNoSenseCanBeShown() {
-        #expect(SyncProblem.storageFull(limit: .max).message.contains("is in use."))
+        #expect(SyncProblem.storageFull(limit: .max).message.contains("It has room for"))
     }
 
     @Test func signedOutElsewhere() async throws {
@@ -351,6 +351,47 @@ import Testing
         sync.syncNow()
         try await idle()
         #expect(sync.state == .problem(.wrongKey))
+    }
+
+    @Test func aBigVaultFollowsWhenTheAccountGetsMoreRoom() async throws {
+        try await launch(.success(report(waiting: 40, isStorageFull: true, limit: 2_000_000, limitGrowsIn: 7200)))
+        #expect(sync.state == .partlySynced(used: 2_000_000, limit: 2_000_000))
+        // No tries that can't work.
+        try await advance(.seconds(7199))
+        #expect(syncs == 1)
+        answer(.success(report(waiting: 20, isStorageFull: true, limit: 3_000_000, limitGrowsIn: 86400)))
+        try await advance(.seconds(1))
+        #expect(syncs == 2)
+        #expect(sync.state == .partlySynced(used: 3_000_000, limit: 3_000_000))
+        // What the user writes meanwhile is sent as always: small changes may fit.
+        try mac.write("New")
+        try await advance(.seconds(3))
+        #expect(syncs == 3)
+        answer(.success(report()))
+        try await advance(.seconds(86400))
+        #expect(syncs == 4)
+        #expect(sync.state == .synced)
+    }
+
+    /// The user hears about what they can solve themselves. The rest still follows.
+    @Test func anotherProblemDoesNotHoldUpTheRest() async throws {
+        let note = UUID()
+        try await launch(.success(report(waiting: 9, tooLarge: [note], isStorageFull: true, limit: 2_000_000, limitGrowsIn: 7200)))
+        #expect(sync.state == .problem(.tooLarge(titles: [""], first: note)))
+        answer(.success(report(tooLarge: [note])))
+        try await advance(.seconds(7200))
+        #expect(syncs == 2)
+    }
+
+    @Test func aFullServerIsAskedOnceAnHour() async throws {
+        try await launch(.success(report(waiting: 1, isStorageFull: true, limit: 2_000_000, limitGrowsIn: 60, serverIsFull: true)))
+        #expect(sync.state == .serverFull)
+        try await advance(.seconds(3599))
+        #expect(syncs == 1)
+        answer(.success(report()))
+        try await advance(.seconds(1))
+        #expect(syncs == 2)
+        #expect(sync.state == .synced)
     }
 
     @Test func changesThatDidNotGetThroughAreTriedAgain() async throws {

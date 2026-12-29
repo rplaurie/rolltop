@@ -1254,6 +1254,56 @@ fn sending_is_limited() {
     assert_eq!(eve.mac.send(&letter_to(&bob)), Ok(SendResponse::Accepted));
 }
 
+/// Mailboxes share their storage as well.
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn new_accounts_send_a_limited_number_of_bytes() {
+    let _clock = Clock::hold();
+    move_to("2001:db8:90:100::1");
+    let ada = writer();
+    let mut writers = Vec::new();
+    for i in 0..5 {
+        move_to(format!("2001:db8:90:{}00::1", i + 2));
+        writers.push(writer());
+    }
+    let large = || {
+        let mut letter = letter_to(&ada);
+        letter.envelopes[0] = envelope(1, EnvelopeCiphertext::MAX_LEN);
+        letter
+    };
+    // 12 MB a day for a new account. A letter that isn't queued gives its bytes back.
+    let [first, others @ ..] = &writers[..] else {
+        panic!()
+    };
+    for _ in 0..7 {
+        let letter = large();
+        assert_eq!(first.mac.send(&letter), Ok(SendResponse::Accepted));
+        assert_eq!(first.mac.send(&letter), Ok(SendResponse::Accepted));
+        let mut old = large();
+        old.list_version = 9;
+        let answer = first.mac.send(&old).unwrap();
+        assert!(matches!(answer, SendResponse::DevicesChanged { .. }));
+    }
+    assert_eq!(first.mac.send(&large()), Ok(SendResponse::Accepted));
+    wait(first.mac.send(&large()));
+
+    // 50 MB for all new accounts of a network. 12 are gone.
+    let mut sent = 0;
+    let refused = loop {
+        match others[sent / 8].mac.send(&large()) {
+            Ok(answer) => assert_eq!(answer, SendResponse::Accepted),
+            refused => break refused,
+        }
+        sent += 1;
+    };
+    assert_eq!(sent, 38_000_000 / EnvelopeCiphertext::MAX_LEN);
+    wait(refused);
+    // An account that is older than 98 days isn't held up.
+    let last = &others[3];
+    make_older(&last.mac.session, 98);
+    assert_eq!(last.mac.send(&large()), Ok(SendResponse::Accepted));
+}
+
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_letter_that_waited_90_days_is_deleted() {

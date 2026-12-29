@@ -19,19 +19,21 @@
 //! Each step is one transaction, so a crash between any two of them leaves a state that
 //! the next sync goes on from. The user can also change notes between any two steps.
 
+use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 
 use rolltop_crypto::{CryptoError, RecordKey, derive_record_id, open_record};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::vault::{
     Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PUSH_RECORDS, PullResponse, PushRecord,
-    PushRequest, PushResult, RecordId, Storage,
+    PushRequest, PushResult, RecordId, STORED_OVERHEAD, Storage,
 };
 use rusqlite::{Connection, OptionalExtension, Row, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::history::{History, Includes, Rev};
+use crate::mail::Mailbox;
 use crate::merge::{Side, merge};
 use crate::{
     Kind, Millis, Note, Payload, RecordKind, Result, Vault, VaultError, seal_payload,
@@ -53,10 +55,6 @@ pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS sync_records (
     marker BLOB,
     held BLOB
 ) WITHOUT ROWID;";
-
-/// Once the account's storage is full, a record is only sent if it leaves this much of
-/// it. The server counts a little more than the ciphertext.
-const STORAGE_MARGIN: u64 = 1000;
 
 /// What a sync changed in this vault. Other records can have moved too: whatever was in a
 /// folder that is gone now is at the top level. So read the tree again.
@@ -109,6 +107,14 @@ pub struct AppliedPage {
     pub cursor_reused: bool,
     /// The server sent an older version of something than this Mac got from it before.
     pub server_went_back: bool,
+}
+
+/// The result of [`Vault::next_push`].
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct NextPush {
+    pub request: Option<PushRequest>,
+    /// Whether changes were left out because there is no room for them.
+    pub lacks_room: bool,
 }
 
 /// The result of [`Vault::finish_push`].
@@ -689,10 +695,17 @@ impl Vault {
     }
 
     /// Chooses changes for a push and keeps them as sent. Deletions come first, because
-    /// they make room, and then folders.
+    /// they make room. Then come folders and contacts, which are small, then notes with the
+    /// last edited first, then letters.
     ///
-    /// `skip` has records that the server has no room for. If it isn't empty, `storage`
-    /// decides what else is worth trying.
+    /// `skip` has records that the server has refused for lack of room. What doesn't fit
+    /// into `storage`, the server's latest word on it, isn't sent either.
+    ///
+    /// **Letters from others may take up only half of the account's storage,** counting those
+    /// that are there already. Otherwise a stranger could write so much that there is no room
+    /// left for the user's notes. The server can't enforce this, because it can't tell a
+    /// letter from a note. Letters that the user has sent are their own words, and nobody else
+    /// can make more of them, so they may use all of it, like notes.
     ///
     /// Call it only after a complete pull, and only if [`Vault::unanswered_push`] returns
     /// `None`. Fails with [`VaultError::WrongKey`] if this Mac can't read anything the
@@ -702,9 +715,15 @@ impl Vault {
         account: &AccountId,
         skip: &HashSet<Uuid>,
         storage: Option<Storage>,
-    ) -> Result<Option<PushRequest>> {
+    ) -> Result<NextPush> {
+        if self.sync_account()?.as_ref() != Some(account) {
+            return Err(VaultError::NotSyncing);
+        }
         let key = self.key.clone();
-        let tx = self.sync_transaction(account)?;
+        let (nodes, mail) = (&self.nodes, &self.mail);
+        let tx = self
+            .conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)?;
         let (held, read): (i64, i64) = tx.query_row(
             "SELECT count(held), count(CASE WHEN base_version > 0 THEN 1 END) FROM sync_records",
             [],
@@ -714,19 +733,43 @@ impl Vault {
             return Err(VaultError::WrongKey);
         }
 
-        let room = storage.filter(|_| !skip.is_empty()).map(|storage| {
-            storage
-                .limit
-                .saturating_sub(storage.used.saturating_add(STORAGE_MARGIN))
+        let is_received = |id: &Uuid| mail.mailbox(*id) == Some(Mailbox::Inbox);
+        let mut waiting = waiting(&tx, false)?;
+        waiting.sort_by_cached_key(|waiting| {
+            let edited = nodes.get(&waiting.id).and_then(|node| node.edited_at);
+            let date = edited.or_else(|| mail.date(waiting.id));
+            let place = if is_received(&waiting.id) {
+                Place::ReceivedLetter
+            } else {
+                waiting.place
+            };
+            (place, Reverse(date), waiting.id)
         });
+        let limit = storage.map(|storage| match storage.server_is_full {
+            true => 0,
+            false => storage.limit,
+        });
+        let mut room = limit
+            .zip(storage)
+            .map(|(limit, storage)| limit.saturating_sub(storage.used));
+        let has_received = waiting.iter().any(|waiting| is_received(&waiting.id));
+        let mut letter_room = match limit.filter(|_| has_received) {
+            Some(limit) => Some((limit / 2).saturating_sub(synced_len(&tx, is_received)?)),
+            None => None,
+        };
+        let mut lacks_room = false;
         let mut records = Vec::new();
         let mut total = 0;
-        for waiting in waiting(&tx, false)? {
-            let grows = (waiting.len as u64).saturating_sub(waiting.server_len as u64);
-            if waiting.len > Ciphertext::MAX_LEN
-                || skip.contains(&waiting.id)
-                || (!waiting.is_deleted && grows > 0 && room.is_some_and(|room| grows > room))
-            {
+        for waiting in waiting {
+            if waiting.len > Ciphertext::MAX_LEN {
+                continue;
+            }
+            let grows = waiting.grows();
+            let is_received = is_received(&waiting.id);
+            let fits = |room: Option<u64>| room.is_none_or(|room| grows <= room);
+            let has_room = fits(room) && (!is_received || fits(letter_room));
+            if skip.contains(&waiting.id) || (!waiting.is_deleted && grows > 0 && !has_room) {
+                lacks_room = true;
                 continue;
             }
             if records.len() == MAX_PUSH_RECORDS || total + waiting.len > MAX_BATCH_BYTES {
@@ -744,6 +787,10 @@ impl Vault {
                 continue;
             };
             total += waiting.len;
+            room = room.map(|room| room.saturating_sub(grows));
+            if is_received {
+                letter_room = letter_room.map(|room| room.saturating_sub(grows));
+            }
             records.push(PushRecord {
                 id: RecordId::from_bytes(*waiting.id.as_bytes()),
                 base_version: row.server_version,
@@ -760,7 +807,10 @@ impl Vault {
             row.save(&tx, waiting.id)?;
         }
         tx.commit()?;
-        Ok((!records.is_empty()).then_some(PushRequest { records }))
+        Ok(NextPush {
+            request: (!records.is_empty()).then_some(PushRequest { records }),
+            lacks_room,
+        })
     }
 
     /// Notes the server's answer to a push, which has as many results as `request` has
@@ -905,9 +955,22 @@ fn opens_any_held(conn: &Connection, key: &RecordKey) -> Result<bool> {
     Ok(false)
 }
 
+/// The order in which changes are sent.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Place {
+    Deletion,
+    /// Folders and contacts.
+    Small,
+    Note,
+    Letter,
+    /// [`waiting`] doesn't tell these from the other letters.
+    ReceivedLetter,
+}
+
 /// A change that the server doesn't have, isn't on its way there and may be pushed.
 struct Waiting {
     id: Uuid,
+    place: Place,
     is_deleted: bool,
     /// Bytes of ciphertext.
     len: usize,
@@ -915,21 +978,48 @@ struct Waiting {
     server_len: usize,
 }
 
-/// Deletions first, then folders, then notes. Changes blocked by an unreadable
-/// server record count as waiting but must never be sent.
+impl Waiting {
+    /// By how much the account's storage grows with this, as the server counts it.
+    fn grows(&self) -> u64 {
+        let overhead = if self.server_len == 0 {
+            STORED_OVERHEAD
+        } else {
+            0
+        };
+        (self.len + overhead).saturating_sub(self.server_len) as u64
+    }
+}
+
+/// How much the letters that `is_counted` accepts take up in the account's storage.
+fn synced_len(conn: &Connection, is_counted: impl Fn(&Uuid) -> bool) -> Result<u64> {
+    let mut query = conn.prepare_cached(
+        "SELECT id, length(ciphertext) FROM records JOIN sync_records USING (id)
+         WHERE kind = 'letter' AND server_version > 0",
+    )?;
+    let mut rows = query.query([])?;
+    let mut total = 0;
+    while let Some(row) = rows.next()? {
+        if is_counted(&Uuid::from_bytes(row.get(0)?)) {
+            total += u64::from(row.get::<_, u32>(1)?) + STORED_OVERHEAD as u64;
+        }
+    }
+    Ok(total)
+}
+
+/// In no particular order. Changes blocked by an unreadable server record count as waiting
+/// but must never be sent.
 fn waiting(conn: &Connection, include_held: bool) -> Result<Vec<Waiting>> {
     let mut query = conn.prepare_cached(
-        "SELECT id, 1, length(marker), 0, 0 AS place
+        "SELECT id, 1, length(marker), 0, 'deletion'
            FROM sync_records
            WHERE marker_version > server_version AND server_version > 0
              AND (?1 OR held IS NULL) AND sent IS NULL
          UNION ALL
          SELECT id, 0, length(ciphertext),
              CASE WHEN server_version = base_version THEN coalesce(length(base), 0) ELSE 0 END,
-             CASE kind WHEN 'folder' THEN 1 ELSE 2 END
+             kind
            FROM records LEFT JOIN sync_records USING (id)
-           WHERE version > coalesce(server_version, 0) AND (?1 OR held IS NULL) AND sent IS NULL
-         ORDER BY place, id",
+           WHERE version > coalesce(server_version, 0) AND (?1 OR held IS NULL) AND sent IS NULL",
     )?;
     let waiting = query.query_map([include_held], |row| {
         Ok(Waiting {
@@ -937,6 +1027,12 @@ fn waiting(conn: &Connection, include_held: bool) -> Result<Vec<Waiting>> {
             is_deleted: row.get(1)?,
             len: row.get::<_, u32>(2)? as usize,
             server_len: row.get::<_, u32>(3)? as usize,
+            place: match row.get_ref(4)?.as_str()? {
+                "deletion" => Place::Deletion,
+                "folder" | "contact" => Place::Small,
+                "letter" => Place::Letter,
+                _ => Place::Note,
+            },
         })
     })?;
     Ok(waiting.collect::<rusqlite::Result<_>>()?)

@@ -42,7 +42,7 @@ struct SyncStatusView: View {
         case .synced: "checkmark.circle"
         case .syncing: "arrow.triangle.2.circlepath"
         case .offline: "wifi.slash"
-        case .delayed: "clock"
+        case .delayed, .partlySynced, .serverFull: "clock"
         case .problem: "exclamationmark.circle"
         }
     }

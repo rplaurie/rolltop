@@ -49,6 +49,14 @@
 //! note. A clock can be wrong without tripping these checks. That can swap which text
 //! becomes the copy. Both texts survive.
 //!
+//! # When not everything fits
+//!
+//! What an account can store grows with its age, so a big vault doesn't fit at first. A
+//! sync sends what there is room for, the most recently edited notes first, and
+//! [`Report::is_storage_full`] says that something was left out. Nothing remembers what that
+//! was: the next sync looks at what the server doesn't have, as always. `Vault::next_push`
+//! has the order, and what letters from others may take up.
+//!
 //! # What the server can and can't do
 //!
 //! Only a marker that opens with the vault key deletes anything; the server's `deleted`
@@ -155,10 +163,11 @@ pub struct Report {
     pub waiting: u32,
     /// Notes that can't sync because they are too large. Included in `waiting`.
     pub too_large: Vec<rolltop_vault::uuid::Uuid>,
-    /// The account's storage is full, so some changes couldn't be stored. Deleting notes
-    /// makes room.
+    /// There is no room in the account for some of the changes. [`Storage`] says whether
+    /// that is the account's limit, which can grow, or the whole server. Deleting notes
+    /// makes room below the limit.
     pub is_storage_full: bool,
-    /// How much the account stores. `None` if nothing was pushed.
+    /// How much the account stores. `None` if an older server had nothing to say.
     pub storage: Option<Storage>,
     /// How many of the account's records this Mac can't read.
     pub unreadable: u32,
@@ -213,6 +222,7 @@ pub fn sync(
         on_change,
         report: Report::default(),
         no_room: HashSet::new(),
+        lacks_room: false,
         has_restarted: false,
         is_pull_due: false,
     };
@@ -222,7 +232,7 @@ pub fn sync(
         waiting: status.waiting,
         too_large: status.too_large,
         unreadable: status.unreadable,
-        is_storage_full: !run.no_room.is_empty(),
+        is_storage_full: run.lacks_room,
         ..run.report
     })
 }
@@ -236,6 +246,8 @@ struct Run<'a, V, S, F> {
     report: Report,
     /// What the server had no room for.
     no_room: HashSet<rolltop_vault::uuid::Uuid>,
+    /// Whether changes were left out for lack of room, the last time this chose some.
+    lacks_room: bool,
     /// Whether this sync has already pulled from the start because the server went back.
     has_restarted: bool,
     /// Nothing may be pushed before the next pull.
@@ -291,6 +303,7 @@ impl<V: SharedVault, S: Server, F: Fn(Changes)> Run<'_, V, S, F> {
                 result => result?,
             };
             let (next, more) = (page.cursor, page.more);
+            self.report.storage = page.storage.or(self.report.storage);
             let has_records = !page.records.is_empty();
             if next > MAX_VERSION
                 || next < cursor
@@ -338,15 +351,18 @@ impl<V: SharedVault, S: Server, F: Fn(Changes)> Run<'_, V, S, F> {
     /// having been faster.
     fn push_changes(&mut self) -> Result<bool, Error> {
         let mut is_done = true;
-        while let Some(push) =
-            self.with(|vault| vault.next_push(self.account, &self.no_room, self.report.storage))?
-        {
+        loop {
+            let next = self
+                .with(|vault| vault.next_push(self.account, &self.no_room, self.report.storage))?;
+            self.lacks_room = next.lacks_room;
+            let Some(push) = next.request else {
+                return Ok(is_done);
+            };
             is_done &= self.push(&push)?;
             if self.is_pull_due {
                 return Ok(false);
             }
         }
-        Ok(is_done)
     }
 
     /// Sends one push. Returns whether the server had nothing newer.

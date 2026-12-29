@@ -9,6 +9,11 @@ public enum SyncState: Equatable, Sendable {
     case offline
     /// The server can't sync right now. Rolltop keeps trying.
     case delayed
+    /// The account has room for only a part of this Mac's notes, and gets more every day.
+    /// Rolltop sends the rest by itself. In bytes.
+    case partlySynced(used: UInt64, limit: UInt64)
+    /// The whole server has no room for more. Rolltop keeps trying.
+    case serverFull
     case problem(SyncProblem)
 
     public var title: String {
@@ -17,6 +22,8 @@ public enum SyncState: Equatable, Sendable {
         case .syncing: "Syncing…"
         case .offline: "Offline"
         case .delayed: "Not synced yet"
+        case .partlySynced: "Partly synced"
+        case .serverFull: "The server is full"
         case .problem(let problem): problem.title
         }
     }
@@ -36,9 +43,19 @@ public enum SyncState: Equatable, Sendable {
         case .delayed:
             let rest = "Rolltop will try again by itself. If this goes on for days, look for a newer version of Rolltop."
             return waiting == 0 ? "The server can’t sync right now. \(rest)" : "\(changes) only on this Mac for now. \(rest)"
+        case .partlySynced(let used, let limit):
+            return "Your account has \(size(used)) of notes and letters, and room for \(size(limit)) so far. That grows every day, and Rolltop sends the rest by itself, starting with the notes you edited last." + (waiting == 0 ? "" : " Until then, \(changes) only on this Mac.")
+        case .serverFull:
+            let rest = "Everything in your account is still there, and you can go on writing. Rolltop will try again by itself."
+            return waiting == 0 ? "Rolltop’s server has no room for new changes right now. \(rest)" : "Rolltop’s server has no room for new changes right now, so \(changes) only on this Mac for now. \(rest)"
         case .problem(let problem): return problem.message
         }
     }
+}
+
+/// As the server counts, with 1 MB for 1,000,000 bytes.
+private func size(_ bytes: UInt64) -> String {
+    Int64(clamping: bytes).formatted(.byteCount(style: .file))
 }
 
 /// Something about syncing that the user has to do something about. All notes are still on
@@ -48,7 +65,7 @@ public enum SyncProblem: Equatable, Sendable {
     case signedOut
     /// The account's notes have another key than the ones on this Mac.
     case wrongKey
-    /// Bytes, if the server said how many.
+    /// Bytes, if the server said how many. The account doesn't get more by itself.
     case storageFull(limit: UInt64?)
     /// The titles of the notes that are too large, and the first one's id.
     case tooLarge(titles: [String], first: UUID)
@@ -74,8 +91,8 @@ public enum SyncProblem: Equatable, Sendable {
         case .wrongKey:
             return "The notes on this Mac are encrypted with another key than the ones in your account. Your notes are all still here. Sign in again to fix this."
         case .storageFull(let limit):
-            let size = limit.map { " All \(Int64(clamping: $0).formatted(.byteCount(style: .memory))) is in use." } ?? ""
-            return "New changes stay on this Mac only.\(size) Delete notes you don’t need, and Rolltop syncs the rest."
+            let room = limit.map { " It has room for \(size($0))." } ?? ""
+            return "Some changes don’t fit in your account and stay on this Mac only.\(room) Delete notes or letters you don’t need, and Rolltop syncs the rest."
         case .tooLarge(let titles, _):
             let first = titles.first.flatMap { $0.isEmpty ? nil : "“\($0)”" } ?? "A note without a title"
             if titles.count > 1 {

@@ -18,6 +18,7 @@ mod letters;
 mod mailbox;
 mod rate_limit;
 pub mod secrets;
+mod space;
 mod vault;
 
 pub use mailbox::Mailbox;

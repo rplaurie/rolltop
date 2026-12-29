@@ -26,7 +26,8 @@ pub enum ApiError {
     /// for an account that doesn't exist.
     #[error("the name, address or recovery key is wrong")]
     InvalidRecovery,
-    /// The attempt is unknown, already used or too old. Start the flow again.
+    /// The attempt is unknown, already used or too old. Start the flow again. For a sign-up:
+    /// it didn't begin with `SignUpStartRequest`, or that was more than 7 days ago.
     #[error("that took too long; try again")]
     AttemptExpired,
     /// Too many attempts. Trying again before then fails too.
@@ -39,6 +40,9 @@ pub enum ApiError {
     /// Accounts are turned off, for example because a server secret is missing.
     #[error("accounts aren't available right now")]
     Unavailable,
+    /// Sign-up, and turning on letters: the server has no room for more. That can pass.
+    #[error("the server is full")]
+    ServerFull,
     /// Something failed on the server.
     #[error("something went wrong on the server")]
     Internal,
@@ -58,7 +62,7 @@ impl ApiError {
             Self::AttemptExpired => 410,
             Self::RateLimited { .. } => 429,
             Self::Internal | Self::Unknown => 500,
-            Self::Unavailable => 503,
+            Self::Unavailable | Self::ServerFull => 503,
         }
     }
 }

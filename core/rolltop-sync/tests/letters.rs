@@ -99,6 +99,48 @@ fn a_letter_that_both_macs_receive_is_one_record() {
     assert_eq!(server.borrow().records.len(), 2);
 }
 
+/// Letters from others get at most half, on both Macs together. Notes get all of it.
+#[test]
+fn received_letters_leave_room_for_notes() {
+    let (server, a, b) = two_macs();
+    let mail = |mac: &Mac, n: u8, mailbox| {
+        let letter = NewLetter {
+            mailbox,
+            body: "x".repeat(10_000),
+            ..letter(n)
+        };
+        let letter = Some(letter);
+        mac.app(|v| {
+            v.commit(Commit {
+                letter,
+                ..Commit::default()
+            })
+        });
+    };
+    let on_server = || server.borrow().records.len();
+    server.borrow_mut().limit = 100_000;
+    for n in 0..4 {
+        mail(&a, n, Mailbox::Inbox);
+        mail(&b, 100 + n, Mailbox::Inbox);
+    }
+    // Each has some 10.5 KB. All of A's fit, and none of B's.
+    assert!(!a.sync(&server).unwrap().is_storage_full);
+    let report = b.sync(&server).unwrap();
+    assert_eq!((report.is_storage_full, report.waiting), (true, 4));
+    assert_eq!(on_server(), 4);
+
+    // A note still fits, although it is newer than the letters, and so does a sent letter.
+    b.app(|v| v.create_note(None, "note", &"y".repeat(40_000)));
+    mail(&b, 200, Mailbox::Sent);
+    let report = b.sync(&server).unwrap();
+    assert_eq!((report.is_storage_full, report.waiting), (true, 4));
+    assert_eq!(on_server(), 6);
+
+    server.borrow_mut().limit = 200_000;
+    settle(&[&a, &b], &server);
+    assert_eq!(on_server(), 10);
+}
+
 #[test]
 fn reading_and_deleting_at_once_deletes() {
     for deleted_first in [true, false] {

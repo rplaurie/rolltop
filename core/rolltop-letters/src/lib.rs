@@ -151,7 +151,9 @@ impl From<rolltop_client::Error> for Error {
             }) => Self::RateLimited {
                 retry_after_seconds,
             },
-            E::Api(ApiError::Unavailable | ApiError::Internal) => Self::Unavailable,
+            E::Api(ApiError::Unavailable | ApiError::ServerFull | ApiError::Internal) => {
+                Self::Unavailable
+            }
             _ => Self::UnexpectedAnswer,
         }
     }

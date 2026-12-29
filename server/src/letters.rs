@@ -34,6 +34,7 @@
 //!   everyone, is limited too. Past that limit the bundle still comes, as if they had run
 //!   out: with the last-resort prekey, and without a one-time one. So whoever tries to
 //!   use up someone's prekeys can't keep others from writing to them.
+//! - **Bytes**, of one-time prekeys and of letters, are limited as [`crate::space`] says.
 
 use rolltop_wire::ApiError;
 use rolltop_wire::account::AccountId;
@@ -137,6 +138,9 @@ pub async fn publish_devices(
         return Err(ApiError::InvalidRequest.into());
     }
 
+    let one_time = request.keys.as_ref().map(|keys| &keys.one_time);
+    let growth = one_time.map_or(Ok(0), stored_size)?;
+    server.count_growth(&session, growth).await?;
     let ended = server
         .db
         .store_device_list(&session, &request, &new, added)
@@ -199,6 +203,8 @@ pub async fn upload_prekeys(
         return Err(ApiError::InvalidRequest.into());
     }
     let device = server.listed_device(&session).await?;
+    let growth = stored_size(&request.one_time)?;
+    server.count_growth(&session, growth).await?;
     server
         .db
         .store_prekeys(&session.account_id, device, &request)
@@ -319,7 +325,13 @@ pub async fn send(
         envelopes: request.envelopes,
     };
     let listed = listed_numbers(&read(&account.device_list)?);
-    match server.mailboxes.deliver(&to, listed, letter).await? {
+    let sizes = letter.envelopes.iter().map(|e| e.ciphertext.len() as u64);
+    let counted = server.count_letter(&session, sizes.sum()).await?;
+    let delivery = server.mailboxes.deliver(&to, listed, letter).await?;
+    if delivery != Delivery::Queued {
+        server.give_back_letter(&session, counted).await;
+    }
+    match delivery {
         Delivery::Queued | Delivery::Repeated => Ok(SendResponse::Accepted),
         Delivery::Full => Ok(SendResponse::MailboxFull),
         Delivery::WrongDevices => Err(ApiError::InvalidRequest.into()),
@@ -372,6 +384,15 @@ impl Server {
         let device = device.filter(|device| device.state == DeviceState::Listed);
         Ok(device.ok_or(ApiError::InvalidRequest)?.number)
     }
+}
+
+/// About how much the database grows by these, in bytes.
+fn stored_size(one_time: &OneTimePrekeys) -> ApiResult<u64> {
+    if one_time.prekeys.is_empty() && one_time.kem_prekeys.is_empty() {
+        return Ok(0);
+    }
+    let text = serde_json::to_string(one_time).map_err(worker::Error::from)?;
+    Ok(text.len() as u64)
 }
 
 /// Whom a limit for one sender and one recipient counts.

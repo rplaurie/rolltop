@@ -23,6 +23,9 @@ pub const MAX_PULL_RECORDS: usize = 500;
 /// Most bytes of ciphertext in one push or in one page of a pull, all records together.
 /// Two records of the greatest length fit.
 pub const MAX_BATCH_BYTES: usize = 3_000_000;
+/// What a record counts for in [`Storage`] besides its ciphertext, in bytes: about what its
+/// row and its index entries take on the server.
+pub const STORED_OVERHEAD: usize = 200;
 /// Longest push body in bytes. Every push that [`PushRequest::is_valid`] accepts is
 /// shorter, if it is written without extra whitespace.
 pub const MAX_PUSH_BODY: usize = MAX_BATCH_BYTES / 3 * 4 + MAX_PUSH_RECORDS * 256;
@@ -78,6 +81,9 @@ pub struct PullResponse {
     pub cursor: u64,
     /// Whether there was more when the server made this page.
     pub more: bool,
+    /// So that a client doesn't push what there is no room for. Older servers omit this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<Storage>,
 }
 
 /// A record as the server has it.
@@ -156,20 +162,30 @@ pub enum PushResult {
     /// Refused: the server's version isn't the `base_version`. It is `current_version`,
     /// or 0 if the server has no such record. Pull to get it.
     Stale { current_version: u64 },
-    /// Refused: the account would go over its storage limit. Deletions, and versions no
-    /// larger than the one they replace, are never refused for this.
+    /// Refused: the account would go over its storage limit, or the server is full; see
+    /// [`Storage::server_is_full`]. Deletions, and versions no larger than the one they
+    /// replace, are never refused for this.
     StorageFull,
     /// A result added after this version of the app. The server never sends it.
     #[serde(other)]
     Unknown,
 }
 
-/// How much the account stores, in bytes. Each record counts as its ciphertext and a
-/// fixed amount for the rest; deleted records count too.
+/// How much the account stores, in bytes. Each record counts as its ciphertext and
+/// [`STORED_OVERHEAD`]; deleted records count too.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Storage {
+    /// Can be over the limit.
     pub used: u64,
+    /// How much the account can store now.
     pub limit: u64,
+    /// When the limit will be higher. `None` if it stays as it is, or from an older server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_grows_in_seconds: Option<u32>,
+    /// The server has no room for more from this account, whatever its limit is. That can
+    /// pass. Older servers omit this.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub server_is_full: bool,
 }
 
 #[cfg(test)]
@@ -228,6 +244,22 @@ mod tests {
         }
         let new: PushResult = serde_json::from_str(r#"{"result":"new_one","why":1}"#).unwrap();
         assert_eq!(new, PushResult::Unknown);
+    }
+
+    #[test]
+    fn storage_from_an_older_server() {
+        let old = r#"{"used":1,"limit":2}"#;
+        let storage = Storage {
+            used: 1,
+            limit: 2,
+            limit_grows_in_seconds: None,
+            server_is_full: false,
+        };
+        assert_eq!(serde_json::from_str::<Storage>(old).unwrap(), storage);
+        assert_eq!(serde_json::to_string(&storage).unwrap(), old);
+        let page = r#"{"records":[],"cursor":0,"more":false}"#;
+        let page: PullResponse = serde_json::from_str(page).unwrap();
+        assert_eq!(page.storage, None);
     }
 
     #[test]

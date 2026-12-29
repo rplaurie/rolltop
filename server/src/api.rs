@@ -20,6 +20,7 @@ use crate::db::{CurrentSession, Db};
 use crate::mailbox::{Ended, Mailboxes};
 use crate::rate_limit::Network;
 use crate::secrets::Secrets;
+use crate::space::{DATABASE_MAX_BYTES, DEFAULT_DATABASE_MAX};
 
 /// Longest request body in bytes, unless the route has its own limit. The longest valid
 /// one is under 3 KB.
@@ -58,6 +59,8 @@ pub struct Server {
     pub mailboxes: Mailboxes,
     /// Where the request came from, for rate limits.
     pub network: Network,
+    /// See [`DATABASE_MAX_BYTES`].
+    pub database_max: u64,
     /// For work that goes on after the answer.
     context: Context,
 }
@@ -73,11 +76,15 @@ impl Server {
         let db = Db::new(env.d1("DB")?);
         let mailboxes = Mailboxes::new(env.durable_object("MAILBOX")?);
         let network = Network::of(request)?;
+        let database_max = (env.var(DATABASE_MAX_BYTES).ok())
+            .and_then(|value| value.to_string().parse().ok())
+            .unwrap_or(DEFAULT_DATABASE_MAX);
         Ok(Self {
             secrets,
             db,
             mailboxes,
             network,
+            database_max,
             context: route.data,
         })
     }

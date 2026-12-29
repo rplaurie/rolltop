@@ -15,6 +15,8 @@
 //! will be back. A refused request doesn't count, so the time in its answer stays true
 //! however often the client asks.
 //!
+//! Some limits are for bytes. There each byte takes a share of the period to come back.
+//!
 //! D1 has one primary database that runs one transaction at a time, so simultaneous
 //! requests can't slip past a limit. Cloudflare's rate limiting binding can't do this:
 //! its longest window is 60 seconds, and each location counts for itself.
@@ -36,6 +38,7 @@ use crate::db::{blob, row};
 
 /// In seconds.
 pub const HOUR: u32 = 60 * 60;
+pub const DAY: u32 = 24 * HOUR;
 
 /// How many attempts someone has, and how long it takes to get all of them back.
 pub struct Limit {
@@ -58,11 +61,46 @@ impl Limit {
     }
 }
 
+/// How many bytes someone has, and how long it takes to get all of them back.
+pub struct ByteLimit {
+    name: &'static str,
+    bytes: u64,
+    period: u32,
+}
+
+impl ByteLimit {
+    /// The `name` keeps the counters of different limits apart. `period` is in seconds.
+    pub const fn new(name: &'static str, bytes: u64, period: u32) -> Self {
+        assert!(bytes > 0);
+        Self {
+            name,
+            bytes,
+            period,
+        }
+    }
+
+    /// Seconds until this many bytes are back, rounded up.
+    fn interval(&self, bytes: u64) -> u32 {
+        let seconds = (u128::from(bytes) * u128::from(self.period)).div_ceil(self.bytes.into());
+        // Later than the period means never, whatever the number.
+        seconds.min(2 * u128::from(self.period)) as u32
+    }
+
+    /// Whether this many bytes at once can ever be within the limit.
+    #[cfg(test)]
+    pub fn allows(&self, bytes: u64) -> bool {
+        self.interval(bytes) <= self.period
+    }
+}
+
 /// Where a request came from, as far as limits are concerned: an IPv4 address, or the
 /// first 56 bits of an IPv6 address.
 ///
 /// Home connections commonly get a whole IPv6 /56. If each /64 in it counted separately,
 /// one person would have 256 times the attempts.
+///
+/// A /48 is easy to get too, for example with a rented server, and has 256 of those. So what
+/// takes up room for good is counted by [`Network::wide`].
 pub struct Network(Vec<u8>);
 
 impl Network {
@@ -85,23 +123,62 @@ impl Network {
     pub fn as_bytes(&self) -> &[u8] {
         &self.0
     }
+
+    /// The IPv4 address, or the first 48 bits of the IPv6 address.
+    pub fn wide(&self) -> &[u8] {
+        &self.0[..self.0.len().min(6)]
+    }
 }
 
 /// A limit, and the bytes that identify whom to count.
 pub type Use<'a> = (&'a Limit, &'a [u8]);
+/// The same for a number of bytes.
+pub type ByteUse<'a> = (&'a ByteLimit, &'a [u8], u64);
+
+/// A counter, and what to add to it. Times are in seconds.
+struct Count {
+    key: JsValue,
+    interval: u32,
+    period: u32,
+}
 
 impl Server {
     /// Counts one attempt towards every limit in `uses`. If any of them is used up, it
     /// counts nothing and the error says when to try again.
     pub async fn count(&self, uses: &[Use<'_>]) -> ApiResult<()> {
-        let mut values = Vec::new();
-        for (limit, who) in uses {
-            values.push(self.key(limit, who));
-            values.push(limit.interval.into());
-            values.push(limit.period.into());
+        let counts = uses.iter().map(|(limit, who)| Count {
+            key: self.key(limit.name, who),
+            interval: limit.interval,
+            period: limit.period,
+        });
+        self.add(counts.collect()).await
+    }
+
+    /// The same for bytes.
+    pub async fn count_bytes(&self, uses: &[ByteUse<'_>]) -> ApiResult<()> {
+        self.add(self.byte_counts(uses)).await
+    }
+
+    fn byte_counts(&self, uses: &[ByteUse<'_>]) -> Vec<Count> {
+        (uses.iter())
+            .filter(|(.., bytes)| *bytes > 0)
+            .map(|(limit, who, bytes)| Count {
+                key: self.key(limit.name, who),
+                interval: limit.interval(*bytes),
+                period: limit.period,
+            })
+            .collect()
+    }
+
+    async fn add(&self, counts: Vec<Count>) -> ApiResult<()> {
+        if counts.is_empty() {
+            return Ok(());
         }
-        let rows: Vec<_> = (0..uses.len())
+        let rows: Vec<_> = (0..counts.len())
             .map(|i| format!("(?{}, ?{}, ?{})", 3 * i + 1, 3 * i + 2, 3 * i + 3))
+            .collect();
+        let values: Vec<JsValue> = (counts.into_iter())
+            .flat_map(|count| [count.key, count.interval.into(), count.period.into()])
             .collect();
         let uses = format!(
             "WITH uses (key, interval, period) AS (VALUES {})",
@@ -165,7 +242,7 @@ impl Server {
             let delete = |(limit, who): &Use<'_>| {
                 self.db.statement(
                     "DELETE FROM rate_limits WHERE key = ?1",
-                    &[self.key(limit, who)],
+                    &[self.key(limit.name, who)],
                 )
             };
             let statements = uses.iter().map(delete).collect::<Result<_, _>>()?;
@@ -176,8 +253,53 @@ impl Server {
         }
     }
 
-    fn key(&self, limit: &Limit, who: &[u8]) -> JsValue {
-        blob(&self.secrets.rate_limit_key(limit.name, who))
+    /// Undoes [`Server::count_bytes`], for something that wasn't stored after all. Only logs
+    /// a failure: the bytes come back by themselves.
+    pub async fn give_back(&self, uses: &[ByteUse<'_>]) {
+        let give_back = async {
+            let statements = (self.byte_counts(uses).into_iter())
+                .map(|count| {
+                    self.db.statement(
+                        "UPDATE rate_limits SET full_at = full_at - ?2 WHERE key = ?1",
+                        &[count.key, count.interval.into()],
+                    )
+                })
+                .collect::<Result<_, _>>()?;
+            self.db.batch(statements).await
+        };
+        if give_back.await.is_err() {
+            console_error!("a rate limit couldn't be given back");
+        }
+    }
+
+    /// Remembers for `seconds` that something has happened, like a counter and with as
+    /// little.
+    pub async fn remember(&self, what: &str, who: &[u8], seconds: u32) -> ApiResult<()> {
+        let statement = self.db.statement(
+            "INSERT INTO rate_limits (key, full_at) VALUES (?1, unixepoch() + ?2)
+             ON CONFLICT (key) DO UPDATE SET full_at = excluded.full_at",
+            &[self.key(what, who), seconds.into()],
+        )?;
+        self.db.batch(vec![statement]).await?;
+        Ok(())
+    }
+
+    /// Whether [`Server::remember`] was called with the same, and the time isn't over.
+    pub async fn remembers(&self, what: &str, who: &[u8]) -> ApiResult<bool> {
+        #[derive(Deserialize)]
+        struct Found {}
+        let found: Option<Found> = self
+            .db
+            .first(
+                "SELECT 1 AS found FROM rate_limits WHERE key = ?1 AND full_at > unixepoch()",
+                &[self.key(what, who)],
+            )
+            .await?;
+        Ok(found.is_some())
+    }
+
+    fn key(&self, name: &str, who: &[u8]) -> JsValue {
+        blob(&self.secrets.rate_limit_key(name, who))
     }
 }
 
@@ -197,6 +319,24 @@ mod tests {
         assert_eq!(home, [0x20, 0x01, 0x0d, 0xb8, 0, 1, 2]);
         assert_eq!(home, network("2001:db8:1:2ff:ffff::1"));
         assert_ne!(home, network("2001:db8:1:300::1"));
+    }
+
+    #[test]
+    fn a_wide_ipv6_network_is_a_48_bit_prefix() {
+        let wide = |text| Network::from_text(Some(text)).wide().to_vec();
+        assert_eq!(wide("192.0.2.1"), [192, 0, 2, 1]);
+        assert_eq!(wide("2001:db8:1:200::1"), wide("2001:db8:1:ff00::1"));
+        assert_ne!(wide("2001:db8:1:200::1"), wide("2001:db8:2:200::1"));
+        assert!(wide("").is_empty());
+    }
+
+    #[test]
+    fn bytes_come_back_during_the_period() {
+        let limit = ByteLimit::new("", 1000, 100);
+        for (bytes, seconds) in [(0, 0), (1, 1), (10, 1), (11, 2), (1000, 100)] {
+            assert_eq!(limit.interval(bytes), seconds, "{bytes}");
+        }
+        assert!(limit.allows(1000) && !limit.allows(1001) && !limit.allows(u64::MAX));
     }
 
     #[test]

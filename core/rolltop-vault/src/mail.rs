@@ -271,6 +271,15 @@ impl Mail {
         }
     }
 
+    pub fn mailbox(&self, id: Uuid) -> Option<Mailbox> {
+        self.letters.get(&id).map(|(letter, _)| letter.mailbox)
+    }
+
+    /// The date of a letter.
+    pub fn date(&self, id: Uuid) -> Option<Millis> {
+        self.letters.get(&id).map(|(letter, _)| letter.date.into())
+    }
+
     pub fn version(&self, id: Uuid) -> Option<u64> {
         let letter = self.letters.get(&id).map(|(_, version)| *version);
         letter.or_else(|| self.contacts.get(&id).map(|(_, version)| *version))

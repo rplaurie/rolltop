@@ -103,6 +103,9 @@ pub enum AccountError {
     /// The server has a problem, or has turned accounts off.
     #[error("accounts aren't available right now")]
     Unavailable,
+    /// The server has no room for new accounts.
+    #[error("the server is full")]
+    ServerFull,
     /// The server's answer made no sense, perhaps because this app is too old.
     #[error("the server gave an unexpected answer")]
     UnexpectedAnswer,
@@ -139,11 +142,13 @@ impl From<core::Error> for AccountError {
                 } => Self::RateLimited {
                     retry_after_seconds,
                 },
-                // An attempt lasts minutes, so only a very slow connection gets here.
+                // An attempt lasts minutes, and a sign-up a week, so only a very slow
+                // connection gets here.
                 ApiError::AttemptExpired => Self::Connection {
                     message: error.to_string(),
                 },
                 ApiError::Unavailable | ApiError::Internal => Self::Unavailable,
+                ApiError::ServerFull => Self::ServerFull,
                 // The last is about records, not accounts.
                 ApiError::InvalidRequest | ApiError::Unknown | ApiError::CursorAhead => {
                     Self::UnexpectedAnswer

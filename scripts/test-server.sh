@@ -37,9 +37,10 @@ trap 'exit 143' TERM
 export CLOUDFLARE_DEV_REGISTRY_PATH="$temp/registry"
 database="00000000-0000-4000-8000-000000000000"
 
-# A project that uses the real configuration and build, but has its own state.
+# A project that uses the real configuration and build, but has its own state. The second
+# argument is the largest size of its database, instead of the configured one.
 make_project() {
-  local project="$temp/$1"
+  local project="$temp/$1" database_max="${2:+DATABASE_MAX_BYTES: bindings.text(\"$2\"),}"
   mkdir "$project"
   ln -s "$server/build" "$server/public" "$server/node_modules" "$project/"
   cp "$server/package.json" "$project/"
@@ -49,7 +50,7 @@ import config from "$server/cloudflare.config.ts";
 const { worker } = config;
 const DB = bindings.d1({ name: "test", id: "$database" });
 const entrypoint = "worker.js";
-export default { ...config, worker: { ...worker, entrypoint, env: { ...worker.env, DB } } };
+export default { ...config, worker: { ...worker, entrypoint, env: { ...worker.env, DB, $database_max } } };
 TS
   # cf's local tools can run SQL in a Durable Object only if it extends `DurableObject`,
   # which one made by worker-build doesn't. The tests need it to let time pass.
@@ -115,13 +116,22 @@ cp "$temp/full/.dev.vars" "$temp/restarts/"
 mkdir -p "$temp/restarts/.cloudflare/state/v3"
 cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/restarts/.cloudflare/state/v3/"
 
+# For the tests of a server that is almost full.
+make_project small 4000000
+cp "$temp/full/.dev.vars" "$temp/small/"
+mkdir -p "$temp/small/.cloudflare/state/v3"
+cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/small/.cloudflare/state/v3/"
+
 start_server full
 start_server without-secrets
+start_server small
 url="$(address_of full "${pids[0]}")"
 url_without_secrets="$(address_of without-secrets "${pids[1]}")"
+url_small="$(address_of small "${pids[2]}")"
 
 export ROLLTOP_TEST_SERVER="$url"
 export ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets"
+export ROLLTOP_TEST_SMALL_SERVER="$url_small"
 export ROLLTOP_TEST_DATABASE="$database"
 export ROLLTOP_TEST_PROJECT="$temp/restarts"
 export ROLLTOP_TEST_LOG="$temp/full.log"
@@ -129,7 +139,7 @@ run_tests() {
   if (($#)); then
     "$@"
   else
-    cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault --test letters -- --ignored &&
+    cargo test --manifest-path "$server/Cargo.toml" --locked --test accounts --test vault --test space --test letters -- --ignored &&
       cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-ffi --test accounts --test live --test letters -- --ignored &&
       cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-sync --test server --test live -- --ignored &&
       cargo test --manifest-path "$root/core/Cargo.toml" --locked -p rolltop-letters --test server -- --ignored

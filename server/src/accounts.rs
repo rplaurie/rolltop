@@ -19,6 +19,13 @@
 //!
 //! Attempts are counted before anything looks for the account. A limit therefore works
 //! the same for an account that doesn't exist.
+//!
+//! # Sign-up
+//!
+//! The server can't check what a sign-up uploads, so accounts are cheap to make. The first
+//! step has to have happened for the same name and address, which takes a request of its
+//! own for each account. All the server remembers of it is an HMAC. A network can also make
+//! only so many accounts a day. [`crate::space`] limits what they can store.
 
 use rolltop_wire::ApiError;
 use rolltop_wire::account::*;
@@ -30,13 +37,19 @@ use crate::api::{ApiResult, Failure, Server};
 use crate::db::{Attempt, AttemptKind, CurrentSession, NewAccount, token_hash};
 use crate::mailbox::Ended;
 use crate::random_bytes;
-use crate::rate_limit::{HOUR, Limit};
+use crate::rate_limit::{DAY, HOUR, Limit};
 use crate::secrets::LookupId;
 
 /// A sign-up is two requests, and either shows whether a name and address are taken. There
 /// is no limit by account: there is nothing to guess, and it could keep someone from
 /// signing up.
 const SIGN_UP_BY_NETWORK: Limit = Limit::new("sign-up by network", 40, HOUR);
+/// Enough for an office behind one address.
+const ACCOUNTS_BY_NETWORK: Limit = Limit::new("new accounts by network", 40, DAY);
+/// What the server remembers of a sign-up's first step.
+const SIGN_UP_STARTED: &str = "sign-up started";
+/// How long, in seconds. In between, the user saves the recovery key.
+const SIGN_UP_LIFETIME: u32 = 7 * DAY;
 const SIGN_IN_BY_NETWORK: Limit = Limit::new("sign-in by network", 20, HOUR);
 const SIGN_IN_BY_ACCOUNT: Limit = Limit::new("sign-in by account", 100, HOUR);
 const RESET_BY_NETWORK: Limit = Limit::new("reset by network", 20, HOUR);
@@ -53,9 +66,14 @@ pub async fn sign_up_start(
     if server.db.account_exists(&lookup_id).await? {
         return Err(ApiError::IdentityTaken.into());
     }
+    server.check_room_for_sign_up().await?;
+    let registration_response =
+        server.start_registration(request.registration_request, &lookup_id)?;
+    server
+        .remember(SIGN_UP_STARTED, &lookup_id, SIGN_UP_LIFETIME)
+        .await?;
     Ok(SignUpStartResponse {
-        registration_response: server
-            .start_registration(request.registration_request, &lookup_id)?,
+        registration_response,
     })
 }
 
@@ -64,10 +82,22 @@ pub async fn sign_up_finish(
     request: SignUpFinishRequest,
 ) -> ApiResult<SignUpFinishResponse> {
     server.count_sign_up().await?;
+    let lookup_id = server.secrets.lookup_id(&request.identity);
+    // First, because a client whose answer got lost sends this again and has to hear it.
+    if server.db.account_exists(&lookup_id).await? {
+        return Err(ApiError::IdentityTaken.into());
+    }
+    if !server.remembers(SIGN_UP_STARTED, &lookup_id).await? {
+        return Err(ApiError::AttemptExpired.into());
+    }
+    server.check_room_for_sign_up().await?;
+    server
+        .count(&[(&ACCOUNTS_BY_NETWORK, server.network.wide())])
+        .await?;
     let session = new_session(random_bytes());
     let account = NewAccount {
         id: &session.account_id,
-        lookup_id: &server.secrets.lookup_id(&request.identity),
+        lookup_id: &lookup_id,
         registration: &finish_registration(request.registration_upload),
         amk_wrapped_by_password: request.amk_wrapped_by_password.as_bytes(),
         amk_wrapped_by_recovery_key: request.amk_wrapped_by_recovery_key.as_bytes(),

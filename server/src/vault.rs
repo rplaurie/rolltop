@@ -4,31 +4,33 @@
 //! Every query names the session's account, and nothing else decides whose records a
 //! request works on.
 
+use std::collections::HashMap;
+
 use rolltop_wire::ApiError;
 use rolltop_wire::live::Event;
 use rolltop_wire::vault::{
     Ciphertext, CursorTag, MAX_BATCH_BYTES, MAX_PULL_RECORDS, PullRequest, PullResponse,
-    PushRecord, PushRequest, PushResponse, PushResult, Record, RecordId, Storage,
+    PushRecord, PushRequest, PushResponse, PushResult, Record, RecordId, STORED_OVERHEAD,
 };
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
 
 use crate::api::{ApiResult, Failure, Server};
-use crate::db::{CurrentSession, Db, blob, row, rows};
-
-/// How much one account can store, in bytes. All accounts share one D1 database, which
-/// can't grow over 10 GB.
-const STORAGE_LIMIT: u64 = 100_000_000;
-/// What a record counts for besides its ciphertext: about what its row and its index
-/// entries take.
-const RECORD_OVERHEAD: usize = 200;
+use crate::db::{CurrentSession, Db, blob, row, rows, size_after};
+use crate::space::quota;
 
 pub async fn pull(
     server: &Server,
     session: CurrentSession,
     request: PullRequest,
 ) -> ApiResult<PullResponse> {
-    let (last_seq, at_cursor, rows) = server
+    let Page {
+        last_seq,
+        used,
+        at_cursor,
+        rows,
+        size,
+    } = server
         .db
         .changes(&session.account_id, request.cursor)
         .await?;
@@ -55,6 +57,7 @@ pub async fn pull(
         // The latest write is always in the table, so a page that stops before it is
         // not the last.
         more: cursor < last_seq,
+        storage: Some(server.storage(&session, used, size)),
     })
 }
 
@@ -67,9 +70,19 @@ pub async fn push(
         return Err(ApiError::InvalidRequest.into());
     }
     let account_id = &session.account_id;
+    let before = server.db.stored(account_id, &request.records).await?;
+    // Nothing may grow if the server is full, however much of the quota is left.
+    let limit = if server.is_full_for(&session, before.size) {
+        0
+    } else {
+        quota(session.age)
+    };
+    let pushed = request.records.iter().map(size_of).sum();
+    let growth = growth(&request.records, &before, limit);
+    server.count_push(&session, pushed, growth).await?;
     let (seqs, used) = server
         .db
-        .store_records(account_id, &request.records)
+        .store_records(account_id, &request.records, limit)
         .await?;
 
     let refused: Vec<_> = (request.records.iter().zip(&seqs))
@@ -96,11 +109,38 @@ pub async fn push(
     }
     Ok(PushResponse {
         results,
-        storage: Storage {
-            used,
-            limit: STORAGE_LIMIT,
-        },
+        storage: server.storage(&session, used, before.size),
     })
+}
+
+/// What a record counts for in the account's storage, in bytes.
+fn size_of(record: &PushRecord) -> u64 {
+    (record.ciphertext.len() + STORED_OVERHEAD) as u64
+}
+
+/// The most that a push can add to the account, as far as can be told before it is stored.
+/// What can't fit doesn't count, or a full account that tries again would use up what its
+/// network can add.
+fn growth(records: &[PushRecord], before: &Stored, limit: u64) -> u64 {
+    let sizes = records.iter().map(|record| {
+        let old = before.sizes.get(record.id.as_bytes()).copied();
+        (record.deleted, size_of(record), old.unwrap_or(0))
+    });
+    // A record that gets smaller makes room for others in the same push.
+    let freed: u64 = (sizes.clone())
+        .map(|(_, new, old)| old.saturating_sub(new))
+        .sum();
+    let room = (limit + freed).saturating_sub(before.used);
+    let (mut stored, mut deleted) = (0, 0);
+    for (is_deleted, new, old) in sizes {
+        let more = new.saturating_sub(old);
+        if is_deleted {
+            deleted += more;
+        } else if more <= room {
+            stored += more;
+        }
+    }
+    stored.min(room) + deleted
 }
 
 /// Explains why a record wasn't stored, from what the table has for its id.
@@ -132,6 +172,26 @@ fn why_refused(pushed: &PushRecord, current: Option<CurrentRecord>) -> PushResul
     }
 }
 
+/// What an account stores, before a push.
+struct Stored {
+    used: u64,
+    /// The size of those of the pushed records that the account has.
+    sizes: HashMap<[u8; 16], u64>,
+    /// The size of the whole database.
+    size: u64,
+}
+
+/// What a pull reads, all from the same moment.
+struct Page {
+    /// The account's last sequence number.
+    last_seq: u64,
+    used: u64,
+    at_cursor: Option<CursorTag>,
+    rows: Vec<ChangedRecord>,
+    /// The size of the whole database.
+    size: u64,
+}
+
 #[derive(Deserialize)]
 struct ChangedRecord {
     record_id: [u8; 16],
@@ -156,22 +216,59 @@ fn number(value: u64) -> JsValue {
 }
 
 impl Db {
-    /// The account's last sequence number, and the first page of records after `cursor`,
-    /// both from the same moment.
-    async fn changes(
-        &self,
-        account_id: &[u8; 16],
-        cursor: u64,
-    ) -> ApiResult<(u64, Option<CursorTag>, Vec<ChangedRecord>)> {
+    async fn stored(&self, account_id: &[u8; 16], records: &[PushRecord]) -> ApiResult<Stored> {
+        #[derive(Deserialize)]
+        struct Vault {
+            used: u64,
+        }
+        #[derive(Deserialize)]
+        struct Size {
+            record_id: [u8; 16],
+            size: u64,
+        }
+        // A query can't have a parameter for each of 100 records and one more.
+        let ids: Vec<String> = (records.iter())
+            .map(|record| {
+                let id = record.id.as_bytes().iter();
+                id.map(|byte| format!("{byte:02x}")).collect()
+            })
+            .collect();
+        let ids = serde_json::to_string(&ids).map_err(worker::Error::from)?;
+        let results = self
+            .batch(vec![
+                self.statement(
+                    "SELECT used FROM vaults WHERE account_id = ?1",
+                    &[blob(account_id)],
+                )?,
+                self.statement(
+                    "SELECT record_id, size FROM vault_records
+                     WHERE account_id = ?1
+                       AND record_id IN (SELECT unhex(value) FROM json_each(?2))",
+                    &[blob(account_id), ids.into()],
+                )?,
+            ])
+            .await?;
+        Ok(Stored {
+            used: row::<Vault>(&results, 0)?.map_or(0, |vault| vault.used),
+            sizes: (rows::<Size>(&results, 1)?.into_iter())
+                .map(|row| (row.record_id, row.size))
+                .collect(),
+            size: size_after(&results)?,
+        })
+    }
+
+    /// The first page of records after `cursor`.
+    async fn changes(&self, account_id: &[u8; 16], cursor: u64) -> ApiResult<Page> {
         #[derive(Deserialize)]
         struct Vault {
             last_seq: u64,
+            used: u64,
             at_cursor: Option<CursorTag>,
         }
         let results = self
             .batch(vec![
                 self.statement(
-                    "SELECT last_seq,
+                    "SELECT last_seq, used,
                         (SELECT substr(ciphertext, 1, 32) FROM vault_records
                          WHERE account_id = ?1 AND seq = ?2) AS at_cursor
                      FROM vaults WHERE account_id = ?1",
@@ -201,18 +298,24 @@ impl Db {
                 )?,
             ])
             .await?;
-        let (last_seq, tag) =
-            row::<Vault>(&results, 0)?.map_or((0, None), |vault| (vault.last_seq, vault.at_cursor));
-        Ok((last_seq, tag, rows(&results, 1)?))
+        let vault = row::<Vault>(&results, 0)?;
+        Ok(Page {
+            last_seq: vault.as_ref().map_or(0, |vault| vault.last_seq),
+            used: vault.as_ref().map_or(0, |vault| vault.used),
+            at_cursor: vault.and_then(|vault| vault.at_cursor),
+            rows: rows(&results, 1)?,
+            size: size_after(&results)?,
+        })
     }
 
     /// Stores each record whose `base_version` is the current version and which the
-    /// account has room for. Returns the sequence number of each, or `None` if it wasn't
-    /// stored, and how much the account now stores.
+    /// account has room for: it can't grow over `limit`. Returns the sequence number of
+    /// each, or `None` if it wasn't stored, and how much the account now stores.
     async fn store_records(
         &self,
         account_id: &[u8; 16],
         records: &[PushRecord],
+        limit: u64,
     ) -> ApiResult<(Vec<Option<u64>>, u64)> {
         let mut statements = vec![self.statement(
             "INSERT INTO vaults (account_id) VALUES (?1) ON CONFLICT DO NOTHING",
@@ -241,9 +344,9 @@ impl Db {
                     number(record.base_version),
                     number(record.version),
                     u32::from(record.deleted).into(),
-                    number((record.ciphertext.len() + RECORD_OVERHEAD) as u64),
+                    number(size_of(record)),
                     record.ciphertext.to_text().into(),
-                    number(STORAGE_LIMIT),
+                    number(limit),
                 ],
             )?);
         }
@@ -254,7 +357,7 @@ impl Db {
         let results = self.batch(statements).await?;
 
         #[derive(Deserialize)]
-        struct Stored {
+        struct Accepted {
             seq: u64,
         }
         #[derive(Deserialize)]
@@ -262,7 +365,7 @@ impl Db {
             used: u64,
         }
         let seqs = (1..=records.len())
-            .map(|statement| Ok(row::<Stored>(&results, statement)?.map(|row| row.seq)))
+            .map(|statement| Ok(row::<Accepted>(&results, statement)?.map(|row| row.seq)))
             .collect::<ApiResult<_>>()?;
         let used = row::<Vault>(&results, records.len() + 1)?.map_or(0, |vault| vault.used);
         Ok((seqs, used))
@@ -316,6 +419,36 @@ mod tests {
             deleted: 0,
             ciphertext: ciphertext.map(|b| Ciphertext::new(vec![b; 41]).unwrap().to_text()),
         })
+    }
+
+    #[test]
+    fn growth_is_what_will_be_stored() {
+        let record = |id, len, deleted| PushRecord {
+            id: RecordId::from_bytes([id; 16]),
+            deleted,
+            ciphertext: Ciphertext::new(vec![1; len]).unwrap(),
+            ..pushed(1, 2)
+        };
+        let before = Stored {
+            used: 1000,
+            sizes: [([1; 16], 300), ([2; 16], 700)].into(),
+            size: 0,
+        };
+        let records = [
+            record(1, 150, false),
+            // Smaller than before.
+            record(2, 100, false),
+            // New.
+            record(3, 100, false),
+            // Goes over the limit, but nobody is kept from deleting.
+            record(4, 300, false),
+            record(5, 300, true),
+        ];
+        // 400 bytes of the second one become free.
+        assert_eq!(growth(&records, &before, 700), 50 + 500);
+        assert_eq!(growth(&records, &before, 1100), 500 + 500);
+        assert_eq!(growth(&records, &before, 5000), 50 + 300 + 500 + 500);
+        assert_eq!(growth(&records, &before, 0), 500);
     }
 
     #[test]

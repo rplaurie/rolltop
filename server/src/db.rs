@@ -13,7 +13,7 @@ use serde::de::DeserializeOwned;
 use sha2::{Digest, Sha256};
 use worker::js_sys::Uint8Array;
 use worker::wasm_bindgen::JsValue;
-use worker::{D1Database, D1PreparedStatement, D1Result};
+use worker::{D1Database, D1PreparedStatement, D1Result, console_error};
 
 use crate::api::Failure;
 use crate::secrets::LookupId;
@@ -73,6 +73,8 @@ pub struct CurrentSession {
     pub token: SessionToken,
     pub account_id: [u8; 16],
     pub lookup_id: LookupId,
+    /// Seconds since the account signed up.
+    pub age: u64,
 }
 
 impl CurrentSession {
@@ -321,10 +323,13 @@ impl Db {
         struct Account {
             id: [u8; 16],
             lookup_id: LookupId,
+            age: u64,
         }
         let account: Option<Account> = self
             .first(
-                "SELECT accounts.id, accounts.lookup_id FROM sessions
+                "SELECT accounts.id, accounts.lookup_id,
+                   max(0, unixepoch() - accounts.created_at) AS age
+                 FROM sessions
                  JOIN accounts ON accounts.id = sessions.account_id
                    AND accounts.password_version = sessions.password_version
                  WHERE sessions.token_hash = ?1",
@@ -335,6 +340,7 @@ impl Db {
             token,
             account_id: account.id,
             lookup_id: account.lookup_id,
+            age: account.age,
         }))
     }
 
@@ -345,6 +351,11 @@ impl Db {
         )?])
         .await?;
         Ok(())
+    }
+
+    /// How large the database is now, in bytes.
+    pub async fn size(&self) -> Result<u64> {
+        size_after(&self.batch(vec![self.statement("SELECT 1", &[])?]).await?)
     }
 
     pub fn statement(&self, sql: &str, values: &[JsValue]) -> Result<D1PreparedStatement> {
@@ -367,6 +378,17 @@ impl Db {
 
 pub fn blob(bytes: &[u8]) -> JsValue {
     Uint8Array::from(bytes).into()
+}
+
+/// How large the database was after a batch, in bytes. D1 says so with every answer. If it
+/// ever doesn't, nobody should be kept from syncing: every account still has its quota.
+pub fn size_after(results: &[D1Result]) -> Result<u64> {
+    let meta = results.last().map(D1Result::meta).transpose()?.flatten();
+    let size = meta.and_then(|meta| meta.size_after);
+    if size.is_none() {
+        console_error!("D1 didn't say how large the database is");
+    }
+    Ok(size.unwrap_or(0) as u64)
 }
 
 /// The first row that a statement of a batch returned.

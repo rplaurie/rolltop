@@ -66,6 +66,9 @@ pub struct FakeServer {
     pub last_seq: u64,
     pub page_len: usize,
     pub limit: u64,
+    pub is_full: bool,
+    /// Whether it says with every pull how much there is room for.
+    pub is_new: bool,
     /// Requests that got here, and pushed records that were stored.
     pub pulls: usize,
     pub pushes: usize,
@@ -79,6 +82,8 @@ impl FakeServer {
             last_seq: 0,
             page_len: 500,
             limit: u64::MAX,
+            is_full: false,
+            is_new: true,
             pulls: 0,
             pushes: 0,
             stored: 0,
@@ -109,6 +114,7 @@ impl FakeServer {
             records: changed.into_iter().map(|(_, r)| r.clone()).collect(),
             cursor,
             more: cursor < self.last_seq,
+            storage: self.is_new.then(|| self.storage()),
         })
     }
 
@@ -132,7 +138,8 @@ impl FakeServer {
             }
             let old_len = old.map_or(0, |(_, record)| record.ciphertext.len() + 200) as u64;
             let len = pushed.ciphertext.len() as u64 + 200;
-            if !pushed.deleted && len > old_len && self.used() - old_len + len > self.limit {
+            let limit = if self.is_full { 0 } else { self.limit };
+            if !pushed.deleted && len > old_len && self.used() - old_len + len > limit {
                 return PushResult::StorageFull;
             }
             self.last_seq += 1;
@@ -149,10 +156,16 @@ impl FakeServer {
         });
         PushResponse {
             results: results.collect(),
-            storage: Storage {
-                used: self.used(),
-                limit: self.limit,
-            },
+            storage: self.storage(),
+        }
+    }
+
+    fn storage(&self) -> Storage {
+        Storage {
+            used: self.used(),
+            limit: self.limit,
+            limit_grows_in_seconds: None,
+            server_is_full: self.is_full,
         }
     }
 }

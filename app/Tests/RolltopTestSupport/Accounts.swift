@@ -11,12 +11,13 @@ func session(_ token: String, accountID: String = "id") -> AccountSession {
 }
 
 func report(
-    waiting: UInt32 = 0, tooLarge: [UUID] = [], unreadable: UInt32 = 0, isStorageFull: Bool = false, limit: UInt64? = nil
+    waiting: UInt32 = 0, tooLarge: [UUID] = [], unreadable: UInt32 = 0, isStorageFull: Bool = false, limit: UInt64? = nil,
+    limitGrowsIn seconds: UInt32? = nil, serverIsFull: Bool = false
 ) -> SyncReport {
     SyncReport(
         status: SyncStatus(waiting: waiting, tooLarge: tooLarge, unreadable: unreadable),
         isStorageFull: isStorageFull,
-        storage: limit.map { AccountStorage(used: $0, limit: $0) },
+        storage: limit.map { AccountStorage(used: $0, limit: $0, limitGrowsInSeconds: seconds, serverIsFull: serverIsFull) },
         serverWentBack: false
     )
 }

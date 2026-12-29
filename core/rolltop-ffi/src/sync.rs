@@ -71,10 +71,9 @@ impl From<core::Error> for SyncError {
 pub struct SyncReport {
     /// How far syncing has come.
     pub status: SyncStatus,
-    /// The account's storage is full, so some changes couldn't be stored. Deleting notes
-    /// makes room.
+    /// There is no room in the account for some of the changes. `storage` says why.
     pub is_storage_full: bool,
-    /// How many bytes the account stores and may store. Nil if nothing was sent.
+    /// How many bytes the account stores and may store. Nil if an older server didn't say.
     pub storage: Option<AccountStorage>,
     /// The server had lost something, and this Mac has put back what it could.
     pub server_went_back: bool,
@@ -96,6 +95,10 @@ pub struct SyncStatus {
 pub struct AccountStorage {
     pub used: u64,
     pub limit: u64,
+    /// When the limit will be higher. Nil if it stays as it is.
+    pub limit_grows_in_seconds: Option<u32>,
+    /// The whole server has no room for more, whatever the account's limit is.
+    pub server_is_full: bool,
 }
 
 /// Follows a sync. The methods are called on the sync's thread.
@@ -176,6 +179,8 @@ fn run(
         storage: report.storage.map(|storage| AccountStorage {
             used: storage.used,
             limit: storage.limit,
+            limit_grows_in_seconds: storage.limit_grows_in_seconds,
+            server_is_full: storage.server_is_full,
         }),
         server_went_back: report.server_went_back,
     })

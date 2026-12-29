@@ -59,9 +59,7 @@ fn push(session: &Session, records: &[PushRecord]) -> Vec<PushResult> {
 
 fn push_with_storage(session: &Session, records: &[PushRecord]) -> PushResponse {
     let records = records.to_vec();
-    let answer: PushResponse = post_as(session, path::PUSH, &PushRequest { records }).unwrap();
-    assert_eq!(answer.storage.limit, 100_000_000);
-    answer
+    post_as(session, path::PUSH, &PushRequest { records }).unwrap()
 }
 
 fn pull(session: &Session, cursor: u64) -> PullResponse {
@@ -209,7 +207,9 @@ fn repeating_a_push_changes_nothing() {
     assert_eq!(answer.results, [accepted(2), accepted(3), accepted(4)]);
     let before = pull(&session, 0);
 
-    assert_eq!(push_with_storage(&session, &lost), answer);
+    let again = push_with_storage(&session, &lost);
+    assert_eq!(again.results, answer.results);
+    assert_eq!(again.storage.used, answer.storage.used);
     // Together with a record that didn't get there the first time.
     let more = [lost[0].clone(), record(4, 0, 1), lost[2].clone()];
     assert_eq!(
@@ -347,6 +347,7 @@ fn the_longest_notes_fit() {
     assert!(payload.len() + RECORD_OVERHEAD < Ciphertext::MAX_LEN);
 
     let session = new_session();
+    make_older(&session, 2);
     let longest = |number| record_of_len(number, 0, 1, Ciphertext::MAX_LEN);
     let rest = MAX_BATCH_BYTES - 2 * Ciphertext::MAX_LEN;
     let records = [longest(1), longest(2), record_of_len(3, 0, 1, rest)];

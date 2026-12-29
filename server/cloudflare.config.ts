@@ -28,6 +28,10 @@ export default defineConfig({
       DB: bindings.d1({ name, id: dbId }),
       // One Mailbox per account.
       MAILBOX: bindings.durableObject({ worker: name, exportName: "Mailbox" }),
+      // How large the database may get, in bytes, before the Worker stops storing more. It
+      // must not be more than the Cloudflare plan allows: 500 MB for one database on the
+      // free plan, 10 GB ("10000000000") on the paid one. See src/space.rs.
+      DATABASE_MAX_BYTES: bindings.text("500000000"),
     },
     exports: {
       Mailbox: exports.durableObject({ storage: "sqlite" }),

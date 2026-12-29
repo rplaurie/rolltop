@@ -108,6 +108,8 @@ public enum AccountFailure: Error, Equatable {
             "The connection was lost before the server confirmed, so it may or may not have worked. Try again when you’re online."
         case .Unavailable:
             "Accounts aren’t available right now. Try again later. Your notes on this Mac work as always."
+        case .ServerFull:
+            "Rolltop’s server is full, so it can’t take new accounts right now. Try again another day. Your notes on this Mac work as always."
         case .UnexpectedAnswer, .InvalidServer, .Malformed:
             "Rolltop doesn’t understand its server. Check whether there is a newer version of the app."
         }
