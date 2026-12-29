@@ -141,7 +141,7 @@ private struct LetterRow: View {
             content(copyOf: draft.conflictOf)
                 .paperRow(isSelected: isSelected)
                 .onTapGesture { open() }
-                .onDrag { DraggedEntry.provider(for: draft.id) } preview: { Text(shownTitle).lineLimit(1).padding(8) }
+                .onDrag { DraggedEntry.provider(for: draft.id) } preview: { Text(row.shownTitle).lineLimit(1).padding(8) }
                 .contextMenu {
                     Button("Open") { open() }
                     MoveMenu(model: model, noteID: draft.id)
@@ -154,8 +154,6 @@ private struct LetterRow: View {
             letter
         }
     }
-
-    private var shownTitle: String { row.preview.isEmpty ? letterTitle(row.title) : row.preview }
 
     private func open() { actions.open(row.id, in: mailbox) }
 
@@ -181,7 +179,7 @@ private struct LetterRow: View {
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
                         .accessibilityLabel("Unread")
                 }
-                Text(shownTitle)
+                Text(row.shownTitle)
                     .font(Font(font.font(row.isUnread ? .bold : .regular, size: 17)))
                     .foregroundStyle(Color(nsColor: row.title.isEmpty ? Palette.secondaryText : Palette.text))
                     .lineLimit(1)
@@ -289,9 +287,6 @@ private struct NoticeView: View {
         }
     }
 }
-
-/// What to call a letter.
-func letterTitle(_ title: String) -> String { title.isEmpty ? "Letter without a title" : title }
 
 /// Whom a letter is from or to. Nil for a draft that isn't for anyone yet.
 func person(_ row: MailboxModel.Row) -> String? {

@@ -1,5 +1,6 @@
 import Foundation
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
 
 @Suite struct LetterTitleTests {
@@ -43,6 +44,13 @@ import Testing
     ])
     func aPreviewHasNoMarks(start: String, preview: String) {
         #expect(LetterTitle.preview(of: start) == preview)
+    }
+
+    /// The lists and the question before deleting use it.
+    @Test func aLetterIsNamedByItsTitleOrItsStart() {
+        let bodies = [("Hello", "# Hello\n\nBen"), ("", "Dear **Ben**,\n\nhi"), ("", " \n")]
+        #expect(bodies.map { MailboxModel.Row.letter(letter($0, body: $1).entry).shownTitle } == ["Hello", "Dear Ben, hi", "Letter without a title"])
+        #expect(bodies.map { MailboxModel.Row.waiting(waitingLetter($0, body: $1)).shownTitle } == ["Hello", "Dear Ben, hi", "Letter without a title"])
     }
 
     @Test func aPreviewIsShort() {

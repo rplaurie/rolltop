@@ -47,6 +47,12 @@ public final class MailboxModel {
             }
         }
 
+        /// The title, or else what tells the letter from others.
+        public var shownTitle: String {
+            if !title.isEmpty { return title }
+            return preview.isEmpty ? "Letter without a title" : preview
+        }
+
         /// The other person's name. Can be empty. Nil for a draft that isn't a reply.
         public var name: String? {
             switch self {

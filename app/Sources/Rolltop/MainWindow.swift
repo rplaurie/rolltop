@@ -458,7 +458,7 @@ private struct MailboxAlerts: ViewModifier {
 
     private var deletionTitle: String {
         guard let row = mailbox.pendingDeletion else { return "" }
-        return "\(isWaiting(row) ? "Discard" : "Delete") “\(letterTitle(row.title))”?"
+        return "\(isWaiting(row) ? "Discard" : "Delete") “\(row.shownTitle)”?"
     }
 
     private func isWaiting(_ row: MailboxModel.Row) -> Bool {
