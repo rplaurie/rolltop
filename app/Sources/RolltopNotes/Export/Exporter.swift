@@ -223,17 +223,7 @@ struct Exporter {
             try step(entry.id) { exporter in
                 let letter = try exporter.vault.letter(id: entry.id)
                 let entry = letter.entry
-                var facts: [String]
-                if entry.mailbox == .inbox {
-                    let name = Self.person(entry.name)
-                    facts = ["From: \(entry.isNameConfirmed ? name : "\(name) (what they call themselves)")"]
-                } else {
-                    facts = ["To: \(Self.person(entry.name))"]
-                }
-                facts.append("Date: \(exporter.text(for: entry.date))")
-                if entry.fromRemovedMac {
-                    facts.append("This was sent from a Mac that the sender has since removed. It may be from before that, or from whoever has that Mac now.")
-                }
+                let facts = LetterFacts.facts(of: entry, date: exporter.text(for:))
                 try exporter.addLetter(entry.title, facts, letter.body, date: entry.date, to: folder)
             }
         }
@@ -242,13 +232,9 @@ struct Exporter {
     private mutating func add(_ letter: UnsentLetter, to folder: String) throws {
         // It has been read already, and has no id to look for.
         try step(UUID()) { exporter in
-            let facts = [
-                "To: \(Self.person(letter.recipientName))",
-                "Written: \(exporter.text(for: letter.writtenAt))",
-                letter.mayBeSent
-                    ? "Not sent, as far as this Mac knows. It may have arrived already."
-                    : "Not sent yet",
-            ]
+            let facts = LetterFacts.facts(
+                unsentTo: letter.recipientName, writtenAt: letter.writtenAt, mayBeSent: letter.mayBeSent, date: exporter.text(for:)
+            )
             try exporter.addLetter(letter.title, facts, letter.body, date: letter.writtenAt, to: folder, mark: " (not sent)")
         }
     }
@@ -261,12 +247,6 @@ struct Exporter {
         let text = facts.map { "- \($0)\n" }.joined() + "\n---\n\n" + body
         try zip.addFile("\(folder)/\(name)", contents: Data(text.utf8), modified: date, created: date)
         summary.letters += 1
-    }
-
-    /// On one line, so that a name can't look like more of the letter's facts.
-    private static func person(_ name: String) -> String {
-        let name = NoteTitle.singleLine(name)
-        return name.isEmpty ? "Someone without a name" : name
     }
 
     private func text(for date: Date) -> String {

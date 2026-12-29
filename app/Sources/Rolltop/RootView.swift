@@ -11,9 +11,12 @@ struct RootView: View {
     let syncStatus: SyncStatusView
     let account: AccountFlow
     let letters: LetterParts
+    var printer: Printer?
 
     var body: some View {
-        content.background(WindowRestoration(isAllowed: !app.isLockOn))
+        content
+            .background(WindowRestoration(isAllowed: !app.isLockOn))
+            .overlay(alignment: .bottom) { if let printer { PrintProgress(printer: printer) } }
     }
 
     @ViewBuilder private var content: some View {

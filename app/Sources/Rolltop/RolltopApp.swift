@@ -17,7 +17,8 @@ struct RolltopApp: App {
                 focusMode: appDelegate.focusMode,
                 syncStatus: SyncStatusView(sync: appDelegate.sync, account: appDelegate.account),
                 account: appDelegate.account,
-                letters: appDelegate.letterParts
+                letters: appDelegate.letterParts,
+                printer: appDelegate.printer
             )
         }
         .defaultSize(width: 1100, height: 720)
@@ -27,6 +28,7 @@ struct RolltopApp: App {
             AccountCommands(flow: appDelegate.account, sync: appDelegate.sync, lockNow: appDelegate.lockNow)
             NotesCommands(app: appDelegate.app)
             LetterCommands(app: appDelegate.app, parts: appDelegate.letterParts)
+            PrintCommands(printer: appDelegate.printer)
             ZoomCommands(settings: appDelegate.settings)
             SortCommands(app: appDelegate.app)
             FocusModeCommands(app: appDelegate.app, focusMode: appDelegate.focusMode)
@@ -74,6 +76,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         letters: letters, composer: LetterComposer(app: app, letters: letters), account: account
     )
     private(set) lazy var export = ExportModel(app: app, composer: letterParts.composer)
+    private(set) lazy var printer = Printer(
+        app: app, composer: letterParts.composer, account: account.account, appearance: settings
+    )
     private var dockBadge: DockBadge?
     private let network = NetworkWatcher()
     private var isQuitting = false
@@ -129,6 +134,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         focusMode.leave()
         do {
             try account.account.lockNow()
+            printer.closePanel()
         } catch {
             let alert = NSAlert()
             alert.messageText = "Your notes aren’t locked"

@@ -423,6 +423,14 @@ A letter is encrypted once, with a random key of its own, and the server stores 
 
 File names come from the titles, changed where macOS or Windows couldn't store them. Names that are taken get a number. [`Exporter`](app/Sources/RolltopNotes/Export/Exporter.swift) writes the .zip file in a private temporary folder on the same disk, and only a complete one takes its place. No other readable copy reaches the disk.
 
+## Printing
+
+Print… in the File menu prints the open note or letter as it looks in the editor, without Markdown marks and in black on white. Words that aren't saved yet are printed too, and printing never changes the note. Letters have whom they are from and to and when above the text. The print panel has Rolltop's own options for the title and the page numbers, which are kept in `UserDefaults`. Everything else, such as the paper, its margins and saving a PDF, is macOS's.
+
+**What is printed isn't encrypted.** Rolltop writes no files for it, but macOS does: its print system keeps the pages of a job on the disk, possibly for a while after they are printed, and may send them to the printer over the network without encryption. The print queue, and often the printer, show the title of the note as the name of the job. A saved PDF can be read by anyone who gets it, unless it is given a password in macOS's save panel. If the notes are locked while the print panel is open, Rolltop closes it; a job that has already begun goes on.
+
+[`PrintLayout`](app/Sources/RolltopEditor/Printing/PrintLayout.swift) makes the pages with Core Text, off the main thread before the panel opens. [`PrintView`](app/Sources/Rolltop/Printing/PrintView.swift) hands them to macOS.
+
 ## Where notes are stored
 
 The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither.

@@ -229,6 +229,37 @@ struct PerformanceTests {
         }
     }
 
+    // MARK: Printing
+
+    /// The pages of a note, and of 1 MB. The first two steps run off the main thread before the
+    /// print panel opens. The others are what an open panel waits for.
+    @Test func printing() throws {
+        let paper = PrintPaper(size: CGSize(width: 595, height: 842), margins: .init(top: 90, left: 72, bottom: 90, right: 72))
+        var narrow = paper
+        narrow.margins.left = 100
+        let unit = "# Heading\n\nThe quick **brown** fox jumps over the [lazy](https://example.com) dog. It *never* stops, and `runs` on and on until the line is full.\n\n- One\n- Two\n\n```\nlet x = 1\n```\n\n"
+        let long = String(repeating: unit, count: 1_040_000 / unit.utf8.count)
+        let texts = [("an ordinary note", "# Note\n\n" + String(repeating: unit, count: 10))] + [("long", "# Long\n\n" + long)] + Self.hostileLines.map { ($0.name, $0.text) }
+        for (name, text) in texts {
+            let printed = PrintedText(title: name, markdown: text, style: .standard)
+            var layout: PrintLayout!
+            measure("read to print, \(name)", limit: 800, runs: 3) { _ in layout = PrintLayout(printed) }
+            measure("lines to print, \(name)", limit: 1500, runs: 4) { layout.prepare(for: $0 % 2 == 0 ? paper : narrow) }
+            var pages = layout.pages(on: narrow, options: PrintOptions())
+            measure("change a print option, \(name)", limit: 25) {
+                pages = layout.pages(on: narrow, options: PrintOptions(title: $0 % 2 == 0 ? .header : .off))
+            }
+            let context = CGContext(consumer: CGDataConsumer(data: NSMutableData())!, mediaBox: nil, nil)!
+            measure("draw \(pages.count) pages, \(name)", limit: 6000, runs: 2) { _ in
+                for page in 0..<pages.count {
+                    context.beginPDFPage(nil)
+                    pages.draw(page, in: context)
+                    context.endPDFPage()
+                }
+            }
+        }
+    }
+
     // MARK: Moving parts
 
     @Test func animations() async throws {

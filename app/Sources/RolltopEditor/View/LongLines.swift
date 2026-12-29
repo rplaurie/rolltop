@@ -146,16 +146,21 @@ final class LongLineContentStorage: NSTextContentStorage {
     static func pieceRanges(of range: NSRange, in text: NSString) -> [NSRange] {
         var pieces: [NSRange] = []
         var start = range.location
-        while NSMaxRange(range) - start > pieceLength {
-            let hasMarks = hasMostlyMarks(NSRange(location: start, length: pieceLength), in: text)
-            let half = NSRange(location: start, length: hasMarks ? 2 * block : pieceLength).secondHalf
-            let space = text.rangeOfCharacter(from: .whitespaces, options: .backwards, range: half)
-            let cut = space.location == NSNotFound ? characterStart(near: NSMaxRange(half), in: text) : NSMaxRange(space)
-            pieces.append(NSRange(location: start, length: cut - start))
-            start = cut
-        }
-        pieces.append(NSRange(location: start, length: NSMaxRange(range) - start))
+        repeat {
+            let end = pieceEnd(from: start, to: NSMaxRange(range), in: text)
+            pieces.append(NSRange(start..<end))
+            start = end
+        } while start < NSMaxRange(range)
         return pieces
+    }
+
+    /// Where to cut what goes from `start` to `end`, or `end` if it's short enough.
+    static func pieceEnd(from start: Int, to end: Int, in text: NSString) -> Int {
+        guard end - start > pieceLength else { return end }
+        let hasMarks = hasMostlyMarks(NSRange(location: start, length: pieceLength), in: text)
+        let half = NSRange(location: start, length: hasMarks ? 2 * block : pieceLength).secondHalf
+        let space = text.rangeOfCharacter(from: .whitespaces, options: .backwards, range: half)
+        return space.location == NSNotFound ? characterStart(near: NSMaxRange(half), in: text) : NSMaxRange(space)
     }
 
     /// Where the character at `location` starts. Looks only close by, because a character with

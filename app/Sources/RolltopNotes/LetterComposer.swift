@@ -116,6 +116,9 @@ public final class LetterComposer {
     /// Whether the text is on screen and can be changed now.
     public var canEdit: Bool { source != nil && screen == .writing && !isSending && letters.hasAccount }
 
+    /// Whether the text is on screen.
+    public var isTextShown: Bool { source != nil && (screen == .writing || screen == .sending) && letters.hasAccount }
+
     // MARK: Opening and closing
 
     /// Starts a letter. One that wasn't sent makes room for it, unless its text would be lost.
@@ -379,7 +382,7 @@ public final class LetterComposer {
     }
 
     /// Whom the letter goes to, for the user.
-    private var recipientName: String {
+    var recipientName: String {
         switch (recipient, source) {
         case (.contact(let id), _): contacts.first { $0.id == id }?.name ?? ""
         case (.sender, .reply(let letter)): letter.name
