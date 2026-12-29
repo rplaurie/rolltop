@@ -16,8 +16,7 @@ use rolltop_vault::VaultError;
 use rolltop_wire::letters::*;
 
 use super::{CHECK_EVERY, Run, is_over};
-use crate::contents::ContentsError;
-use crate::sessions::{Sessions, contents_error};
+use crate::sessions::Sessions;
 use crate::trust::{self, Trust};
 use crate::{Error, Result, Server, server};
 
@@ -119,7 +118,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
         }
     }
 
-    /// Decrypts a letter and saves it.
+    /// Checks a letter, decrypts and saves it. Unless it is [`Fate::Done`], nothing is saved.
     fn open(&mut self, letter: &WaitingLetter) -> Result<Fate> {
         let from = &letter.from;
         let Some(device) = self.state.device else {
@@ -129,12 +128,14 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
         let Ok(envelope) = server::waiting(letter, to) else {
             return Ok(UNREADABLE);
         };
+        let body = letter.body.as_ref().map(LetterBody::as_bytes);
         let now = self.now();
         let mut has_asked = false;
         loop {
             let (result, saved) = self.with(|vault| {
                 let mut sessions = Sessions::receiving(vault, self.me(), letter.sent_at);
-                let result = SignalSessions.decrypt(&mut sessions, &envelope, now, LONGEST_WAIT);
+                let result =
+                    SignalSessions.decrypt(&mut sessions, &envelope, body, now, LONGEST_WAIT);
                 Ok((result, sessions.saved))
             })?;
             let error = match result {
@@ -156,18 +157,15 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
                 }
                 Err(error) => error,
             };
-            match contents_error(&error) {
-                Some(ContentsError::TooNew) => return Ok(TOO_NEW),
-                Some(ContentsError::TooOld) => return Ok(TOO_OLD),
-                // The server says that it is from someone else, or it wasn't meant for this
-                // account.
-                Some(ContentsError::WrongAccount) => return Ok(UNVERIFIED),
-                Some(ContentsError::Malformed) | None => {}
-            }
             let is_list_old = match &error {
                 ProtocolError::AlreadyReceived | ProtocolError::RemovedDevice(_) => {
                     return Ok(Fate::Done);
                 }
+                ProtocolError::NewFormat => return Ok(TOO_NEW),
+                ProtocolError::OldFormat => return Ok(TOO_OLD),
+                // The server says that it is from someone else, or it wasn't meant for this
+                // account.
+                ProtocolError::Mislabelled => return Ok(UNVERIFIED),
                 ProtocolError::UnverifiedDevice(_) => true,
                 ProtocolError::IdentityChanged(change) if !change.listed => true,
                 ProtocolError::IdentityChanged(_) => {
@@ -177,6 +175,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
                 ProtocolError::PrekeyGone
                 | ProtocolError::NoSession(_)
                 | ProtocolError::Undecryptable(_)
+                | ProtocolError::WrongBody
                 | ProtocolError::InvalidAddress
                 | ProtocolError::Damaged(_) => return Ok(UNREADABLE),
                 ProtocolError::Storage(e)

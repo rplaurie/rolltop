@@ -14,8 +14,20 @@
 //!
 //! # Letters
 //!
-//! A letter is queued for every listed device in one transaction, or for none. An
-//! accepted letter leaves a hash of its sender and id, for good: whenever the same letter
+//! A letter is queued for every listed device in one transaction, or for none. Its body is
+//! stored once, however many devices there are, and each device has a row in `envelopes` with
+//! the key for it. A device gets the body and its own envelope, never another's. It
+//! acknowledges for itself, and a trigger deletes the body with the last envelope: when that is
+//! acknowledged, when its device goes, or when its time is over.
+//!
+//! Letters from before there were bodies are complete in each envelope, and have no row in
+//! `bodies`.
+//!
+//! What waits for a device is what it has to download, so the limits count the body for each
+//! device, although it is stored once. What a sender can send in a day counts it once; see
+//! [`crate::space`].
+//!
+//! An accepted letter leaves a hash of its sender and id, for good: whenever the same letter
 //! comes again, nothing is delivered. The hash takes some 50 bytes and shows neither
 //! who wrote nor when.
 //!
@@ -33,8 +45,8 @@
 
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::{
-    Envelope, EnvelopeCiphertext, EnvelopeKind, LONGEST_WAIT, LetterId, MAX_RECEIVED_BYTES,
-    MAX_RECEIVED_LETTERS, ReceiveResponse, WaitingLetter,
+    EnvelopeCiphertext, EnvelopeKind, KeyEnvelope, LONGEST_WAIT, LetterBody, LetterId,
+    MAX_RECEIVED_BYTES, MAX_RECEIVED_LETTERS, ReceiveResponse, WaitingLetter,
 };
 use rolltop_wire::live::{self, Event};
 use serde::de::DeserializeOwned;
@@ -88,7 +100,21 @@ pub struct Letter {
     pub from: AccountId,
     pub from_device: u8,
     pub list_version: u64,
-    pub envelopes: Vec<Envelope>,
+    pub body: LetterBody,
+    pub keys: Vec<KeyEnvelope>,
+}
+
+impl Letter {
+    /// How many bytes of it are stored, for all devices together.
+    pub fn stored_size(&self) -> u64 {
+        let keys = self.keys.iter().map(|key| key.ciphertext.len());
+        (self.body.len() + keys.sum::<usize>()) as u64
+    }
+
+    /// How many bytes one device gets.
+    fn size_for(&self, key: &KeyEnvelope) -> u64 {
+        (self.body.len() + key.ciphertext.len()) as u64
+    }
 }
 
 /// Sessions that have ended, by the hash of their token.
@@ -287,12 +313,27 @@ const TABLES: &str = "
       -- In Unix seconds.
       sent_at INTEGER NOT NULL,
       handshake INTEGER NOT NULL,
-      -- The length of the ciphertext.
+      -- What the device downloads: the length of the ciphertext and of the body.
       size INTEGER NOT NULL,
       ciphertext BLOB NOT NULL
     ) STRICT;
     CREATE INDEX IF NOT EXISTS envelopes_by_device ON envelopes (device, id);
     CREATE INDEX IF NOT EXISTS envelopes_by_age ON envelopes (sent_at);
+    CREATE INDEX IF NOT EXISTS envelopes_by_letter ON envelopes (from_account, letter_id);
+    -- A letter's body, for as long as an envelope for it waits.
+    CREATE TABLE IF NOT EXISTS bodies (
+      id INTEGER PRIMARY KEY,
+      from_account BLOB NOT NULL,
+      letter_id BLOB NOT NULL,
+      ciphertext BLOB NOT NULL,
+      UNIQUE (from_account, letter_id)
+    ) STRICT;
+    CREATE TRIGGER IF NOT EXISTS delete_body AFTER DELETE ON envelopes
+    WHEN NOT EXISTS (SELECT 1 FROM envelopes
+      WHERE from_account = OLD.from_account AND letter_id = OLD.letter_id)
+    BEGIN
+      DELETE FROM bodies WHERE from_account = OLD.from_account AND letter_id = OLD.letter_id;
+    END;
     -- See `letter_hash`.
     CREATE TABLE IF NOT EXISTS accepted_letters (
       hash BLOB PRIMARY KEY
@@ -437,15 +478,15 @@ impl Mailbox {
         let Some(listed) = self.listed()?.filter(|l| l.version == letter.list_version) else {
             return Ok(Delivery::DevicesChanged);
         };
-        let mut numbers: Vec<_> = letter.envelopes.iter().map(|e| e.device).collect();
+        let mut numbers: Vec<_> = letter.keys.iter().map(|key| key.device).collect();
         numbers.sort_unstable();
         if numbers != listed.numbers {
             return Ok(Delivery::WrongDevices);
         }
 
-        for envelope in &letter.envelopes {
-            let more = envelope.ciphertext.len() as u64;
-            let (all, from_one) = self.load(envelope.device, &letter.from)?;
+        for key in &letter.keys {
+            let more = letter.size_for(key);
+            let (all, from_one) = self.load(key.device, &letter.from)?;
             if !all.has_room_for(more, MAX_WAITING)
                 || !from_one.has_room_for(more, MAX_WAITING_FROM_ONE)
             {
@@ -453,22 +494,30 @@ impl Mailbox {
             }
         }
 
+        self.sql(
+            "INSERT INTO bodies (from_account, letter_id, ciphertext) VALUES (?, ?, ?)",
+            vec![
+                letter.from.as_bytes().to_vec().into(),
+                letter.id.as_bytes().to_vec().into(),
+                letter.body.as_bytes().to_vec().into(),
+            ],
+        )?;
         let sent_at = now();
-        for envelope in &letter.envelopes {
+        for key in &letter.keys {
             self.sql(
                 "INSERT INTO envelopes
                    (device, letter_id, from_account, from_device, sent_at, handshake, size,
                     ciphertext)
                  VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 vec![
-                    i32::from(envelope.device).into(),
+                    i32::from(key.device).into(),
                     letter.id.as_bytes().to_vec().into(),
                     letter.from.as_bytes().to_vec().into(),
                     i32::from(letter.from_device).into(),
                     sent_at.into(),
-                    i32::from(envelope.kind == EnvelopeKind::Handshake).into(),
-                    number(envelope.ciphertext.len() as u64),
-                    envelope.ciphertext.as_bytes().to_vec().into(),
+                    i32::from(key.kind == EnvelopeKind::Handshake).into(),
+                    number(letter.size_for(key)),
+                    key.ciphertext.as_bytes().to_vec().into(),
                 ],
             )?;
         }
@@ -506,10 +555,11 @@ impl Mailbox {
                  ORDER BY id LIMIT ?3
                ),
                page AS (SELECT id, size, sum(size) OVER (ORDER BY id) AS total FROM next)
-             SELECT id, letter_id, from_account, from_device, sent_at, handshake, ciphertext
-             FROM envelopes
-             WHERE id IN (SELECT id FROM page WHERE total <= ?4 OR total = size)
-             ORDER BY id",
+             SELECT envelopes.id, letter_id, from_account, from_device, sent_at, handshake,
+               envelopes.ciphertext, bodies.ciphertext
+             FROM envelopes LEFT JOIN bodies USING (from_account, letter_id)
+             WHERE envelopes.id IN (SELECT id FROM page WHERE total <= ?4 OR total = size)
+             ORDER BY envelopes.id",
             vec![
                 i32::from(device).into(),
                 number(after),
@@ -627,8 +677,8 @@ fn letter_hash(from: &AccountId, id: &LetterId) -> Vec<u8> {
 }
 
 fn waiting_letter(row: Vec<SqlStorageValue>) -> Option<WaitingLetter> {
-    use SqlStorageValue::{Blob, Integer};
-    let row: [SqlStorageValue; 7] = row.try_into().ok()?;
+    use SqlStorageValue::{Blob, Integer, Null};
+    let row: [SqlStorageValue; 8] = row.try_into().ok()?;
     let [
         Integer(id),
         Blob(letter_id),
@@ -637,6 +687,7 @@ fn waiting_letter(row: Vec<SqlStorageValue>) -> Option<WaitingLetter> {
         Integer(sent_at),
         Integer(handshake),
         Blob(ciphertext),
+        body,
     ] = row
     else {
         return None;
@@ -653,6 +704,11 @@ fn waiting_letter(row: Vec<SqlStorageValue>) -> Option<WaitingLetter> {
             EnvelopeKind::Message
         },
         ciphertext: EnvelopeCiphertext::new(ciphertext)?,
+        body: match body {
+            Blob(body) => Some(LetterBody::new(body)?),
+            Null => None,
+            _ => return None,
+        },
     })
 }
 
@@ -669,6 +725,8 @@ fn now() -> i64 {
 
 #[cfg(test)]
 mod tests {
+    use rolltop_wire::letters::KeyCiphertext;
+
     use super::*;
 
     #[test]
@@ -681,8 +739,27 @@ mod tests {
         assert!(!load(9, 90).has_room_for(11, limit));
         assert!(!load(10, 0).has_room_for(1, limit));
         // Even the largest letter fits in an empty mailbox.
-        let largest = EnvelopeCiphertext::MAX_LEN as u64;
+        let largest = (LetterBody::MAX_LEN + KeyCiphertext::MAX_LEN) as u64;
         assert!(load(0, 0).has_room_for(largest, MAX_WAITING_FROM_ONE));
+    }
+
+    #[test]
+    fn a_body_is_stored_once_and_downloaded_by_each_device() {
+        let key = |device, len| KeyEnvelope {
+            device,
+            kind: EnvelopeKind::Message,
+            ciphertext: KeyCiphertext::new(vec![0; len]).unwrap(),
+        };
+        let letter = Letter {
+            id: LetterId::from_bytes([1; 16]),
+            from: AccountId::from_bytes([2; 16]),
+            from_device: 1,
+            list_version: 1,
+            body: LetterBody::new(vec![0; 5000]).unwrap(),
+            keys: vec![key(1, 200), key(2, 300)],
+        };
+        assert_eq!(letter.stored_size(), 5500);
+        assert_eq!(letter.size_for(&letter.keys[1]), 5300);
     }
 
     #[test]

@@ -2,8 +2,8 @@
 //! `rolltop-wire` documents the protocol, `migrations/` the tables, and [`crate::mailbox`]
 //! what happens to a letter.
 //!
-//! The server never checks a signature, and doesn't know what is in a prekey or an
-//! envelope. It reads a device list only to keep its own books: contacts check it.
+//! The server never checks a signature, and doesn't know what is in a prekey, a letter's body
+//! or an envelope. It reads a device list only to keep its own books: contacts check it.
 //!
 //! # Devices and sessions
 //!
@@ -111,8 +111,7 @@ pub async fn publish_devices(
     if new.account_id != session.account() {
         return Err(ApiError::InvalidRequest.into());
     }
-    let account = server.db.letter_account(&session.account_id).await?;
-    let own = server.db.own_device(&session).await?;
+    let (account, own) = server.db.account_and_own_device(&session).await?;
     let own_new = own.filter(|own| own.state == DeviceState::Registered);
 
     let current = match account {
@@ -322,11 +321,11 @@ pub async fn send(
         from: session.account(),
         from_device,
         list_version: request.list_version,
-        envelopes: request.envelopes,
+        body: request.body,
+        keys: request.keys,
     };
     let listed = listed_numbers(&read(&account.device_list)?);
-    let sizes = letter.envelopes.iter().map(|e| e.ciphertext.len() as u64);
-    let counted = server.count_letter(&session, sizes.sum()).await?;
+    let counted = server.count_letter(&session, letter.stored_size()).await?;
     let delivery = server.mailboxes.deliver(&to, listed, letter).await?;
     if delivery != Delivery::Queued {
         server.give_back_letter(&session, counted).await;
@@ -462,6 +461,7 @@ impl LetterAccountRow {
 
 const LETTER_ACCOUNT: &str =
     "SELECT sealed_identity, device_list FROM letter_accounts WHERE account_id = ?1";
+const OWN_DEVICE: &str = "SELECT number, state, session_hash FROM devices WHERE session_hash = ?1";
 
 impl Db {
     async fn letter_account(&self, account_id: &[u8; 16]) -> ApiResult<Option<LetterAccount>> {
@@ -481,11 +481,24 @@ impl Db {
 
     /// The device this session has registered as, on the list or not.
     async fn own_device(&self, session: &CurrentSession) -> ApiResult<Option<Device>> {
-        self.first(
-            "SELECT number, state, session_hash FROM devices WHERE session_hash = ?1",
-            &[blob(&session.hash())],
-        )
-        .await
+        self.first(OWN_DEVICE, &[blob(&session.hash())]).await
+    }
+
+    /// Both of the above for this session, as they are at one moment. Between two queries, the
+    /// same request sent twice could put the device on the list.
+    async fn account_and_own_device(
+        &self,
+        session: &CurrentSession,
+    ) -> ApiResult<(Option<LetterAccount>, Option<Device>)> {
+        let results = self
+            .batch(vec![
+                self.statement(LETTER_ACCOUNT, &[blob(&session.account_id)])?,
+                self.statement(OWN_DEVICE, &[blob(&session.hash())])?,
+            ])
+            .await?;
+        let account: Option<LetterAccountRow> = row(&results, 0)?;
+        let account = account.map(LetterAccountRow::read).transpose()?;
+        Ok((account, row(&results, 1)?))
     }
 
     /// Gives the session a number that the account has never used. If it already has one
@@ -517,10 +530,7 @@ impl Db {
                         (MAX_DEVICES as u32).into(),
                     ],
                 )?,
-                self.statement(
-                    "SELECT number, state, session_hash FROM devices WHERE session_hash = ?1",
-                    &[hash],
-                )?,
+                self.statement(OWN_DEVICE, &[hash])?,
                 self.statement(LETTER_ACCOUNT, &[account_id])?,
             ])
             .await?;

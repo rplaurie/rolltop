@@ -1,11 +1,12 @@
 //! Letters and the live connection, against the Worker in `cf dev`. Run these tests with
 //! `scripts/test-server.sh`.
 //!
-//! The server doesn't look into keys, signatures or envelopes, so here they are random
+//! The server doesn't look into keys, signatures, bodies or envelopes, so here they are random
 //! bytes. Device lists have the real format, with a random signature.
 
 use std::collections::BTreeSet;
 use std::sync::Barrier;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -286,15 +287,27 @@ impl Writer {
     }
 }
 
-fn envelope(device: u8, len: usize) -> Envelope {
-    let mut ciphertext = vec![0; len];
-    OsRng.fill_bytes(&mut ciphertext);
-    Envelope {
+fn random_bytes(len: usize) -> Vec<u8> {
+    let mut bytes = vec![0; len];
+    OsRng.fill_bytes(&mut bytes);
+    bytes
+}
+
+fn key(device: u8, len: usize) -> KeyEnvelope {
+    KeyEnvelope {
         device,
         kind: EnvelopeKind::Handshake,
-        ciphertext: EnvelopeCiphertext::new(ciphertext).unwrap(),
+        ciphertext: KeyCiphertext::new(random_bytes(len)).unwrap(),
     }
 }
+
+fn body(len: usize) -> LetterBody {
+    LetterBody::new(random_bytes(len)).unwrap()
+}
+
+/// The lengths of an ordinary letter.
+const BODY: usize = 4137;
+const KEY: usize = 200;
 
 /// A new letter for every device on the list that `to` has.
 fn letter_to(to: &Writer) -> SendRequest {
@@ -307,8 +320,9 @@ fn letter_for(list: &DeviceList) -> SendRequest {
         letter_id: LetterId::from_bytes(random()),
         to: list.account_id,
         list_version: list.version,
-        envelopes: (list.devices.iter())
-            .map(|(number, _)| envelope(*number, 200))
+        body: body(BODY),
+        keys: (list.devices.iter())
+            .map(|(number, _)| key(*number, KEY))
             .collect(),
     }
 }
@@ -446,6 +460,46 @@ fn two_macs_that_turn_on_letters_at_once_agree_on_one_identity() {
     assert_eq!(answer, Ok(PublishDevicesResponse::Published));
 }
 
+/// As when an answer takes so long that the app asks again. None of the requests may be told that
+/// it breaks a rule, although one is stored while the others are being checked.
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn a_list_that_is_published_many_times_at_once_is_published() {
+    let mut ada = writer();
+    let first = ada.mac.clone();
+    let session = ada.another_session();
+    let is_over = AtomicBool::new(false);
+    let start = Instant::now();
+    thread::scope(|scope| {
+        // Other requests come in between the queries of these. Without them it never went wrong.
+        for _ in 0..8 {
+            scope.spawn(|| {
+                // Not for ever, in case something else here fails.
+                while !is_over.load(Ordering::Relaxed) && start.elapsed().as_secs() < 60 {
+                    first.receive();
+                }
+            });
+        }
+        let mut refused = Vec::new();
+        for round in 0..40 {
+            let second = register_new(&session);
+            let list = next(&ada.list, &[first.listed(), second.listed()]);
+            let one_key = keys(1);
+            let answers = at_once(|i| {
+                let wait = (i as u64 * 7919 + round * 104_729) % 15_000;
+                thread::sleep(Duration::from_micros(wait));
+                publish(&session, &list, None, Some(&one_key))
+            });
+            let published = Ok(PublishDevicesResponse::Published);
+            refused.extend(answers.into_iter().filter(|answer| *answer != published));
+            ada.list = next(&list, &[first.listed()]);
+            publish(&session, &ada.list, None, None).unwrap();
+        }
+        is_over.store(true, Ordering::Relaxed);
+        assert_eq!(refused, []);
+    });
+}
+
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn only_the_next_valid_list_is_accepted() {
@@ -533,6 +587,7 @@ fn a_removed_mac_loses_everything() {
     // The other Mac notices nothing.
     first_socket.assert_quiet();
     assert_eq!(first.receive().len(), 1);
+    assert!(first.receive()[0].body.is_some());
     assert_eq!(first.upload(OneTimePrekeys::default()), (3, 3));
 
     // Signing in again doesn't bring the device back, and its number isn't used again.
@@ -549,6 +604,7 @@ fn a_removed_mac_loses_everything() {
     first_socket.assert_quiet();
     assert_eq!(first.receive_after(0), Err(ApiError::InvalidRequest));
     assert_eq!(ada.mailbox_count("envelopes"), 0);
+    assert_eq!(ada.mailbox_count("bodies"), 0);
     assert_eq!(register_new(&first.session).device, 4);
 }
 
@@ -942,18 +998,27 @@ fn a_letter_waits_for_each_device_until_it_acknowledges() {
     let (mut ada, bob) = (writer(), writer());
     let second = ada.add_mac(&keys(1));
     let mut letter = letter_to(&ada);
-    letter.envelopes[1].kind = EnvelopeKind::Message;
+    letter.keys[1].kind = EnvelopeKind::Message;
     assert_eq!(bob.mac.send(&letter), Ok(SendResponse::Accepted));
 
+    // One body for both.
+    let bodies = || ada.mailbox_sql("SELECT hex(from_account), length(ciphertext) FROM bodies");
+    let stored = [vec![json!(hex(bob.id().as_bytes())), json!(BODY)]];
+    assert_eq!(bodies(), stored);
+    let sizes = ada.mailbox_sql("SELECT length(ciphertext), size FROM envelopes");
+    assert_eq!(sizes, vec![vec![json!(KEY), json!(BODY + KEY)]; 2]);
+
     let mut received = Vec::new();
-    for (mac, envelope) in [&ada.mac, &second].into_iter().zip(&letter.envelopes) {
+    for (mac, key) in [&ada.mac, &second].into_iter().zip(&letter.keys) {
         let letters = mac.receive();
         assert_eq!(letters.len(), 1);
         let waiting = &letters[0];
         assert_eq!(waiting.letter_id, letter.letter_id);
         assert_eq!((&waiting.from, waiting.from_device), (bob.id(), 1));
-        assert_eq!(waiting.kind, envelope.kind);
-        assert_eq!(waiting.ciphertext, envelope.ciphertext);
+        assert_eq!(waiting.kind, key.kind);
+        // Its own key and not the other's.
+        assert_eq!(waiting.ciphertext, key.ciphertext.clone().into());
+        assert_eq!(waiting.body.as_ref(), Some(&letter.body));
         let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
         assert!((now - 60..=now + 1).contains(&waiting.sent_at));
         received.push(waiting.id);
@@ -967,9 +1032,17 @@ fn a_letter_waits_for_each_device_until_it_acknowledges() {
         .acknowledge(&[received[0], received[1], 12345, u64::MAX]);
     ada.mac.acknowledge(&received[..1]);
     assert_eq!(ada.mac.receive(), []);
-    assert_eq!(second.receive().len(), 1);
+    assert_eq!(second.receive()[0].body.as_ref(), Some(&letter.body));
     // Someone else can't reach either queue.
     assert_eq!(bob.mac.receive(), []);
+    // The body goes with the last envelope.
+    assert_eq!(bodies(), stored);
+    second.acknowledge(&received);
+    assert_eq!(second.receive(), []);
+    assert_eq!(bodies(), Vec::<Vec<Value>>::new());
+    assert_eq!(bob.mac.send(&letter), Ok(SendResponse::Accepted));
+    assert_eq!(ada.mailbox_count("envelopes"), 0);
+    assert_eq!(ada.mailbox_count("bodies"), 0);
 
     let too_many = AcknowledgeRequest {
         ids: vec![1; MAX_ACKNOWLEDGED + 1],
@@ -1002,7 +1075,51 @@ fn a_letter_sent_twice_arrives_once() {
 
     // Someone else who uses the same id can't stop a letter with it, or be stopped.
     assert_eq!(eve.mac.send(&letter), Ok(SendResponse::Accepted));
-    assert_eq!(ids(&ada.mac.receive()), [letter.letter_id]);
+    assert_eq!(ids(&ada.mac.receive()), [letter.letter_id.clone()]);
+    // Nor do they get each other's body.
+    let same_id = SendRequest {
+        letter_id: letter.letter_id.clone(),
+        ..letter_to(&ada)
+    };
+    let zoe = writer();
+    assert_eq!(zoe.mac.send(&same_id), Ok(SendResponse::Accepted));
+    let letters = ada.mac.receive();
+    let bodies: Vec<_> = letters.iter().map(|letter| letter.body.clone()).collect();
+    assert_eq!(bodies, [Some(letter.body), Some(same_id.body.clone())]);
+    ada.mac.acknowledge(&[letters[0].id]);
+    assert_eq!(ada.mac.receive()[0].body, Some(same_id.body));
+}
+
+/// Letters that waited while the server was updated, and apps that haven't been.
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn letters_from_before_there_were_bodies() {
+    let (ada, bob) = (writer(), writer());
+    assert_eq!(bob.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
+    let from = hex(bob.id().as_bytes());
+    ada.mailbox_sql(&format!(
+        "INSERT INTO envelopes (device, letter_id, from_account, from_device, sent_at,
+           handshake, size, ciphertext)
+         VALUES (1, zeroblob(16), x'{from}', 1, unixepoch(), 0, 5000, zeroblob(5000))"
+    ));
+    assert_eq!(bob.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
+    let letters = ada.mac.receive();
+    let has_body: Vec<_> = letters.iter().map(|letter| letter.body.is_some()).collect();
+    assert_eq!(has_body, [true, false, true]);
+    assert_eq!(letters[1].ciphertext.as_bytes(), [0; 5000]);
+    ada.mac.acknowledge(&[letters[1].id]);
+    assert_eq!(ada.mac.receive().len(), 2);
+    assert_eq!(ada.mailbox_count("bodies"), 2);
+
+    // An old app hears that this makes no sense, and keeps its letter.
+    let mut json = serde_json::to_value(letter_to(&ada)).unwrap();
+    let request = json.as_object_mut().unwrap();
+    request.remove("body");
+    let keys = request.remove("keys").unwrap();
+    request.insert("envelopes".into(), keys);
+    let answer = post_as::<SendResponse>(&bob.mac.session, path::SEND, &json);
+    assert_eq!(answer, Err(ApiError::InvalidRequest));
+    assert_eq!(ada.mac.receive().len(), 2);
 }
 
 #[test]
@@ -1047,12 +1164,14 @@ fn a_letter_for_an_old_device_list_is_refused() {
     // The right version, but not exactly its devices.
     for devices in [&[1][..], &[1, 3], &[1, 2, 3], &[], &[1, 1]] {
         let letter = SendRequest {
-            envelopes: devices.iter().map(|&d| envelope(d, 10)).collect(),
+            keys: devices.iter().map(|&d| key(d, 10)).collect(),
             ..letter_to(&ada)
         };
         assert_eq!(bob.mac.send(&letter), Err(ApiError::InvalidRequest));
     }
     assert_eq!((ada.mac.receive().len(), second.receive().len()), (1, 1));
+    // Nothing is left of those that were refused.
+    assert_eq!(ada.mailbox_count("bodies"), 1);
 
     // The mailbox makes up for an update it missed.
     ada.mailbox_sql("UPDATE listed SET version = 1, numbers = '[1]'");
@@ -1137,19 +1256,24 @@ fn the_largest_letters_arrive_page_by_page() {
     let second = ada.add_mac(&keys(1));
     let large = || {
         let mut letter = letter_to(&ada);
-        for envelope in &mut letter.envelopes {
-            *envelope = self::envelope(envelope.device, EnvelopeCiphertext::MAX_LEN);
+        letter.body = body(LetterBody::MAX_LEN);
+        for key in &mut letter.keys {
+            *key = self::key(key.device, KeyCiphertext::MAX_LEN);
         }
         letter
     };
-    let letters = [large(), large(), letter_to(&ada)];
+    // The third is just large enough to need another page.
+    let mut third = letter_to(&ada);
+    third.body = body(MAX_RECEIVED_BYTES - 2 * (LetterBody::MAX_LEN + KeyCiphertext::MAX_LEN));
+    let letters = [large(), large(), third];
     for letter in &letters {
         assert_eq!(bob.mac.send(letter), Ok(SendResponse::Accepted));
     }
     let page = second.receive_after(0).unwrap();
     assert_eq!((page.letters.len(), page.more), (2, true));
     for (waiting, sent) in page.letters.iter().zip(&letters) {
-        assert!(waiting.ciphertext == sent.envelopes[1].ciphertext);
+        assert!(waiting.ciphertext == sent.keys[1].ciphertext.clone().into());
+        assert!(waiting.body.as_ref() == Some(&sent.body));
     }
     // The next page starts after the last letter, whether or not that was acknowledged.
     let last = page.letters[1].id;
@@ -1159,11 +1283,15 @@ fn the_largest_letters_arrive_page_by_page() {
     assert_eq!(second.receive_after(u64::MAX).unwrap().letters, []);
 
     // One byte more is too much.
-    let mut json = serde_json::to_value(large()).unwrap();
-    let text = "A".repeat((EnvelopeCiphertext::MAX_LEN + 1).div_ceil(3) * 4);
-    json["envelopes"][0]["ciphertext"] = text.into();
-    let answer = post_as::<SendResponse>(&bob.mac.session, path::SEND, &json);
-    assert_eq!(answer, Err(ApiError::InvalidRequest));
+    let text = |max: usize| "A".repeat((max + 1).div_ceil(3) * 4);
+    let mut long_body = serde_json::to_value(letter_to(&ada)).unwrap();
+    long_body["body"] = text(LetterBody::MAX_LEN).into();
+    let mut long_key = serde_json::to_value(letter_to(&ada)).unwrap();
+    long_key["keys"][0]["ciphertext"] = text(KeyCiphertext::MAX_LEN).into();
+    for json in [long_body, long_key] {
+        let answer = post_as::<SendResponse>(&bob.mac.session, path::SEND, &json);
+        assert_eq!(answer, Err(ApiError::InvalidRequest));
+    }
 }
 
 #[test]
@@ -1197,9 +1325,10 @@ fn a_queue_has_a_limit() {
     second.acknowledge(&[page.letters[0].id]);
     assert_eq!(bob.mac.send(&letter), Ok(SendResponse::Accepted));
 
-    // 20 MB from one account.
+    // 20 MB from one account. The body counts for each device, which has to download it.
+    let size = (BODY + KEY) as u32;
     clear();
-    fill(1, &bob_id, 20_000_000 - 199);
+    fill(1, &bob_id, 20_000_000 - size + 1);
     assert_eq!(
         bob.mac.send(&letter_to(&ada)),
         Ok(SendResponse::MailboxFull)
@@ -1214,13 +1343,13 @@ fn a_queue_has_a_limit() {
         Ok(SendResponse::MailboxFull)
     );
     clear();
-    fill(1, &someone, 100_000_000 - 199);
+    fill(1, &someone, 100_000_000 - size + 1);
     assert_eq!(
         eve.mac.send(&letter_to(&ada)),
         Ok(SendResponse::MailboxFull)
     );
     clear();
-    fill(1, &someone, 100_000_000 - 200);
+    fill(1, &someone, 100_000_000 - size);
     assert_eq!(eve.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
 }
 
@@ -1248,7 +1377,9 @@ fn sending_is_limited() {
 fn new_accounts_send_a_limited_number_of_bytes() {
     let _clock = Clock::hold();
     move_to("2001:db8:90:100::1");
-    let ada = writer();
+    let mut ada = writer();
+    // A second Mac hardly costs the sender anything, because the body is stored once.
+    ada.add_mac(&keys(1));
     let mut writers = Vec::new();
     for i in 0..5 {
         move_to(format!("2001:db8:90:{}00::1", i + 2));
@@ -1256,7 +1387,7 @@ fn new_accounts_send_a_limited_number_of_bytes() {
     }
     let large = || {
         let mut letter = letter_to(&ada);
-        letter.envelopes[0] = envelope(1, EnvelopeCiphertext::MAX_LEN);
+        letter.body = body(LetterBody::MAX_LEN);
         letter
     };
     // 12 MB a day for a new account. A letter that isn't queued gives its bytes back.
@@ -1284,7 +1415,7 @@ fn new_accounts_send_a_limited_number_of_bytes() {
         }
         sent += 1;
     };
-    assert_eq!(sent, 38_000_000 / EnvelopeCiphertext::MAX_LEN);
+    assert_eq!(sent, 38_000_000 / (LetterBody::MAX_LEN + 2 * KEY));
     wait(refused);
     // An account that is older than 98 days isn't held up.
     let last = &others[3];
@@ -1300,6 +1431,7 @@ fn a_letter_that_waited_90_days_is_deleted() {
     bob.mac.send(&old).unwrap();
     bob.mac.send(&not_quite).unwrap();
     assert_eq!(LONGEST_WAIT.as_secs(), 90 * 86400);
+    assert_eq!(ada.mailbox_count("bodies"), 2);
     // Moves the letters into the past. The next letter sets the alarm by the oldest one.
     ada.mailbox_sql("UPDATE envelopes SET sent_at = sent_at - 90 * 86400 WHERE id = 1");
     ada.mailbox_sql("UPDATE envelopes SET sent_at = sent_at - 90 * 86400 + 600 WHERE id = 2");
@@ -1319,6 +1451,7 @@ fn a_letter_that_waited_90_days_is_deleted() {
         ids(&ada.mac.receive()),
         [not_quite.letter_id, new.letter_id.clone()]
     );
+    assert_eq!(ada.mailbox_count("bodies"), 2);
 
     // The alarm is set again, for the next oldest.
     ada.mailbox_sql("UPDATE envelopes SET sent_at = sent_at - 600 WHERE id = 2");
@@ -1333,6 +1466,7 @@ fn a_letter_that_waited_90_days_is_deleted() {
     }
     // Sending the expired letter again, as just now, doesn't deliver it.
     assert_eq!(ids(&ada.mac.receive()), [new.letter_id]);
+    assert_eq!(ada.mailbox_count("bodies"), 1);
 }
 
 // ---- The live connection ----

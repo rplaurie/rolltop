@@ -19,17 +19,19 @@ use libsignal_protocol::{
 };
 use rand::rngs::OsRng;
 use rand::{CryptoRng, Rng, TryRngCore};
+use zeroize::Zeroizing;
 
 pub(crate) use self::signing::{SigningKey, verify};
 
 use self::batch::{Batch, Cause, Device, Stores};
 use self::trust::Standing;
+use crate::key::Sealed;
 use crate::{
     AccountIdentity, AccountKey, AccountKeyChange, Changes, DeviceAddress, DeviceIdentity,
-    DeviceListUpdate, DevicePrekeys, Envelope, EnvelopeKind, IdentityChange, IdentityKey,
-    LetterSessions, ListedDevice, OneTimePrekeys, Peer, Prekey, PrekeyBundle, ProtocolError,
-    Received, ReceivedLetter, RecordChange, RecordName, Result, SessionStorage, SignedDeviceList,
-    SignedPrekey, account_bytes,
+    DeviceListUpdate, DevicePrekeys, EncryptedLetter, Envelope, EnvelopeKind, IdentityChange,
+    IdentityKey, LetterSessions, ListedDevice, OneTimePrekeys, Peer, Prekey, PrekeyBundle,
+    ProtocolError, Received, ReceivedLetter, RecordChange, RecordName, Result, SessionStorage,
+    SignedDeviceList, SignedPrekey, account_bytes, key,
 };
 
 /// libsignal's default KEM for the handshake. See the crate documentation.
@@ -335,16 +337,22 @@ impl LetterSessions for SignalSessions {
         &self,
         storage: &mut dyn SessionStorage,
         to: &[DeviceAddress],
+        id: &[u8; 16],
         letter: &[u8],
         now: SystemTime,
-    ) -> Result<Vec<Envelope>> {
+    ) -> Result<EncryptedLetter> {
         let batch = Batch::new(storage);
         let own = own_address(&batch.device()?)?;
+        let first = to.first().ok_or(ProtocolError::InvalidAddress)?;
+        if to.iter().any(|to| to.account() != first.account()) {
+            return Err(ProtocolError::InvalidAddress);
+        }
+        let sealed = Sealed::new(id, &own, first, letter)?;
         let mut envelopes = Vec::with_capacity(to.len());
         for to in to {
             require_listed(&batch, to)?;
             let message = ready(message_encrypt(
-                letter,
+                &sealed.key_for(&own, to)?,
                 &signal_address(to)?,
                 &signal_address(&own)?,
                 &mut Stores(&batch),
@@ -356,6 +364,7 @@ impl LetterSessions for SignalSessions {
             envelopes.push(Envelope {
                 from: own.clone(),
                 to: to.clone(),
+                letter_id: *id,
                 kind: match message.message_type() {
                     CiphertextMessageType::PreKey => EnvelopeKind::Handshake,
                     _ => EnvelopeKind::Message,
@@ -365,13 +374,17 @@ impl LetterSessions for SignalSessions {
         }
         let changes = batch.into_changes(None);
         storage.commit(changes).map_err(ProtocolError::Storage)?;
-        Ok(envelopes)
+        Ok(EncryptedLetter {
+            body: sealed.body,
+            envelopes,
+        })
     }
 
     fn decrypt(
         &self,
         storage: &mut dyn SessionStorage,
         envelope: &Envelope,
+        body: Option<&[u8]>,
         now: SystemTime,
         longest_wait: Duration,
     ) -> Result<Received> {
@@ -405,6 +418,7 @@ impl LetterSessions for SignalSessions {
             &mut rng(),
         ))
         .map_err(|e| session_error(&batch, from, e, ProtocolError::Undecryptable))?;
+        let plaintext = Zeroizing::new(plaintext);
 
         let removed_since = batch.removed_since.get();
         if removed_since
@@ -418,7 +432,8 @@ impl LetterSessions for SignalSessions {
             .ok_or_else(|| ProtocolError::Damaged("the sender's identity is missing".into()))?;
         let letter = ReceivedLetter {
             from: from.clone(),
-            letter: plaintext,
+            id: envelope.letter_id,
+            letter: key::open(&plaintext, envelope, body)?,
             from_removed_device: removed_since.is_some(),
         };
         let changes = batch.into_changes(Some(letter.clone()));

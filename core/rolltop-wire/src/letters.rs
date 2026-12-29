@@ -33,8 +33,7 @@ pub mod path {
 /// old private prekeys for at least this long.
 pub const LONGEST_WAIT: Duration = Duration::from_secs(90 * 24 * 60 * 60);
 
-/// Most devices on an account's list. A letter is sent to all of them in one request, and
-/// this keeps the largest one small enough for a Worker's memory.
+/// Most devices on an account's list. A letter is sent to all of them in one request.
 pub const MAX_DEVICES: usize = 8;
 /// Highest device number, which is libsignal's limit.
 pub const MAX_DEVICE_NUMBER: u8 = 127;
@@ -42,7 +41,8 @@ pub const MAX_DEVICE_NUMBER: u8 = 127;
 pub const MAX_ONE_TIME_PREKEYS: usize = 100;
 /// Most letters in one page of [`ReceiveResponse`].
 pub const MAX_RECEIVED_LETTERS: usize = 100;
-/// Most bytes of ciphertext in one page. Two envelopes of the greatest length fit.
+/// Most bytes of ciphertext in one page: the bodies and what opens them. Two letters of the
+/// greatest length fit.
 pub const MAX_RECEIVED_BYTES: usize = 3_000_000;
 /// Most letters in one [`AcknowledgeRequest`].
 pub const MAX_ACKNOWLEDGED: usize = 500;
@@ -53,7 +53,8 @@ pub const MAX_PREKEYS_BODY: usize =
         + 2 * DeviceList::MAX_LEN
         + 16 * 1024;
 /// The same for [`SendRequest`].
-pub const MAX_SEND_BODY: usize = MAX_DEVICES * (EnvelopeCiphertext::MAX_LEN / 3 * 4 + 128) + 1024;
+pub const MAX_SEND_BODY: usize =
+    LetterBody::MAX_LEN / 3 * 4 + MAX_DEVICES * (KeyCiphertext::MAX_LEN / 3 * 4 + 128) + 1024;
 /// The same for [`AcknowledgeRequest`].
 pub const MAX_ACKNOWLEDGE_BODY: usize = MAX_ACKNOWLEDGED * 20 + 1024;
 
@@ -88,12 +89,32 @@ bounded_bytes! {
 }
 
 bounded_bytes! {
-    /// A letter encrypted for one device.
+    /// A letter, encrypted once for all of the recipient's devices with a key that only this
+    /// letter has.
     ///
     /// The upper limit has room for the largest note that syncs, see
-    /// [`Ciphertext`](crate::vault::Ciphertext), with 50,000 bytes for the handshake and
-    /// padding. The server's database takes at most 2,000,000 bytes per row.
+    /// [`Ciphertext`](crate::vault::Ciphertext), with the padding. The server's database takes
+    /// at most 2,000,000 bytes per row.
+    LetterBody, 41, 1_490_000
+}
+
+bounded_bytes! {
+    /// The key of a [`LetterBody`], encrypted for one device through its session. The length
+    /// says whether there is a handshake, and nothing about the letter.
+    KeyCiphertext, 1, 4096
+}
+
+bounded_bytes! {
+    /// What a device decrypts with its session: a [`KeyCiphertext`], or a whole letter in a format
+    /// from before there were bodies. The server keeps those for up to [`LONGEST_WAIT`].
     EnvelopeCiphertext, 1, 1_500_000
+}
+
+impl From<KeyCiphertext> for EnvelopeCiphertext {
+    fn from(key: KeyCiphertext) -> Self {
+        const { assert!(KeyCiphertext::MAX_LEN <= Self::MAX_LEN) };
+        Self(key.0)
+    }
 }
 
 /// What the server reads in a [`DeviceList`]. Nothing here has been verified.
@@ -355,22 +376,29 @@ pub struct PrekeyBundle {
 // ---- Letters ----
 
 /// Sends a letter to every device of an account, or to none.
+///
+/// Versions from before there were bodies had `envelopes` instead of `body` and `keys`. An app
+/// and a server that don't agree on this answer `InvalidRequest`, and the letter stays in the
+/// outbox until both are updated.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendRequest {
     pub letter_id: LetterId,
     pub to: AccountId,
-    /// The version of the device list that the envelopes were made for.
+    /// The version of the device list that the keys were encrypted for.
     pub list_version: u64,
+    /// The same for all devices, so it is sent and stored once.
+    pub body: LetterBody,
     /// One for each device on that list.
-    pub envelopes: Vec<Envelope>,
+    pub keys: Vec<KeyEnvelope>,
 }
 
+/// What one device needs to open a [`LetterBody`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Envelope {
+pub struct KeyEnvelope {
     /// The recipient's device.
     pub device: u8,
     pub kind: EnvelopeKind,
-    pub ciphertext: EnvelopeCiphertext,
+    pub ciphertext: KeyCiphertext,
 }
 
 /// Whether the ciphertext also carries the handshake, as in `rolltop-protocol`.
@@ -382,10 +410,10 @@ pub enum EnvelopeKind {
 }
 
 impl SendRequest {
-    /// Whether there are 1 to [`MAX_DEVICES`] envelopes, all for different devices. The
-    /// server refuses the request with `InvalidRequest` if not.
+    /// Whether there are keys for 1 to [`MAX_DEVICES`] devices, one for each. The server refuses
+    /// the request with `InvalidRequest` if not.
     pub fn is_valid(&self) -> bool {
-        let devices: Vec<_> = self.envelopes.iter().map(|e| e.device).collect();
+        let devices: Vec<_> = self.keys.iter().map(|e| e.device).collect();
         are_devices(&devices)
     }
 }
@@ -435,7 +463,8 @@ pub struct ReceiveResponse {
     pub more: bool,
 }
 
-/// An envelope for this device. Except for the ciphertext, this is the server's word.
+/// A letter for this device, with its own envelope and no other device's. All of it is the
+/// server's word until `rolltop-protocol` has decrypted it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct WaitingLetter {
     /// The server's number for it, for [`AcknowledgeRequest`]. Later ones are higher.
@@ -448,6 +477,9 @@ pub struct WaitingLetter {
     pub sent_at: u64,
     pub kind: EnvelopeKind,
     pub ciphertext: EnvelopeCiphertext,
+    /// `None` for a letter in an older format, which is all in `ciphertext`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<LetterBody>,
 }
 
 /// Deletes letters from this device's queue. Ids that aren't in it are ignored.
@@ -527,20 +559,21 @@ mod tests {
         }
     }
 
-    fn envelope(device: u8, len: usize) -> Envelope {
-        Envelope {
+    fn key(device: u8, len: usize) -> KeyEnvelope {
+        KeyEnvelope {
             device,
             kind: EnvelopeKind::Handshake,
-            ciphertext: EnvelopeCiphertext::new(vec![0xFF; len]).unwrap(),
+            ciphertext: KeyCiphertext::new(vec![0xFF; len]).unwrap(),
         }
     }
 
-    fn send(envelopes: Vec<Envelope>) -> SendRequest {
+    fn send(body_len: usize, keys: Vec<KeyEnvelope>) -> SendRequest {
         SendRequest {
             letter_id: LetterId::from_bytes([2; 16]),
             to: AccountId::from_bytes([1; 16]),
             list_version: u64::MAX,
-            envelopes,
+            body: LetterBody::new(vec![0; body_len]).unwrap(),
+            keys,
         }
     }
 
@@ -548,13 +581,14 @@ mod tests {
     fn json_form() {
         let request = SendRequest {
             list_version: 3,
-            ..send(vec![envelope(5, 3)])
+            ..send(LetterBody::MIN_LEN, vec![key(5, 3)])
         };
         let json = serde_json::json!({
             "letter_id": "AgICAgICAgICAgICAgICAg",
             "to": "AQEBAQEBAQEBAQEBAQEBAQ",
             "list_version": 3,
-            "envelopes": [{ "device": 5, "kind": "handshake", "ciphertext": "____" }],
+            "body": "A".repeat(55),
+            "keys": [{ "device": 5, "kind": "handshake", "ciphertext": "____" }],
         });
         assert_eq!(serde_json::to_value(&request).unwrap(), json);
         assert_eq!(
@@ -581,6 +615,30 @@ mod tests {
     }
 
     #[test]
+    fn a_letter_from_before_there_were_bodies() {
+        // Such a request is refused, and never taken for one without a body.
+        let json = r#"{"letter_id":"AgICAgICAgICAgICAgICAg","to":"AQEBAQEBAQEBAQEBAQEBAQ",
+            "list_version":3,"envelopes":[{"device":5,"kind":"handshake","ciphertext":"____"}]}"#;
+        assert!(serde_json::from_str::<SendRequest>(json).is_err());
+        // One that still waits can be received, and an old app can receive a new one.
+        let mut json = serde_json::json!({
+            "id": 1,
+            "letter_id": "AgICAgICAgICAgICAgICAg",
+            "from": "AQEBAQEBAQEBAQEBAQEBAQ",
+            "from_device": 5,
+            "sent_at": 6,
+            "kind": "message",
+            "ciphertext": "_".repeat(8000),
+        });
+        let letter: WaitingLetter = serde_json::from_value(json.clone()).unwrap();
+        assert_eq!(letter.body, None);
+        assert_eq!(serde_json::to_value(&letter).unwrap(), json);
+        json["body"] = "A".repeat(55).into();
+        let letter: WaitingLetter = serde_json::from_value(json).unwrap();
+        assert_eq!(letter.body, LetterBody::new(vec![0; 41]));
+    }
+
+    #[test]
     fn a_result_from_a_newer_server_still_parses() {
         let json = r#"{"result":"new_one","why":1}"#;
         assert_eq!(
@@ -604,8 +662,8 @@ mod tests {
     #[test]
     fn a_letter_goes_to_each_device_once() {
         let to = |numbers: &[u8]| {
-            let envelopes = numbers.iter().map(|&n| envelope(n, 1)).collect();
-            send(envelopes).is_valid()
+            let keys = numbers.iter().map(|&n| key(n, 1)).collect();
+            send(100, keys).is_valid()
         };
         assert!(to(&[1]));
         assert!(to(&[1, 2, 3, 4, 5, 6, 7, 8]));
@@ -616,11 +674,12 @@ mod tests {
 
     #[test]
     fn the_longest_requests_fit_in_their_bodies() {
-        let envelopes = (0..MAX_DEVICES as u8)
-            .map(|i| envelope(100 + i, EnvelopeCiphertext::MAX_LEN))
+        let keys = (0..MAX_DEVICES as u8)
+            .map(|i| key(100 + i, KeyCiphertext::MAX_LEN))
             .collect();
-        let json = serde_json::to_string(&send(envelopes)).unwrap();
+        let json = serde_json::to_string(&send(LetterBody::MAX_LEN, keys)).unwrap();
         assert!(json.len() <= MAX_SEND_BODY);
+        assert!(2 * (LetterBody::MAX_LEN + KeyCiphertext::MAX_LEN) <= MAX_RECEIVED_BYTES);
 
         let public_key = PublicKey::new(vec![0xFF; PublicKey::MAX_LEN]).unwrap();
         let signed_prekey = SignedPrekey {

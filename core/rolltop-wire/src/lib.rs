@@ -280,34 +280,77 @@
 //!    are none, or too many were asked for lately, the bundle has the last-resort KEM prekey
 //!    and no one-time prekey, and works all the same. A client can ask 12 times an hour
 //!    for the same account.
-//! 4. C: picks a random [`LetterId`](letters::LetterId), encrypts the letter for every device
-//!    on the list, and sends `SendRequest`. It keeps the envelopes until it has the answer.
-//! 5. S: queues all of the envelopes or none.
-//!    - `Accepted`: they are waiting.
+//! 4. C: picks a random [`LetterId`](letters::LetterId), encrypts the letter once and its key for
+//!    every device on the list, and sends `SendRequest`. It keeps the request until it has the
+//!    answer.
+//! 5. S: stores the body once, and queues all of the key envelopes or none.
+//!    - `Accepted`: the letter is waiting for each device.
 //!    - `DevicesChanged`: the recipient has another list by now, which is in the answer. The
 //!      client goes back to step 2 with that, keeping the letter id.
-//!    - `MailboxFull`: try again later, with the same envelopes.
+//!    - `MailboxFull`: try again later, with the same request.
 //!
 //! **If the answer is lost,** the client sends the letter again with the same letter id, the
-//! same envelopes or new ones. The server delivers only the first that it accepted, however
+//! same request or a new one. The server delivers only the first that it accepted, however
 //! long ago that was and whether or not it has been received since.
 //!
 //! `BundlesRequest` and `SendRequest` name the version of the list that the client goes by,
 //! and both can answer `DevicesChanged`.
 //!
+//! ## The format of a letter
+//!
+//! | | How many | Plaintext | Encrypted with |
+//! |---|---|---|---|
+//! | [`LetterBody`](letters::LetterBody) | One | Length of the JSON (4 bytes, big-endian), the JSON with the letter id, the writer's name, the title and the Markdown, and zeros as padding | XChaCha20-Poly1305 with a random key that only this body has |
+//! | [`KeyEnvelope`](letters::KeyEnvelope) | One for each device | 115 bytes that name the letter and hold that key | The Signal session with the device |
+//!
+//! The body is the format byte 3, a random nonce (24 bytes) and the ciphertext with its tag (16).
+//! Its associated data is the format byte, `rolltop v1 letter body`, the letter id, the sender's
+//! account id and the recipient's.
+//!
+//! The 115 bytes are the format byte 3, the letter id (16), the sender's and the recipient's
+//! account ids (16 each), the sender's and the recipient's device (1 each), the key (32) and the
+//! SHA-256 of the whole body as it is on the server (32).
+//!
+//! A client checks a letter in this order. If something is wrong up to step 6, it saves nothing,
+//! also no change of the session, and doesn't acknowledge the letter:
+//!
+//! 1. The sender's device is on the list that their account signed, and its session decrypts the
+//!    envelope.
+//! 2. The format is 3. Formats 1 and 2 had the whole letter in each envelope. They are refused,
+//!    also if the server still has some.
+//! 3. The letter id, both accounts and both devices are the ones that the server named, and the
+//!    recipient is this Mac.
+//! 4. The body has the right hash.
+//! 5. The key opens the body.
+//! 6. One commit saves the letter, its sender and the session.
+//! 7. Only then does it acknowledge the letter.
+//!
+//! A body that opens but isn't valid JSON for this letter id is its sender's own mistake, which
+//! nothing can change. It is acknowledged and not shown.
+//!
+//! The server sees who writes to whom, when, to how many devices, and the padded size of the
+//! body. Below 4 KB that is always the same, and above it is at most 12% more than the letter.
+//!
+//! A writer whose app has been changed can still give one person's Macs different letters under
+//! one id, by making different keys work for one body. They then show up as two letters. That was
+//! possible when each Mac got a whole letter, too.
+//!
 //! ## Receiving
 //!
 //! 1. C: `ReceiveRequest` with `after` 0, when it connects and on every
 //!    [`LetterWaiting`](live::Event::LetterWaiting).
-//! 2. S: the letters waiting for this device, oldest first. Who a letter is from and when it
-//!    was sent are the server's word. Decrypting proves the sender's device, and the account ids
-//!    inside the letter show whether the server named the right accounts.
-//! 3. C: decrypts and saves each. If the sender's device isn't known, `DevicesRequest`
-//!    gives the sender's list. Then `AcknowledgeRequest` for those that are saved, which
+//! 2. S: the letters waiting for this device, oldest first, each with this device's envelope and
+//!    the body. Who a letter is from and when it was sent are the server's word. The envelope
+//!    proves the former, and nothing the latter.
+//! 3. C: checks, decrypts and saves each, as above. If the sender's device isn't known,
+//!    `DevicesRequest` gives the sender's list. Then `AcknowledgeRequest` for those that are saved, which
 //!    deletes them from this device's queue. If the answer is lost, they come again, or the
 //!    client acknowledges them again; neither does harm.
 //! 4. While there are more, C repeats this with `after` set to the last id it got. Letters
 //!    that it couldn't acknowledge so don't hold up the others.
+//!
+//! Each device acknowledges for itself. The server deletes the body with the last envelope that
+//! needs it: when that is acknowledged, its device is taken off the list, or its time is over.
 //!
 //! A letter that hasn't been acknowledged after [`letters::LONGEST_WAIT`] is deleted. The
 //! sender isn't told.

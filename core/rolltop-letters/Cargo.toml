@@ -21,3 +21,5 @@ zeroize = "1.9.2"
 
 [dev-dependencies]
 tempfile = "3.27.0"
+# For looking into the local server's storage. Without TLS, which that doesn't have.
+ureq = { version = "3.6.1", default-features = false }

@@ -2,8 +2,8 @@
 //!
 //! [`LetterSessions`] is the interface the rest of Rolltop uses. [`SignalSessions`]
 //! implements it with Signal's `libsignal`; nothing else names a libsignal type, so
-//! another implementation can replace it. There is no network here, and no format for
-//! a letter: a letter is bytes.
+//! another implementation can replace it. There is no network here, and a letter's text and
+//! title are only bytes.
 //!
 //! # The protocol
 //!
@@ -21,6 +21,37 @@
 //!
 //! Neither can be turned off by the other side: libsignal rejects a handshake without
 //! the Kyber part, and a session without SPQR.
+//!
+//! # A letter
+//!
+//! However many devices the recipient has, the letter is encrypted once. That is the *body*,
+//! under a random key that only this letter has; see [`rolltop_crypto::letter`]. Each device gets
+//! an [`Envelope`] through its session. It holds that key and says exactly which letter it is for:
+//!
+//! | Bytes | |
+//! |---|---|
+//! | 1 | Format: 3 |
+//! | 16 | Letter id |
+//! | 16 | Account id of the sender |
+//! | 16 | Account id of the recipient |
+//! | 1 | Sender's device |
+//! | 1 | Recipient's device |
+//! | 32 | Key of the body |
+//! | 32 | SHA-256 of the whole encrypted body |
+//!
+//! Signal sends attachments in the same way. Nobody stores the key, not even the sender.
+//! To send a letter again to other devices, encrypt it again: it gets another key.
+//!
+//! [`decrypt`](LetterSessions::decrypt) compares all of it with what the server says, in this
+//! order. If one of these fails, nothing is saved, and the envelope can be tried again:
+//!
+//! 1. The session decrypts it, and its device is on the sender's signed list.
+//! 2. The format is this one. Otherwise [`OldFormat`](ProtocolError::OldFormat) or
+//!    [`NewFormat`](ProtocolError::NewFormat).
+//! 3. The letter id, both accounts and both devices are the ones that the server named, and the
+//!    recipient's are this device's. Otherwise [`Mislabelled`](ProtocolError::Mislabelled).
+//! 4. The body is there and has this hash. Otherwise [`WrongBody`](ProtocolError::WrongBody).
+//! 5. The key opens the body, for this letter id and these accounts.
 //!
 //! # Whose devices they are
 //!
@@ -49,14 +80,13 @@
 //!
 //! A session proves the other device's key, not its account: another account can put the same
 //! key on its list. So the server could pass a letter off as another account's, and get the
-//! reply. libsignal prevents that for every [`Handshake`](EnvelopeKind::Handshake). It adds the
+//! reply. The accounts in the envelope prevent that, for every letter.
+//!
+//! libsignal prevents it too, but only for a [`Handshake`](EnvelopeKind::Handshake). It adds the
 //! account and device of both sides, and a relabelled envelope is
 //! [`Undecryptable`](ProtocolError::Undecryptable). It does so only for account ids that are
-//! UUIDs, so it gets them in that form.
-//!
-//! **A [`Message`](EnvelopeKind::Message) has no such protection.** The caller has to put both
-//! account ids into the letter, and [`SessionStorage::commit`] has to compare them with
-//! [`ReceivedLetter::from`] and its own account. If they differ, it fails, and nothing is saved.
+//! UUIDs, so it gets them in that form. A [`Message`](EnvelopeKind::Message) has no such
+//! protection from libsignal.
 //!
 //! ## What this doesn't protect
 //!
@@ -96,13 +126,15 @@
 //! 4. To send: fetch the recipient's device list and pass it to `update_devices`. For each
 //!    device on it where [`needs_bundle`](LetterSessions::needs_bundle) is true, fetch a
 //!    [`PrekeyBundle`] and call [`start_session`](LetterSessions::start_session). Then
-//!    [`encrypt`](LetterSessions::encrypt) once for all the devices.
+//!    [`encrypt`](LetterSessions::encrypt) once for all the devices, and send the body and the
+//!    envelopes together.
 //! 5. To receive: [`decrypt`](LetterSessions::decrypt), then acknowledge the envelope
 //!    to the server if that returned `Ok`, [`ProtocolError::AlreadyReceived`] or
 //!    [`ProtocolError::RemovedDevice`]. On [`ProtocolError::UnverifiedDevice`], which is
 //!    also what the first letter from someone new gives, fetch the sender's list, pass it to
 //!    `update_devices` and try again. If the error stays, don't acknowledge the envelope,
-//!    and don't show it or notify the user about it: its sender may be made up.
+//!    and don't show it or notify the user about it: its sender may be made up. The same goes for
+//!    [`ProtocolError::Mislabelled`] and [`ProtocolError::WrongBody`].
 //!
 //! The user's other Macs know a contact's account key only if it reaches them in the
 //! encrypted vault. Pass it to [`accept_account_key`](LetterSessions::accept_account_key)
@@ -121,6 +153,7 @@
 //! accepted them.
 
 mod devices;
+mod key;
 mod signal;
 mod storage;
 
@@ -278,8 +311,11 @@ pub trait LetterSessions {
         now: SystemTime,
     ) -> Result<Peer>;
 
-    /// Encrypts `letter` once for each device in `to`, in that order. If one of them
-    /// fails, nothing is saved or returned.
+    /// Encrypts `letter` once, with a new key, and that key for each device in `to`, in that
+    /// order. They have to be devices of one account. If one of them fails, nothing is saved or
+    /// returned.
+    ///
+    /// `id` is the letter's, the same in every attempt to send it.
     ///
     /// Fails with [`ProtocolError::UnverifiedDevice`] if one isn't on its account's newest
     /// list, even if there is a session with it. If the list has a new identity key for it,
@@ -288,12 +324,15 @@ pub trait LetterSessions {
         &self,
         storage: &mut dyn SessionStorage,
         to: &[DeviceAddress],
+        id: &[u8; 16],
         letter: &[u8],
         now: SystemTime,
-    ) -> Result<Vec<Envelope>>;
+    ) -> Result<EncryptedLetter>;
 
-    /// Decrypts an envelope and saves the letter with the new session state, in one
-    /// commit. On any error nothing is saved, so the envelope can be tried again.
+    /// Decrypts an envelope and the body that came with it, and saves the letter with the new
+    /// session state, in one commit. On any error nothing is saved, so the envelope can be tried
+    /// again. The crate documentation says what is checked. `body` is `None` if the server gave
+    /// none, as for a letter in an older format.
     ///
     /// Fails with [`ProtocolError::UnverifiedDevice`] if the sender was never on its
     /// account's list. If it was, and has been removed, the letter is read and marked, but
@@ -305,6 +344,7 @@ pub trait LetterSessions {
         &self,
         storage: &mut dyn SessionStorage,
         envelope: &Envelope,
+        body: Option<&[u8]>,
         now: SystemTime,
         longest_wait: Duration,
     ) -> Result<Received>;
@@ -418,11 +458,21 @@ pub struct PrekeyBundle {
     pub one_time_prekey: Option<Prekey>,
 }
 
-/// One letter encrypted for one device.
+/// A letter encrypted for some of an account's devices.
+#[derive(Clone, PartialEq, Eq)]
+pub struct EncryptedLetter {
+    /// The letter itself, the same for all of them.
+    pub body: Vec<u8>,
+    /// What opens it, for each device.
+    pub envelopes: Vec<Envelope>,
+}
+
+/// The key of one letter, encrypted for one device. Only the ciphertext is certain.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Envelope {
     pub from: DeviceAddress,
     pub to: DeviceAddress,
+    pub letter_id: [u8; 16],
     pub kind: EnvelopeKind,
     pub ciphertext: Vec<u8>,
 }
@@ -448,10 +498,9 @@ pub struct Peer {
 /// A decrypted letter.
 #[derive(Clone, PartialEq, Eq)]
 pub struct ReceivedLetter {
-    /// The device is certain, and the account only if the letter names it too. See the crate
-    /// documentation.
     pub from: DeviceAddress,
-    pub letter: Vec<u8>,
+    pub id: [u8; 16],
+    pub letter: Secret,
     /// The sender's account had removed this device when the letter was read. It may have
     /// been sent before that, or by whoever has the device now. Tell the reader, and save
     /// this with the letter.
@@ -573,6 +622,19 @@ pub enum ProtocolError {
     /// to another account than the envelope says.
     #[error("the letter can't be decrypted: {0}")]
     Undecryptable(String),
+    /// The sender's app is older than this one, and wrote a letter that can't be checked.
+    #[error("the letter has an older format")]
+    OldFormat,
+    /// The sender's app is newer than this one.
+    #[error("the letter has a newer format")]
+    NewFormat,
+    /// The sender's device encrypted this for another letter, or between other accounts or
+    /// devices than the envelope says.
+    #[error("the letter is another one than its envelope says")]
+    Mislabelled,
+    /// The letter's body is missing, or isn't the one that the sender encrypted.
+    #[error("the letter's body isn't the one that was sent")]
+    WrongBody,
     /// The state in storage is damaged.
     #[error("the session state is damaged: {0}")]
     Damaged(String),

@@ -1,47 +1,35 @@
-//! What is inside an encrypted letter.
+//! What is inside a letter's encrypted body.
 //!
 //! | Bytes | |
 //! |---|---|
-//! | 1 | Format: 2 |
-//! | 16 | Account id of the sender |
-//! | 16 | Account id of the recipient |
 //! | 4 | Length of the JSON, big-endian |
 //! | … | JSON of [`Contents`] |
 //! | … | Zeros up to [`padded_len`] |
 //!
 //! Fields may be added to the JSON, and older apps ignore them. A change that an older app
-//! must not ignore needs a new format byte: it then leaves the letter on the server until it is
-//! updated.
+//! must not ignore needs a new format in `rolltop-protocol`: it then leaves the letter on the
+//! server until it is updated.
 //!
-//! # The account ids
+//! The accounts aren't part of the JSON because that is made before the server has said which
+//! account the recipient has, and because records get their ids from it. `rolltop-protocol` sends
+//! them with the key, and checks them.
 //!
-//! The encryption proves which device a letter is from, but another account can put the same
-//! device key on its list. So the server could say that a letter is from someone else, and the
-//! reply would go there. [`unpack`] therefore needs to be told whom the letter should be from and
-//! to, and refuses it if it says something else.
-//!
-//! They aren't part of the JSON because that is made before the server has said which account the
-//! recipient has, and because records get their ids from it.
-//!
-//! Format 1 had no account ids. Such a letter could be from anyone, so it is refused too.
+//! In formats 1 and 2, all of this was encrypted for each Mac, after a format byte and, in format
+//! 2, the accounts. A letter in format 1 could be from anyone, and format 2 was never released.
 
 use rolltop_vault::MAX_NOTE_BYTES;
 use rolltop_wire::Name;
-use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::LetterId;
 use rolltop_wire::vault::Ciphertext;
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
 /// The format of the letters that this app writes, and the only one that it reads.
-pub(crate) const FORMAT: u8 = 2;
-const FORMAT_WITHOUT_ACCOUNTS: u8 = 1;
-const HEADER_LEN: usize = 1 + 2 * AccountId::LEN + 4;
+pub(crate) const FORMAT: u8 = rolltop_crypto::letter::LETTER_FORMAT;
 /// Letters up to about this many bytes all look the same.
 const MIN_PADDED_LEN: usize = 4096;
 
-/// What the sender wrote. The accounts are outside, see [`unpack`]. When it was sent is only the
-/// server's word.
+/// What the sender wrote. When it was sent is only the server's word.
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Contents {
     /// Random, so that two letters with the same text stay two.
@@ -54,20 +42,7 @@ pub(crate) struct Contents {
     pub body: String,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub(crate) enum ContentsError {
-    #[error("the letter is from a newer version of the app")]
-    TooNew,
-    /// It doesn't say which accounts it is from and to.
-    #[error("the letter is from an older version of the app")]
-    TooOld,
-    #[error("the letter is from or to another account than the server says")]
-    WrongAccount,
-    #[error("the letter is malformed")]
-    Malformed,
-}
-
-/// Rounds a length up, so that the size of an envelope says little about the letter. Above the
+/// Rounds a length up, so that the size of a body says little about the letter. Above the
 /// minimum, this keeps only the few highest bits of the length and adds at most 12% ("Padmé",
 /// from the PURBs paper by Nikitin and others).
 fn padded_len(len: usize) -> usize {
@@ -85,43 +60,21 @@ impl Contents {
 }
 
 /// Makes the plaintext to encrypt.
-pub(crate) fn pack(json: &[u8], from: &AccountId, to: &AccountId) -> Zeroizing<Vec<u8>> {
+pub(crate) fn pack(json: &[u8]) -> Zeroizing<Vec<u8>> {
     let len = u32::try_from(json.len()).expect("a letter is far smaller than 4 GB");
-    let padded = padded_len(HEADER_LEN + json.len());
+    let padded = padded_len(4 + json.len());
     let mut packed = Zeroizing::new(Vec::with_capacity(padded));
-    packed.push(FORMAT);
-    packed.extend(from.as_bytes());
-    packed.extend(to.as_bytes());
     packed.extend(len.to_be_bytes());
     packed.extend(json);
     packed.resize(padded, 0);
     packed
 }
 
-/// Reads a decrypted letter, if it is from and to these accounts. Returns its JSON, too.
-pub(crate) fn unpack<'a>(
-    packed: &'a [u8],
-    from: &AccountId,
-    to: &AccountId,
-) -> Result<(Contents, &'a [u8]), ContentsError> {
-    use ContentsError::{Malformed, TooNew, TooOld, WrongAccount};
-    let (&format, rest) = packed.split_first().ok_or(Malformed)?;
-    match format {
-        FORMAT => {}
-        FORMAT_WITHOUT_ACCOUNTS => return Err(TooOld),
-        0 => return Err(Malformed),
-        _ => return Err(TooNew),
-    }
-    let (written_from, rest) = rest.split_first_chunk().ok_or(Malformed)?;
-    let (written_to, rest) = rest.split_first_chunk().ok_or(Malformed)?;
-    if written_from != from.as_bytes() || written_to != to.as_bytes() {
-        return Err(WrongAccount);
-    }
-    let (len, rest) = rest.split_first_chunk::<4>().ok_or(Malformed)?;
-    let len = usize::try_from(u32::from_be_bytes(*len)).map_err(|_| Malformed)?;
-    let json = rest.get(..len).ok_or(Malformed)?;
-    let contents = serde_json::from_slice(json).map_err(|_| Malformed)?;
-    Ok((contents, json))
+/// Reads a decrypted letter. Returns its JSON, too. `None` if it is malformed.
+pub(crate) fn unpack(packed: &[u8]) -> Option<(Contents, &[u8])> {
+    let (len, rest) = packed.split_first_chunk::<4>()?;
+    let json = rest.get(..usize::try_from(u32::from_be_bytes(*len)).ok()?)?;
+    Some((serde_json::from_slice(json).ok()?, json))
 }
 
 /// What to show of the name in a letter, which its sender can set to anything: one line, or
@@ -157,7 +110,8 @@ fn is_direction_mark(c: char) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use rolltop_wire::letters::EnvelopeCiphertext;
+    use rolltop_crypto::letter::{LetterContext, seal_letter};
+    use rolltop_wire::letters::LetterBody;
 
     use super::*;
 
@@ -170,22 +124,13 @@ mod tests {
         }
     }
 
-    fn account(n: u8) -> AccountId {
-        AccountId::from_bytes([n; 16])
-    }
-
-    /// Reads a letter from account 1 to account 2.
-    fn open(packed: &[u8]) -> Result<(Contents, &[u8]), ContentsError> {
-        unpack(packed, &account(1), &account(2))
-    }
-
     #[test]
     fn packing_round_trips_and_hides_the_length() {
         let letter = contents();
         let json = letter.to_json();
-        let packed = pack(&json, &account(1), &account(2));
+        let packed = pack(&json);
         assert_eq!(packed.len(), MIN_PADDED_LEN);
-        let (read, read_json) = open(&packed).unwrap();
+        let (read, read_json) = unpack(&packed).unwrap();
         assert!(read == letter && read_json == json);
 
         for len in [
@@ -205,40 +150,29 @@ mod tests {
         }
         let sizes: std::collections::HashSet<_> = (0..1_000_000).map(padded_len).collect();
         assert!(sizes.len() < 200, "{}", sizes.len());
-        // Room for the handshake.
-        assert!(padded_len(Ciphertext::MAX_LEN) + 20_000 < EnvelopeCiphertext::MAX_LEN);
+
+        // The largest letter can be sent.
+        let largest = vec![0; padded_len(4 + Ciphertext::MAX_LEN)];
+        let context = LetterContext {
+            id: &[1; 16],
+            from: &[2; 16],
+            to: &[3; 16],
+        };
+        let (_, body) = seal_letter(context, &largest);
+        assert!(LetterBody::new(body).is_some());
     }
 
     #[test]
-    fn a_letter_opens_only_for_the_accounts_that_it_names() {
-        let packed = pack(&contents().to_json(), &account(1), &account(2));
-        assert!(open(&packed).is_ok());
-        for (from, to) in [(3, 2), (1, 3), (2, 1), (1, 1), (2, 2)] {
-            let error = unpack(&packed, &account(from), &account(to)).err();
-            assert_eq!(error, Some(ContentsError::WrongAccount), "{from} {to}");
-        }
-        // Even if the rest makes no sense.
-        let error = open(&pack(b"{", &account(3), &account(2))).err();
-        assert_eq!(error, Some(ContentsError::WrongAccount));
-    }
-
-    #[test]
-    fn another_format_is_told_apart_from_damage() {
-        let packed = pack(&contents().to_json(), &account(1), &account(2));
-        for (format, error) in [(3, ContentsError::TooNew), (1, ContentsError::TooOld)] {
-            let mut other = packed.clone();
-            other[0] = format;
-            assert_eq!(open(&other).err(), Some(error));
-        }
+    fn a_malformed_letter_is_refused() {
+        let packed = pack(&contents().to_json());
         let mut too_long = packed.clone();
-        too_long[HEADER_LEN - 4] = 1;
-        for bad in [&[][..], &[0; 100], &[2, 1, 1], &too_long, &packed[..40]] {
-            assert_eq!(open(bad).err(), Some(ContentsError::Malformed));
+        too_long[0] = 1;
+        for bad in [&[][..], &[0; 100], &[0, 0, 1], &too_long, &packed[..40]] {
+            assert!(unpack(bad).is_none());
         }
         // A newer app can add fields.
         let json = br#"{"id":"AQEBAQEBAQEBAQEBAQEBAQ","name":"n","title":"t","body":"b","new":1}"#;
-        let packed = pack(json, &account(1), &account(2));
-        assert_eq!(open(&packed).unwrap().0.body, "b");
+        assert_eq!(unpack(&pack(json)).unwrap().0.body, "b");
     }
 
     #[test]

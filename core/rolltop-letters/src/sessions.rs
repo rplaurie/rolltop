@@ -14,12 +14,11 @@ use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::PublicKey;
 
 use crate::Error;
-use crate::contents::{ContentsError, fits_in_a_record, name_to_show, unpack};
+use crate::contents::{fits_in_a_record, name_to_show, unpack};
 
 /// One account's sessions, in a vault that is locked meanwhile.
 pub(crate) struct Sessions<'a> {
     pub vault: &'a mut Vault,
-    me: AccountId,
     /// In front of every name, so that another account on this Mac has its own.
     prefix: String,
     /// When the letter that is being decrypted was sent.
@@ -37,7 +36,6 @@ impl<'a> Sessions<'a> {
     pub fn new(vault: &'a mut Vault, account: &AccountId) -> Self {
         Self {
             vault,
-            me: account.clone(),
             prefix: prefix_of(account),
             sent_at: SystemTime::UNIX_EPOCH,
             saved: None,
@@ -61,24 +59,21 @@ impl<'a> Sessions<'a> {
             .ok_or_else(|| ProtocolError::Damaged("the account key is missing".into()))
     }
 
-    /// The records that save a letter. `None` if it is malformed, which nothing can change.
-    ///
-    /// Fails if this account isn't the one that it was written to, or the sender's not the one
-    /// that wrote it. The error stops the commit, so nothing at all is saved.
+    /// The records that save a letter. `None` if it is malformed, which nothing can change:
+    /// `rolltop-protocol` has checked that this is what the sender's Mac encrypted.
     fn unpacked(
         &self,
         received: &ReceivedLetter,
     ) -> Result<Option<(NewLetter, NewContact)>, StorageError> {
         let account = AccountId::from_text(received.from.account())
             .ok_or("the sender's account id is malformed")?;
-        let (contents, json) = match unpack(&received.letter, &account, &self.me) {
-            Ok(unpacked) => unpacked,
-            Err(ContentsError::Malformed) => return Ok(None),
-            // The letter stays as it was: an updated app can read one that is too new, and the
-            // server may still say whom it is really from.
-            Err(error) => return Err(error.into()),
+        let Some((contents, json)) = unpack(&received.letter) else {
+            return Ok(None);
         };
-        if !fits_in_a_record(&contents.title, &contents.body, json.len()) {
+        // The id decides which letters are the same, so it has to be the one that was checked.
+        if *contents.id.as_bytes() != received.id
+            || !fits_in_a_record(&contents.title, &contents.body, json.len())
+        {
             return Ok(None);
         }
         let name = name_to_show(&contents.name);
@@ -141,14 +136,6 @@ impl SessionStorage for Sessions<'_> {
 
 pub(crate) fn public_key(key: &AccountKey) -> PublicKey {
     PublicKey::new(key.as_bytes().to_vec()).expect("an account key has 33 bytes")
-}
-
-/// Why a letter that was decrypted wasn't saved, if that is because of what is in it.
-pub(crate) fn contents_error(error: &ProtocolError) -> Option<ContentsError> {
-    match error {
-        ProtocolError::Storage(e) => e.downcast_ref().copied(),
-        _ => None,
-    }
 }
 
 impl From<ProtocolError> for Error {

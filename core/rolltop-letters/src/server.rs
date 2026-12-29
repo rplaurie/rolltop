@@ -5,7 +5,6 @@ use rolltop_protocol as protocol;
 use rolltop_protocol::{DeviceAddress, IdentityKey, ProtocolError, SignedDeviceList};
 use rolltop_sync::SignedInServer;
 use rolltop_wire::account::AccountId;
-use rolltop_wire::letters as wire;
 use rolltop_wire::letters::*;
 
 /// The requests for letters, for one session.
@@ -118,15 +117,15 @@ pub(crate) fn bundle(bundle: PrekeyBundle, identity_key: IdentityKey) -> protoco
     }
 }
 
-/// `None` if a letter came out too large to send, which `write` prevents.
-pub(crate) fn envelope(envelope: protocol::Envelope) -> Option<wire::Envelope> {
-    Some(wire::Envelope {
+/// `None` if it is longer than any that this version of libsignal makes.
+pub(crate) fn key(envelope: protocol::Envelope) -> Option<KeyEnvelope> {
+    Some(KeyEnvelope {
         device: envelope.to.device(),
         kind: match envelope.kind {
             protocol::EnvelopeKind::Handshake => EnvelopeKind::Handshake,
             protocol::EnvelopeKind::Message => EnvelopeKind::Message,
         },
-        ciphertext: EnvelopeCiphertext::new(envelope.ciphertext)?,
+        ciphertext: KeyCiphertext::new(envelope.ciphertext)?,
     })
 }
 
@@ -137,6 +136,7 @@ pub(crate) fn waiting(
     Ok(protocol::Envelope {
         from: address(&letter.from, letter.from_device)?,
         to,
+        letter_id: *letter.letter_id.as_bytes(),
         kind: match letter.kind {
             EnvelopeKind::Handshake => protocol::EnvelopeKind::Handshake,
             EnvelopeKind::Message => protocol::EnvelopeKind::Message,

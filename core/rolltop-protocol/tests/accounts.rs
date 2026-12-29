@@ -77,13 +77,36 @@ fn a_first_letter_cannot_be_brought_to_another_account() {
     SignalSessions
         .start_session(&mut ada.storage, &to, &ben.bundle(), NOW)
         .unwrap();
-    let mut envelopes = SignalSessions
-        .encrypt(&mut ada.storage, &[to], b"not for Ben", NOW)
-        .unwrap();
+    let mut envelopes = encrypt(&mut ada.storage, &[to], b"not for Ben", NOW).unwrap();
 
     envelopes[0].to = ben.address.clone();
     ben.learn(&ada.account.list()).unwrap();
     assert_refused(&mut ben, &envelopes[0]);
+}
+
+/// In a session, libsignal binds no accounts, so only the ones in the envelope stand in the way
+/// if a made-up device ever gets the session of the real one.
+#[test]
+fn a_later_letter_cannot_be_passed_off_as_another_accounts() {
+    let (mut ada, mut ben) = connected();
+    let _servers_own = Mac::new(MAL, 1, 5);
+    list_key_of(&ada, &account(MAL), 2);
+    ben.learn(&account(MAL).list()).unwrap();
+    let session = |device, account| RecordName::from_stored(format!("session/{device}/{account}"));
+    let real = ben.storage.records[&session(1, ADA)].clone();
+    ben.storage.records.insert(session(2, MAL), real);
+
+    let letter = ada.encrypt(&ben, "from Ada").unwrap();
+    assert_eq!(letter.kind, EnvelopeKind::Message);
+    let relabelled = Envelope {
+        from: address(MAL, 2),
+        ..letter.clone()
+    };
+    let before = ben.storage.records.clone();
+    let error = ben.decrypt_only(&relabelled, NOW).unwrap_err();
+    assert!(matches!(error, ProtocolError::Mislabelled), "{error}");
+    assert!(ben.storage.records == before);
+    assert_eq!(ben.decrypt(&letter).unwrap(), "from Ada");
 }
 
 /// Whether a message has libsignal's `addresses`, field 6 of `SignalMessage` in its `wire.proto`.

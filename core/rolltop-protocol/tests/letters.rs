@@ -18,7 +18,7 @@ fn two_devices_write_back_and_forth() {
     assert_eq!(first.kind, EnvelopeKind::Handshake);
     ben.learn(&ada.account.list()).unwrap();
     let received = ben.decrypt_only(&first, NOW).unwrap();
-    assert_eq!(received.letter.letter, b"Dear Ben");
+    assert_eq!(**received.letter.letter, *b"Dear Ben");
     assert_eq!(received.sender.identity_key, ada.identity.identity_key);
     assert!(received.sender.first_seen);
 
@@ -35,7 +35,10 @@ fn two_devices_write_back_and_forth() {
         let letter = ada.encrypt(&ben, &format!("letter {round}")).unwrap();
         assert_eq!(letter.kind, EnvelopeKind::Message);
         let received = ben.decrypt_only(&letter, NOW).unwrap();
-        assert_eq!(received.letter.letter, format!("letter {round}").as_bytes());
+        assert_eq!(
+            **received.letter.letter,
+            *format!("letter {round}").as_bytes()
+        );
         assert!(!received.sender.first_seen);
     }
 }
@@ -49,14 +52,14 @@ fn a_letter_is_encrypted_for_each_of_the_recipients_devices() {
     ada.start_session(&mut desktop).unwrap();
 
     let to = [laptop.address.clone(), desktop.address.clone()];
-    let envelopes = SignalSessions
-        .encrypt(&mut ada.storage, &to, b"Dear Ben", NOW)
-        .unwrap();
+    let envelopes = encrypt(&mut ada.storage, &to, b"Dear Ben", NOW).unwrap();
 
     assert_eq!(envelopes.len(), 2);
     assert_eq!(envelopes[0].to, laptop.address);
     assert_eq!(envelopes[1].to, desktop.address);
     assert_ne!(envelopes[0].ciphertext, envelopes[1].ciphertext);
+    // One letter for both, of which each gets the key.
+    assert_eq!(envelopes[0].letter_id, envelopes[1].letter_id);
     assert_eq!(laptop.decrypt(&envelopes[0]).unwrap(), "Dear Ben");
     assert_eq!(desktop.decrypt(&envelopes[1]).unwrap(), "Dear Ben");
 
@@ -92,9 +95,7 @@ fn encrypting_saves_nothing_if_one_device_has_no_session() {
     let to = [ben.address.clone(), stranger.clone()];
     let before = ada.storage.records.clone();
 
-    let error = SignalSessions
-        .encrypt(&mut ada.storage, &to, b"Dear Ben", NOW)
-        .unwrap_err();
+    let error = encrypt(&mut ada.storage, &to, b"Dear Ben", NOW).unwrap_err();
 
     assert!(matches!(error, ProtocolError::NoSession(to) if to == stranger));
     assert!(ada.storage.records == before);
@@ -407,9 +408,7 @@ fn a_crash_while_receiving_does_not_lose_the_letter() {
             storage: &mut ben.storage,
             after_saving: false,
         };
-        let error = SignalSessions
-            .decrypt(&mut crash, &envelope, NOW, LONGEST_WAIT)
-            .unwrap_err();
+        let error = decrypt(&mut crash, &envelope, NOW).unwrap_err();
         assert!(matches!(error, ProtocolError::Storage(_)), "{error}");
         assert!(ben.storage.records == before);
         assert_eq!(ben.decrypt(&envelope).unwrap(), letter);
@@ -424,9 +423,7 @@ fn a_crash_after_receiving_does_not_save_the_letter_twice() {
         storage: &mut ben.storage,
         after_saving: true,
     };
-    SignalSessions
-        .decrypt(&mut crash, &envelope, NOW, LONGEST_WAIT)
-        .unwrap_err();
+    decrypt(&mut crash, &envelope, NOW).unwrap_err();
 
     // The server sends it again, since it wasn't acknowledged.
     let error = ben.decrypt(&envelope).unwrap_err();
@@ -461,9 +458,7 @@ fn the_letter_and_the_session_are_in_one_commit() {
     let (mut ada, ben) = connected();
     let envelope = ada.encrypt(&ben, "together").unwrap();
     let mut storage = Counting(ben.storage, Vec::new());
-    SignalSessions
-        .decrypt(&mut storage, &envelope, NOW, LONGEST_WAIT)
-        .unwrap();
+    decrypt(&mut storage, &envelope, NOW).unwrap();
     assert_eq!(storage.1, [(true, true)]);
 }
 
@@ -497,6 +492,104 @@ fn a_damaged_envelope_changes_nothing() {
 }
 
 #[test]
+fn an_envelope_has_the_same_length_for_every_letter() {
+    let (mut ada, ben) = connected();
+    let lengths = [1, 5_000, 1_000_000].map(|len| {
+        let envelope = ada.encrypt(&ben, &"x".repeat(len)).unwrap();
+        assert!(body(&envelope).len() > len);
+        envelope.ciphertext.len()
+    });
+    assert_eq!(lengths, [lengths[0]; 3]);
+    assert!(lengths[0] < 300, "{lengths:?}");
+}
+
+#[test]
+fn one_letter_goes_to_one_account() {
+    let (mut ada, ben) = connected();
+    let mut cat = Mac::new(CAT, 1, 1);
+    ada.start_session(&mut cat).unwrap();
+    let before = ada.storage.records.clone();
+    for to in [vec![], vec![ben.address, cat.address]] {
+        let error = encrypt(&mut ada.storage, &to, b"Dear both", NOW).unwrap_err();
+        assert!(matches!(error, ProtocolError::InvalidAddress), "{error}");
+    }
+    assert!(ada.storage.records == before);
+}
+
+/// What a server can do with two letters of one sender: change the body, the envelope or the
+/// name of one, or give those of the other.
+#[test]
+fn a_letter_whose_parts_do_not_belong_together_changes_nothing() {
+    let (mut ada, mut ben) = connected();
+    let mut cat = Mac::new(CAT, 1, 0);
+    cat.start_session(&mut ben).unwrap();
+    ben.learn(&cat.account.list()).unwrap();
+
+    for sender in [&mut ada, &mut cat] {
+        let one = sender.encrypt(&ben, "number one").unwrap();
+        let two = sender.encrypt(&ben, "number two").unwrap();
+        let (body_one, body_two) = (body(&one), body(&two));
+        let before = ben.storage.records.clone();
+        let inbox = ben.inbox().len();
+        let mut refuse = |envelope: &Envelope, body: Option<&[u8]>| {
+            let error = SignalSessions
+                .decrypt(&mut ben.storage, envelope, body, NOW, LONGEST_WAIT)
+                .unwrap_err();
+            assert!(ben.storage.records == before);
+            assert_eq!(ben.storage.letters.len(), inbox);
+            error
+        };
+
+        let mut damaged = body_one.clone();
+        *damaged.last_mut().unwrap() ^= 1;
+        let cut = &body_one[..body_one.len() - 1];
+        for body in [
+            None,
+            Some(&body_two[..]),
+            Some(&damaged),
+            Some(cut),
+            Some(&[]),
+        ] {
+            let error = refuse(&one, body);
+            assert!(matches!(error, ProtocolError::WrongBody), "{error}");
+        }
+        // The other letter, with or without its own body, under this one's name.
+        let renamed = Envelope {
+            letter_id: one.letter_id,
+            ..two.clone()
+        };
+        for body in [&body_one, &body_two] {
+            let error = refuse(&renamed, Some(body));
+            assert!(matches!(error, ProtocolError::Mislabelled), "{error}");
+        }
+
+        // All of it can still be read, also in the other order.
+        assert_eq!(ben.decrypt(&two).unwrap(), "number two");
+        assert_eq!(ben.decrypt(&one).unwrap(), "number one");
+    }
+}
+
+#[test]
+fn encrypting_a_letter_again_uses_another_key() {
+    let (mut ada, mut ben) = connected();
+    let to = [ben.address.clone()];
+    let mut again = || {
+        SignalSessions
+            .encrypt(&mut ada.storage, &to, &[7; 16], b"Dear Ben", NOW)
+            .unwrap()
+    };
+    let (first, second) = (again(), again());
+    assert_ne!(first.body, second.body);
+    // So a key opens only the body that it was sent with.
+    let mut open = |envelope: &Envelope, body: &[u8]| {
+        SignalSessions.decrypt(&mut ben.storage, envelope, Some(body), NOW, LONGEST_WAIT)
+    };
+    let error = open(&second.envelopes[0], &first.body).unwrap_err();
+    assert!(matches!(error, ProtocolError::WrongBody), "{error}");
+    open(&second.envelopes[0], &second.body).unwrap();
+}
+
+#[test]
 fn a_letter_for_a_lost_session_is_reported() {
     let (mut ada, ben) = connected();
     let envelope = ada.encrypt(&ben, "who?").unwrap();
@@ -523,9 +616,7 @@ fn a_session_without_an_answer_expires() {
     assert!(!needs_bundle(&ada, days(30)));
     assert!(needs_bundle(&ada, days(32)));
     let to = [ben.address.clone()];
-    let error = SignalSessions
-        .encrypt(&mut ada.storage, &to, b"hello?", days(32))
-        .unwrap_err();
+    let error = encrypt(&mut ada.storage, &to, b"hello?", days(32)).unwrap_err();
     assert!(matches!(error, ProtocolError::NoSession(_)), "{error}");
 }
 
@@ -621,7 +712,8 @@ fn device_addresses_are_checked() {
 fn a_letter_does_not_show_in_debug_output() {
     let letter = ReceivedLetter {
         from: address(ADA, 1),
-        letter: b"secret".to_vec(),
+        id: [7; 16],
+        letter: b"secret".to_vec().into(),
         from_removed_device: false,
     };
     let debug = format!("{letter:?}");

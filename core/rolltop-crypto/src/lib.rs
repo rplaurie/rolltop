@@ -7,12 +7,14 @@
 //! - **Records** (notes and folders) are sealed under the vault key by
 //!   [`seal_record`]. The record id and version are associated data, so a
 //!   ciphertext only opens as the record and version it was sealed for.
+//! - **Letters** are sealed once, each under a key of its own. See [`letter`].
 //! - **An account's keys** are described in [`account`], which also documents the
 //!   wrapped blobs, and in [`recovery`].
 //! - **The local lock**, which keeps the vault key on a Mac under the password, is
 //!   described in [`lock`].
 
 pub mod account;
+pub mod letter;
 pub mod lock;
 pub mod recovery;
 

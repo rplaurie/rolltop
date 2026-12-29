@@ -8,8 +8,8 @@ use rolltop_wire::letters::*;
 use crate::transport::Limits;
 use crate::{Client, Result};
 
-/// A letter to eight devices is up to 16 MB, and a page of letters 4 MB. That takes a slow
-/// connection minutes.
+/// A letter is up to 2 MB, however many devices it is for, and a page of letters 4 MB. That takes
+/// a slow connection minutes.
 const LIMITS: Limits = Limits {
     time: Duration::from_secs(300),
     answer: (MAX_RECEIVED_BYTES / 3 * 4 + MAX_RECEIVED_LETTERS * 512) as u64,

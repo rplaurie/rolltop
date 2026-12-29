@@ -88,6 +88,8 @@ pub struct World {
     pub deliveries: usize,
     /// Makes requests with this name fail with `RateLimited`.
     pub is_limited: Option<&'static str>,
+    /// Every request to send a letter, also those that were refused.
+    pub sent: Vec<SendRequest>,
     /// Device lists to show instead of the real ones.
     pub lies: HashMap<AccountId, DeviceList>,
     pub requests: Vec<&'static str>,
@@ -443,6 +445,7 @@ impl Server for Session<'_> {
     fn send(&self, request: &SendRequest) -> ClientResult<SendResponse> {
         self.request("send", |world| {
             assert!(request.is_valid());
+            world.sent.push(request.clone());
             let from_device = world.accounts[&self.account].listed_device(self.number)?;
             let Some(to) = world.accounts.get(&request.to) else {
                 return Ok(SendResponse::NoRecipient);
@@ -460,7 +463,7 @@ impl Server for Session<'_> {
                 return Ok(SendResponse::DevicesChanged { device_list });
             }
             let listed: HashSet<_> = list.devices.iter().map(|(number, _)| *number).collect();
-            let devices: HashSet<_> = request.envelopes.iter().map(|e| e.device).collect();
+            let devices: HashSet<_> = request.keys.iter().map(|key| key.device).collect();
             if listed != devices {
                 return invalid();
             }
@@ -469,7 +472,7 @@ impl Server for Session<'_> {
             }
             world.accepted.insert(id);
             world.deliveries += 1;
-            for envelope in &request.envelopes {
+            for key in &request.keys {
                 world.last_id += 1;
                 let letter = WaitingLetter {
                     id: world.last_id,
@@ -477,10 +480,11 @@ impl Server for Session<'_> {
                     from: self.account.clone(),
                     from_device,
                     sent_at: 1_800_000_000,
-                    kind: envelope.kind,
-                    ciphertext: envelope.ciphertext.clone(),
+                    kind: key.kind,
+                    ciphertext: key.ciphertext.clone().into(),
+                    body: Some(request.body.clone()),
                 };
-                world.queue(&request.to, envelope.device).push(letter);
+                world.queue(&request.to, key.device).push(letter);
             }
             Ok(SendResponse::Accepted)
         })

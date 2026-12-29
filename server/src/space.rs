@@ -85,8 +85,8 @@ const GROWTH_BY_NETWORK: ByteLimit = ByteLimit::new("growth by network", 50_000_
 /// The mailboxes' storage is shared as well: on the free plan, all of them together have
 /// 5 GB. A letter can stay there for 90 days.
 const LETTERS_BY_NETWORK: ByteLimit = ByteLimit::new("letters by network", 50_000_000, DAY);
-/// What an account can send in letters a day, on top of its quota. With this, the longest
-/// letter to someone with 8 Macs goes out on the first day.
+/// What an account can send in letters a day, on top of its quota. With this, a few of the
+/// longest letters go out on the first day, to any number of Macs.
 const EXTRA_FOR_LETTERS: u64 = 10_000_000;
 
 fn days(age: u64) -> u64 {
@@ -169,7 +169,8 @@ impl Server {
         Ok(())
     }
 
-    /// Counts a letter that takes `bytes` in the recipient's mailbox. The answer gives them
+    /// Counts a letter that takes `bytes` in the recipient's mailbox: its body once, and each
+    /// device's envelope. The answer gives them
     /// back, if the letter isn't queued.
     pub async fn count_letter(
         &self,
@@ -221,7 +222,7 @@ impl CurrentSession {
 
 #[cfg(test)]
 mod tests {
-    use rolltop_wire::letters::{EnvelopeCiphertext, MAX_DEVICES};
+    use rolltop_wire::letters::{KeyCiphertext, LetterBody, MAX_DEVICES};
     use rolltop_wire::vault::{MAX_BATCH_BYTES, MAX_PUSH_RECORDS, STORED_OVERHEAD};
 
     use super::*;
@@ -264,7 +265,7 @@ mod tests {
     fn the_largest_push_and_letter_are_within_every_limit() {
         let push = (MAX_BATCH_BYTES + MAX_PUSH_RECORDS * STORED_OVERHEAD) as u64;
         assert!(PUSHED_BY_ACCOUNT.allows(push) && GROWTH_BY_NETWORK.allows(push));
-        let letter = (MAX_DEVICES * EnvelopeCiphertext::MAX_LEN) as u64;
+        let letter = (LetterBody::MAX_LEN + MAX_DEVICES * KeyCiphertext::MAX_LEN) as u64;
         let by_account = ByteLimit::new("", quota(0) + EXTRA_FOR_LETTERS, DAY);
         assert!(by_account.allows(letter) && LETTERS_BY_NETWORK.allows(letter));
     }

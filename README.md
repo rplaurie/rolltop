@@ -371,7 +371,9 @@ The Rust core sends and receives letters. [`LettersModel`](app/Sources/RolltopNo
 
 A Mac's private letter keys, its sessions and letters that haven't been sent are in a table of the vault that never syncs. They belong to one account: signing out keeps them, and another account on the same Mac gets its own. A Mac asks for the password once to turn on letters, which signing up or in already covers until the app quits.
 
-[`rolltop_letters`](core/rolltop-letters/src/lib.rs) documents what a letter contains, what happens after a lost connection, and the limits. To try it with several accounts, run `scripts/test-server.sh`.
+A letter is encrypted once, with a random key of its own, and the server stores it once. Each of the recipient's Macs gets that key through its own Signal session, with a hash that ties it to exactly this letter. The server deletes the letter when the last of them has it, or after 90 days. [`rolltop_wire`](core/rolltop-wire/src/lib.rs) has the format and what a Mac checks before it saves anything.
+
+[`rolltop_letters`](core/rolltop-letters/src/lib.rs) documents what a letter contains, what happens after a lost connection, what a letter costs, and the limits. To try it with several accounts, run `scripts/test-server.sh`.
 
 ## Export
 

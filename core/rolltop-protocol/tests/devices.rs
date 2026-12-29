@@ -85,7 +85,7 @@ fn nothing_is_encrypted_to_a_device_that_is_not_signed() {
     // Not even together with a real one.
     let to = [ben.address.clone(), fake.address.clone()];
     let error = refused(&mut ada, |ada| {
-        SignalSessions.encrypt(&mut ada.storage, &to, b"for Ben only", NOW)
+        encrypt(&mut ada.storage, &to, b"for Ben only", NOW)
     });
     assert_unverified(error, &fake);
 }
@@ -335,7 +335,7 @@ fn a_letter_from_a_new_device_is_read_once_its_list_is_known() {
     assert_unverified(error, &desktop);
     ada.learn(&desktop.account.list()).unwrap();
     let received = ada.decrypt_only(&letter, NOW).unwrap();
-    assert_eq!(received.letter.letter, b"from my new Mac");
+    assert_eq!(**received.letter.letter, *b"from my new Mac");
     assert!(!received.letter.from_removed_device);
 }
 

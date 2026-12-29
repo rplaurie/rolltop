@@ -210,7 +210,8 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
         is_good.then_some(envelopes)
     }
 
-    /// Encrypts a letter for each of the recipient's Macs and saves the envelopes.
+    /// Encrypts a letter, and its key for each of the recipient's Macs, and saves the request.
+    /// The key is a new one each time, so a letter that is made again never shares one.
     fn make_envelopes(
         &mut self,
         id: &LetterId,
@@ -266,7 +267,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
             }
         }
 
-        let plaintext = pack(entry.contents.as_bytes(), self.me(), to);
+        let plaintext = pack(entry.contents.as_bytes());
         let result = self.with(|vault| {
             let mut sessions = Sessions::new(vault, self.me());
             let made = (|| {
@@ -281,22 +282,24 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
                 let devices = list.devices().iter();
                 let addresses = devices.map(|listed| server::address(to, listed.device));
                 let addresses = addresses.collect::<rolltop_protocol::Result<Vec<_>>>()?;
-                SignalSessions.encrypt(&mut sessions, &addresses, &plaintext, now)
+                SignalSessions.encrypt(&mut sessions, &addresses, id.as_bytes(), &plaintext, now)
             })();
-            let envelopes = match made {
-                Ok(envelopes) => envelopes,
+            let encrypted = match made {
+                Ok(encrypted) => encrypted,
                 Err(ProtocolError::IdentityChanged(_)) => {
                     trust::device_changed(vault, self.me(), to)?;
                     return Ok(Err(Attempt::Stays(Status::KeyChanged)));
                 }
                 Err(error) => return Err(error.into()),
             };
-            let envelopes: Option<Vec<_>> = envelopes.into_iter().map(server::envelope).collect();
+            let keys: Option<Vec<_>> = encrypted.envelopes.into_iter().map(server::key).collect();
             let request = SendRequest {
                 letter_id: id.clone(),
                 to: to.clone(),
                 list_version: list.version(),
-                envelopes: envelopes.ok_or(Error::TooLarge)?,
+                // `write` prevents that it is too large.
+                body: LetterBody::new(encrypted.body).ok_or(Error::TooLarge)?,
+                keys: keys.ok_or(Error::UnexpectedAnswer)?,
             };
             let made = Envelopes {
                 made_at: seconds(now),

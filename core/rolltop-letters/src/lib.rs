@@ -17,8 +17,8 @@
 //! | This Mac's private keys, its sessions, device lists | `local_items` of the vault, encrypted | Never |
 //! | Letters that haven't been sent | The same | Only once they are in Sent |
 //!
-//! Each of the user's Macs has keys of its own and gets its own copy of a letter. The record's
-//! id is computed from what the sender encrypted, with a random id in it, so the copies become
+//! A letter is encrypted once, with a key of its own, and each of the recipient's Macs gets that
+//! key through its own session. So each saves the letter by itself. The record's id is computed from what the sender encrypted, with a random id in it, so the copies become
 //! one record. The copy in Sent reaches the other Macs only by syncing.
 //!
 //! What is local belongs to an account as well as to a Mac:
@@ -37,19 +37,21 @@
 //!
 //! # What a letter says
 //!
-//! The account that it is from and the one that it is to, the title, the Markdown, the writer's
-//! name and a random id. Not the writer's address: a reply goes to the account. It is padded, so
-//! its size says little about its length.
+//! The title, the Markdown, the writer's name and a random id. Not the writer's address: a reply
+//! goes to the account. It is padded, so its size says little about its length.
 //!
-//! The server says whom a letter is from, but it has to be the account that is in the letter.
-//! Otherwise the server could make someone answer the wrong person. Such a letter isn't shown and
-//! nothing of it is saved. It stays on the server and counts as [`Report::unverified`], and those
-//! after it arrive as usual.
+//! What a Mac gets through its session says which letter the key is for: its id, the account and
+//! the device that it is from and to, and a hash of all that was encrypted. The server says these
+//! too, and has to say the same. Otherwise it could make someone answer the wrong person, or give
+//! them one letter for another. Such a letter isn't shown and nothing of it is saved. It stays on
+//! the server and counts as [`Report::unverified`], or as [`Report::unreadable`] if what was
+//! encrypted is missing or another. Those after it arrive as usual. The documentation of
+//! `rolltop-wire` has the format and the order of the checks.
 //!
-//! Versions of the app from before this wrote letters without the two accounts. They can't be
-//! told from forged ones, so they aren't shown either: see [`Report::too_old`]. The sender has to
-//! update the app and send them again. In turn, those versions leave the letters of this one on
-//! the server until they are updated.
+//! The first versions of the app wrote letters without the two accounts. They can't be told from
+//! forged ones, so they aren't shown either: see [`Report::too_old`]. The sender has to update the
+//! app and send them again. In turn, those versions leave the letters of this one on the server
+//! until they are updated.
 //!
 //! The name is what the writer calls themselves. Nobody checks it. A name that the user typed
 //! themselves, with the right address, isn't replaced by it.
@@ -59,10 +61,26 @@
 //! - **Receiving.** One commit saves the letter and uses up the key that read it. Only then
 //!   is it acknowledged. If the app stops in between, the letter comes again, and its session
 //!   knows it.
-//! - **Sending.** The envelopes are saved before the server first sees them, and are sent
-//!   again as they are until there is an answer. The server accepts a letter id once. If the
-//!   recipient's Macs change, there are new envelopes with the same id. When it is accepted,
-//!   one commit moves the letter from the outbox to Sent.
+//! - **Sending.** The finished request is saved before the server first sees it, and is sent
+//!   again as it is until there is an answer. The server accepts a letter id once. If the
+//!   recipient's Macs change, the letter is encrypted again with another key, under the same id.
+//!   When it is accepted, one commit moves the letter from the outbox to Sent.
+//!
+//! # What a letter costs
+//!
+//! Bytes in the first letter to someone, which starts a session with each Mac. In brackets, what
+//! it was when the whole letter was encrypted for each Mac:
+//!
+//! | The recipient's Macs | Text | Uploaded | Stored on the server |
+//! |---|---|---|---|
+//! | 1 | 500 bytes | 8,216 (8,007) | 6,048 (5,895) |
+//! | 2 | 500 bytes | 10,812 (15,915) | 7,959 (11,790) |
+//! | 8 | 500 bytes | 26,388 (63,363) | 19,425 (47,160) |
+//! | 1 | 1 MB | 1,444,547 (1,444,341) | 1,083,296 (1,083,145) |
+//! | 2 | 1 MB | 1,447,143 (2,888,583) | 1,085,207 (2,166,290) |
+//! | 8 | 1 MB | 1,462,719 (11,554,035) | 1,096,673 (8,665,160) |
+//!
+//! `tests/server.rs` prints them. Each Mac still downloads the whole letter.
 //!
 //! # Limits
 //!
@@ -71,6 +89,8 @@
 //!   then lost to one of them. Nothing notices that yet.
 //! - The first letter to or from someone trusts the server for their account key. See
 //!   `rolltop-protocol`. There is no way yet to compare keys outside Rolltop.
+//! - The server sees who writes to whom and when, how many Macs they have, and about how long a
+//!   letter is.
 //! - If all eight places on the list are taken, only a Mac that is on it can free one.
 
 mod contents;

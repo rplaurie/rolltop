@@ -2,8 +2,9 @@
 //!
 //! A letter is here from the moment the user sends it until the server has accepted it. Then
 //! one commit removes it and saves the copy in Sent, so it is always in exactly one place.
-//! The finished envelopes are saved before the server first sees them. Until it says what
-//! became of them, they are sent again as they are.
+//! The finished request is saved before the server first sees it, with the letter encrypted and
+//! its key only in the envelopes. Until the server says what became of it, it is sent again as it
+//! is.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -115,7 +116,7 @@ impl Entry {
 #[derive(Serialize, Deserialize)]
 pub(crate) struct Envelopes {
     pub made_at: u64,
-    /// The format of the letter in them. 0 stands for the first one, which wasn't noted.
+    /// The format of the letter. 0 stands for the first one, which wasn't noted.
     #[serde(default)]
     pub format: u8,
     pub request: SendRequest,
@@ -175,7 +176,8 @@ pub(crate) fn load(vault: &Vault, me: &AccountId, id: &LetterId) -> Result<Optio
     entry.transpose()
 }
 
-/// `None` if there are none, or if they can't be read and have to be made again.
+/// `None` if there are none, or if they can't be read and have to be made again. That goes for
+/// those of an older app too, which had the letter in each envelope.
 pub(crate) fn load_envelopes(vault: &Vault, me: &AccountId, id: &LetterId) -> Option<Envelopes> {
     let stored = vault.local_item(Area::Envelopes, &name_of(me, id)).ok()??;
     serde_json::from_slice(&stored).ok()

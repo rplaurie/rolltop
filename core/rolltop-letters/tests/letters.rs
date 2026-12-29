@@ -2,13 +2,17 @@
 
 mod common;
 
+use std::mem::swap;
+
 use common::*;
 use rolltop_letters::{Error, Status, To};
 use rolltop_protocol::{AccountIdentity, ListedDevice, SignalSessions, SignedDeviceList};
 use rolltop_vault::VaultKey;
-use rolltop_vault::local::Area;
+use rolltop_vault::local::{Area, Change, Commit};
 use rolltop_vault::mail::Mailbox;
-use rolltop_wire::letters::{DeviceList, EnvelopeCiphertext};
+use rolltop_wire::letters::{
+    DeviceList, EnvelopeCiphertext, EnvelopeKind, LetterBody, LetterId, WaitingLetter,
+};
 
 const HOUR: u64 = 60 * 60 * 1000;
 const DAY: u64 = 24 * HOUR;
@@ -588,6 +592,177 @@ fn letters_that_cannot_be_trusted_or_read_are_not_shown_or_lost() {
     assert_eq!((report.unverified(), report.unreadable()), (0, 0));
     assert_eq!(b1.inbox(), ["One", "Three", "Two"]);
     assert_eq!(mail.borrow_mut().queue(&ben.account, 1).len(), 0);
+}
+
+/// What a server can do to two letters from the same writer without breaking the encryption.
+#[test]
+fn letters_whose_parts_were_swapped_are_not_shown_or_lost() {
+    type Tamper = fn(&mut WaitingLetter, &mut WaitingLetter);
+    // How many are unverified and unreadable then. The third letter is never touched.
+    let changes: [(&str, Tamper, (u32, u32)); 8] = [
+        ("bodies", |a, b| swap(&mut a.body, &mut b.body), (0, 2)),
+        (
+            "keys",
+            |a, b| swap(&mut a.ciphertext, &mut b.ciphertext),
+            (2, 0),
+        ),
+        (
+            "ids",
+            |a, b| swap(&mut a.letter_id, &mut b.letter_id),
+            (2, 0),
+        ),
+        ("one body for both", |a, b| b.body = a.body.clone(), (0, 1)),
+        ("no body", |a, _| a.body = None, (0, 1)),
+        ("a damaged body", |a, _| damage_body(a), (0, 1)),
+        (
+            "all but the id",
+            |a, b| {
+                swap(&mut a.body, &mut b.body);
+                swap(&mut a.ciphertext, &mut b.ciphertext);
+            },
+            (2, 0),
+        ),
+        (
+            "a new id",
+            |a, _| a.letter_id = LetterId::from_bytes([9; 16]),
+            (1, 0),
+        ),
+    ];
+    for (what, change, (unverified, unreadable)) in changes {
+        set_up!(mail, time, ada, ben, a, b1, b2);
+        // Once with handshakes, and then in a session that has had an answer.
+        let mut shown = Vec::new();
+        for round in ["first", "later"] {
+            for title in ["One", "Two", "Three"] {
+                a.write(&ben.by_address(), &format!("{title} {round}"));
+                time.pass(1);
+            }
+            a.exchange();
+            let real = {
+                let mut world = mail.borrow_mut();
+                let queue = world.queue(&ben.account, 1);
+                let real = queue.clone();
+                let (one, rest) = queue.split_first_mut().unwrap();
+                change(one, &mut rest[0]);
+                real
+            };
+            time.pass(HOUR);
+            let report = b1.exchange();
+            let counts = (report.unverified(), report.unreadable());
+            assert_eq!(counts, (unverified, unreadable), "{what}, {round}");
+            assert_eq!(report.malformed, 0);
+            let refused = unverified + unreadable;
+            assert_eq!(report.received.len() as u32, 3 - refused, "{what}");
+            assert_eq!(b1.inbox().len(), shown.len() + 3 - refused as usize);
+            assert!(b1.inbox().contains(&format!("Three {round}")));
+            // None of the others was acknowledged, and with their own parts they can be read.
+            {
+                let mut world = mail.borrow_mut();
+                let queue = world.queue(&ben.account, 1);
+                assert_eq!(queue.len() as u32, refused);
+                for letter in queue {
+                    let own = real.iter().find(|real| real.id == letter.id);
+                    *letter = own.unwrap().clone();
+                }
+            }
+            time.pass(HOUR);
+            b1.exchange();
+            assert_eq!(mail.borrow_mut().queue(&ben.account, 1).len(), 0);
+            shown.extend(["One", "Two", "Three"].map(|title| format!("{title} {round}")));
+            shown.sort();
+            assert_eq!(b1.inbox(), shown, "{what}, {round}");
+            // It did the other Mac no harm.
+            b2.exchange();
+            assert_eq!(b2.inbox(), shown);
+            if round == "first" {
+                b1.write(&b1.contact(&ada), "An answer");
+                b1.exchange();
+                a.exchange();
+            }
+        }
+    }
+}
+
+fn damage_body(letter: &mut WaitingLetter) {
+    let mut bytes = letter.body.as_ref().unwrap().as_bytes().to_vec();
+    bytes[30] ^= 1;
+    letter.body = LetterBody::new(bytes);
+}
+
+#[test]
+fn a_letter_is_encrypted_once_and_its_key_for_each_mac() {
+    set_up!(mail, time, ada, ben, a, b1, b2);
+    a.write(&ben.by_address(), "Hello");
+    // The answer gets lost, so the same request comes again.
+    mail.fail_after(3, Fault::AnswerLost);
+    let (_, result) = a.try_exchange();
+    assert!(matches!(result, Err(Error::Offline(_))), "{result:?}");
+    a.restart();
+    a.exchange();
+    let sent = std::mem::take(&mut mail.borrow_mut().sent);
+    let [first, second] = &sent[..] else {
+        panic!("{} requests", sent.len());
+    };
+    assert_eq!(first, second);
+    assert_eq!(first.keys.len(), 2);
+    assert_ne!(first.keys[0].ciphertext, first.keys[1].ciphertext);
+    for key in &first.keys {
+        assert_eq!(key.kind, EnvelopeKind::Handshake);
+    }
+    b1.exchange();
+    b2.exchange();
+    assert_eq!((b1.inbox(), b2.inbox()), (a.sent(), a.sent()));
+
+    // For other Macs it is encrypted anew, with another key and nonce for the same letter.
+    a.write(&a.contact(&ben), "Again");
+    mail.borrow_mut().is_full = true;
+    a.exchange();
+    mail.borrow_mut().is_full = false;
+    let b3 = Desk::new(&mail, &ben, &time, 30);
+    b3.exchange();
+    time.pass(HOUR);
+    a.exchange();
+    let sent = std::mem::take(&mut mail.borrow_mut().sent);
+    let [first, again, second] = &sent[..] else {
+        panic!("{} requests", sent.len());
+    };
+    assert_eq!(first, again);
+    assert_eq!(first.letter_id, second.letter_id);
+    assert_eq!((first.keys.len(), second.keys.len()), (2, 3));
+    assert_ne!(first.body.as_bytes()[1..25], second.body.as_bytes()[1..25]);
+    for desk in [&b1, &b2, &b3] {
+        desk.exchange();
+        assert!(desk.inbox().contains(&"Again".into()));
+    }
+    assert_eq!(mail.borrow().waiting(), 0);
+}
+
+/// Its writer's app is broken: the records would get their ids from another letter's.
+#[test]
+fn a_letter_with_another_letters_id_inside_is_not_shown() {
+    set_up!(mail, time, ada, ben, a, b1, b2);
+    let _ = &b2;
+    let id = a.write(&ben.by_address(), "Hello").to_text();
+    a.mac.app(|vault| {
+        let name = format!("{}/{id}", ada.account.to_text());
+        let entry = vault.local_item(Area::Outbox, &name)?.unwrap();
+        let entry = String::from_utf8(entry.to_vec()).unwrap();
+        let other = LetterId::from_bytes([9; 16]).to_text();
+        assert_eq!(entry.matches(&id).count(), 1);
+        vault.commit(Commit {
+            items: vec![Change {
+                area: Area::Outbox,
+                name,
+                contents: Some(entry.replace(&id, &other).into_bytes().into()),
+            }],
+            ..Commit::default()
+        })
+    });
+    a.write(&ben.by_address(), "After it");
+    a.exchange();
+    let report = b1.exchange();
+    assert_eq!((report.malformed, report.received.len()), (1, 1));
+    assert_eq!(b1.inbox(), ["After it"]);
 }
 
 #[test]

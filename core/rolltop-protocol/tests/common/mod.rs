@@ -57,6 +57,43 @@ impl Account {
     }
 }
 
+/// The bodies of all letters in this test, which the server keeps under their ids.
+fn bodies() -> &'static std::thread::LocalKey<RefCell<BTreeMap<[u8; 16], Vec<u8>>>> {
+    thread_local! {
+        static BODIES: RefCell<BTreeMap<[u8; 16], Vec<u8>>> = RefCell::default();
+    }
+    &BODIES
+}
+
+/// The body that the server has for an envelope.
+pub fn body(envelope: &Envelope) -> Vec<u8> {
+    bodies().with_borrow(|bodies| bodies[&envelope.letter_id].clone())
+}
+
+/// Encrypts a letter with an id of its own, and brings its body to the server.
+pub fn encrypt(
+    storage: &mut dyn SessionStorage,
+    to: &[DeviceAddress],
+    letter: &[u8],
+    now: SystemTime,
+) -> Result<Vec<Envelope>> {
+    let id = bodies().with_borrow(|bodies| (bodies.len() as u128 + 1).to_be_bytes());
+    let encrypted = SignalSessions.encrypt(storage, to, &id, letter, now)?;
+    assert_eq!(encrypted.envelopes.len(), to.len());
+    bodies().with_borrow_mut(|bodies| bodies.insert(id, encrypted.body));
+    Ok(encrypted.envelopes)
+}
+
+/// Decrypts a letter with the body that the server has for it.
+pub fn decrypt(
+    storage: &mut dyn SessionStorage,
+    envelope: &Envelope,
+    now: SystemTime,
+) -> Result<Received> {
+    let body = body(envelope);
+    SignalSessions.decrypt(storage, envelope, Some(&body), now, LONGEST_WAIT)
+}
+
 /// The real account with this id. Each test has its own.
 pub fn account(id: &str) -> Rc<Account> {
     thread_local! {
@@ -171,22 +208,20 @@ impl Mac {
 
     pub fn encrypt(&mut self, to: &Mac, letter: &str) -> Result<Envelope> {
         let to = [to.address.clone()];
-        let mut envelopes =
-            SignalSessions.encrypt(&mut self.storage, &to, letter.as_bytes(), NOW)?;
-        assert_eq!(envelopes.len(), 1);
-        Ok(envelopes.remove(0))
+        Ok(encrypt(&mut self.storage, &to, letter.as_bytes(), NOW)?.remove(0))
     }
 
     /// Fetches the sender's device list, then decrypts.
     pub fn decrypt(&mut self, envelope: &Envelope) -> Result<String> {
         self.learn(&account(envelope.from.account()).list())?;
         let received = self.decrypt_only(envelope, NOW)?;
-        Ok(String::from_utf8(received.letter.letter).unwrap())
+        Ok(String::from_utf8(received.letter.letter.to_vec()).unwrap())
     }
 
     pub fn decrypt_only(&mut self, envelope: &Envelope, now: SystemTime) -> Result<Received> {
-        let received = SignalSessions.decrypt(&mut self.storage, envelope, now, LONGEST_WAIT)?;
+        let received = decrypt(&mut self.storage, envelope, now)?;
         assert_eq!(received.letter.from, envelope.from);
+        assert_eq!(received.letter.id, envelope.letter_id);
         assert_eq!(self.storage.letters.last(), Some(&received.letter));
         Ok(received)
     }
