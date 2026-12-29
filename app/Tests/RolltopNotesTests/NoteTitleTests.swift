@@ -1,5 +1,6 @@
 import Foundation
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
 
 @Suite struct NoteTitleTests {
@@ -60,7 +61,7 @@ import Testing
     func aVeryLongLineIsQuick(unit: String) {
         for length in [1 << 12, 1 << 14, 1 << 17, 1 << 20] {
             let body = "# " + String(repeating: unit, count: length / unit.utf8.count)
-            let time = ContinuousClock().measure { _ = NoteTitle.title(of: body) }
+            let time = processorTime { _ = NoteTitle.title(of: body) }
             guard time < .seconds(1) else {
                 Issue.record("\(length) bytes of \(unit) took \(time)")
                 return

@@ -1,5 +1,6 @@
 import Foundation
 @testable import RolltopEditor
+@testable import RolltopTestSupport
 import Testing
 
 @Suite struct TextChangeTests {
@@ -70,7 +71,7 @@ import Testing
     @Test func aLongTextIsQuick() {
         let old = (0..<30_000).map { "line \($0)" }.joined(separator: "\n")
         let new = (0..<30_000).map { "Line \($0)" }.joined(separator: "\n")
-        let time = ContinuousClock().measure { _ = TextChange(from: old, to: new).edit(keeping: NSRange(location: 9, length: 0)) }
+        let time = processorTime { _ = TextChange(from: old, to: new).edit(keeping: NSRange(location: 9, length: 0)) }
         #expect(time < .seconds(1))
     }
 }

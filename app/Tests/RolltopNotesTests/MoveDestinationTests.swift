@@ -1,5 +1,6 @@
 import Foundation
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import Testing
 
 /// What the "Move to" menu lists.
@@ -86,7 +87,7 @@ import Testing
         // Same titles everywhere are the most work.
         let folders = (0..<50).map { _ in folder("Same", (0..<20).map { _ in folder("Same", [folder("Same")]) }) }
         var menu: [MoveDestination] = []
-        let duration = ContinuousClock().measure { menu = MoveDestination.all(in: folders, current: nil) }
+        let duration = processorTime { menu = MoveDestination.all(in: folders, current: nil) }
         #expect(menu.count == 1 + 50 * 41)
         #expect(Set(menu.map { "\($0.title) \($0.indent) \($0.detail ?? "")" }).count == menu.count)
         #expect(duration < .seconds(1))

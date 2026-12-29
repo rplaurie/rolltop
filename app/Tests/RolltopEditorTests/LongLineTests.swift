@@ -1,11 +1,13 @@
 import AppKit
 @testable import RolltopEditor
+@testable import RolltopTestSupport
 import Testing
 
 /// Anyone can send a letter of a megabyte, so no text may take long, whatever is in it.
 ///
 /// The times are for any Mac and a debug build, and far above what it really takes. What
-/// matters is that they grow with the length and not with its square.
+/// matters is that they grow with the length and not with its square. They are times of the
+/// processor, because other builds can keep a Mac so busy that the clock shows several times more.
 enum HostileText {
     /// Units that fill a line, some of them after a start of their own.
     static let patterns: [(name: String, start: String, unit: String, end: String)] = [
@@ -44,7 +46,7 @@ enum HostileText {
     static func check(_ name: String, limit: Duration, _ work: (String) -> Void) {
         for length in [1 << 13, 1 << 15, 1 << 17, 1 << 20] {
             let text = line(name, length: length)
-            let time = ContinuousClock().measure { work(text) }
+            let time = processorTime { work(text) }
             let allowed = .seconds(2) + limit * (Double(length) / Double(1 << 20))
             guard time < allowed else {
                 Issue.record("\(name): \(length) units took \(time), and \(allowed) is allowed")
@@ -80,7 +82,7 @@ enum HostileText {
     func manyRows(rows: String) {
         for length in [1 << 13, 1 << 16, 1 << 20] {
             let text = String(repeating: rows, count: length / rows.utf16.count)
-            let time = ContinuousClock().measure {
+            let time = processorTime {
                 let editor = LongLineEditor(text)
                 editor.show()
                 for _ in 0..<2 {
@@ -102,7 +104,7 @@ enum HostileText {
         let line = HostileText.line(name, length: 7900) + "\n"
         let editor = LongLineEditor("")
         for (count, limit) in [(3, 2.0), (130, 10)] {
-            let time = ContinuousClock().measure {
+            let time = processorTime {
                 editor.view.markdown = String(repeating: line, count: count)
                 editor.show()
             }

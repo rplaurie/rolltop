@@ -59,9 +59,9 @@ let package = Package(
         ),
         .testTarget(
             name: "RolltopEditorTests",
-            dependencies: ["RolltopEditor"]
+            dependencies: ["RolltopEditor", "RolltopTestSupport"]
         ),
-        // Stand-ins for the Keychain and the server, for the two below.
+        // Stand-ins for the Keychain and the server, and what else several tests need.
         .target(
             name: "RolltopTestSupport",
             dependencies: ["RolltopCore", "RolltopNotes"],

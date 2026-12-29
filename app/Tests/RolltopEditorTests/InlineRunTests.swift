@@ -1,5 +1,6 @@
 import AppKit
 @testable import RolltopEditor
+@testable import RolltopTestSupport
 import Testing
 
 /// The editor, copies and printed pages each give every part of a line its look. These check all
@@ -238,7 +239,7 @@ import Testing
     /// A new look every few letters, in many lines. The performance tests have a megabyte.
     @Test func manyParts() {
         let text = String(repeating: HostileText.line("nested marks", length: 7900) + "\n", count: 16)
-        let time = ContinuousClock().measure {
+        let time = processorTime {
             _ = MarkdownText.attributedString(for: text, style: Self.style, purpose: .pasteboard)
             _ = PrintRow.rows(of: text, hasTitle: false, style: Self.style)
         }

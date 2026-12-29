@@ -68,7 +68,7 @@ import Testing
     func aHostilePreviewIsQuick(unit: String) {
         for length in [7900, 32 * 1024] {
             let start = String(repeating: unit, count: length / unit.utf8.count)
-            let time = ContinuousClock().measure { _ = LetterTitle.preview(of: start) }
+            let time = processorTime { _ = LetterTitle.preview(of: start) }
             #expect(time < .milliseconds(500), "\(length) bytes of \(unit.debugDescription)")
         }
     }
@@ -77,7 +77,7 @@ import Testing
     func theTitleOfAVeryLongLetterIsQuick(unit: String) {
         for start in ["", "# "] {
             let body = start + String(repeating: unit, count: (1 << 20) / unit.utf8.count)
-            #expect(ContinuousClock().measure { _ = LetterTitle.title(of: body) } < .seconds(1), "\(start)\(unit.debugDescription)")
+            #expect(processorTime { _ = LetterTitle.title(of: body) } < .seconds(1), "\(start)\(unit.debugDescription)")
         }
     }
 }
