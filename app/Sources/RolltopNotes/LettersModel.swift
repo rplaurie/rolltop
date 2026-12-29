@@ -36,12 +36,6 @@ public final class LettersModel {
         let letters: any LettersProtocol
     }
 
-    private struct Running {
-        let session: AccountSession
-        /// Stops the exchange and goes on without waiting for it.
-        let abandon: () -> Void
-    }
-
     /// The outbox of this account, as the last successful look found it. Nil before that.
     public private(set) var outbox: Outbox?
     /// The letters that haven't been sent, oldest first.
@@ -87,12 +81,9 @@ public final class LettersModel {
     @ObservationIgnored private var hasNewLetters = false
     /// Whether another Mac may have accepted one of `keyChanges`.
     @ObservationIgnored private var mayBeAccepted = false
-    @ObservationIgnored private var running: Running?
+    @ObservationIgnored private let request = VaultRequest()
     @ObservationIgnored private var isNextWanted = false
-    @ObservationIgnored private var retryTimer: (any ScheduledAction)?
-    @ObservationIgnored private var failures = 0
-    /// The server has said how long to wait, and `retryTimer` does.
-    @ObservationIgnored private let rateLimit: RateLimit
+    @ObservationIgnored private let retry: RetryTimer
     /// An exchange during that could turn on letters again.
     @ObservationIgnored private var isRemovingMac = false
     /// The user has to sign in again before this session is of any use.
@@ -102,9 +93,7 @@ public final class LettersModel {
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored private let account: AccountModel
     @ObservationIgnored private let make: (Vault, AccountSession) -> (any LettersProtocol)?
-    @ObservationIgnored private let scheduler: any Scheduler
     @ObservationIgnored private let defaults: UserDefaults
-    @ObservationIgnored private let jitter: ClosedRange<Double>
     @ObservationIgnored private let now: () -> Date
 
     /// Make this before the account is restored, like `sync`, which also tells it about new
@@ -122,10 +111,8 @@ public final class LettersModel {
         self.app = app
         self.account = account
         self.make = make
-        self.scheduler = scheduler
-        rateLimit = RateLimit(scheduler: scheduler)
+        retry = RetryTimer(scheduler: scheduler, jitter: jitter)
         self.defaults = defaults
-        self.jitter = jitter
         self.now = now
         // `sync` listens to these two already, and comes first.
         app.onOpen = { [weak self, onOpen = app.onOpen] in
@@ -382,7 +369,7 @@ public final class LettersModel {
     }
 
     private func stopIfSessionChanged() {
-        if let running, running.session != account.session { abandon() }
+        if request.session != account.session { abandon() }
     }
 
     private func accountDidChange() {
@@ -397,8 +384,8 @@ public final class LettersModel {
             accountID = account.session?.accountId
             onAccountChange()
             current = nil
-            cancelRetry()
-            failures = 0
+            retry.cancel()
+            retry.startOver()
             problem = nil
             left = nil
             malformed = 0
@@ -417,9 +404,9 @@ public final class LettersModel {
     /// Goes on without waiting for a running exchange. The old `Letters` can only wait for
     /// an answer that nobody needs any more.
     private func abandon() {
-        guard let running else { return }
+        guard request.session != nil else { return }
         current = nil
-        running.abandon()
+        request.abandon()
     }
 
     // MARK: Exchanging
@@ -510,7 +497,7 @@ public final class LettersModel {
 
     private func canExchange(for trigger: RateLimit.Trigger?) -> Bool {
         guard let session = account.session, session != deadSession, app.vault != nil else { return false }
-        return !account.isWorking && !isRemovingMac && rateLimit.allows(trigger)
+        return !account.isWorking && !isRemovingMac && retry.rateLimit.allows(trigger)
     }
 
     /// `trigger` is what this can cut a rate limit short for.
@@ -520,14 +507,14 @@ public final class LettersModel {
             return
         }
         guard canExchange(for: trigger) else { return }
-        rateLimit.willTry(trigger)
+        retry.rateLimit.willTry(trigger)
         task = Task { [weak self] in await self?.run() }
     }
 
     private func run() async {
         repeat {
             isNextWanted = false
-            cancelRetry()
+            retry.cancel()
             await exchangeOnce()
         } while isNextWanted && canExchange(for: nil)
         isNextWanted = false
@@ -538,25 +525,10 @@ public final class LettersModel {
         // What the user has just done shows before the server's answer changes it.
         await reading?.value
         guard let current = currentLetters() else { return }
-        let observer = VaultObserver { [weak self] in
+        let report = await request.run(for: current.session) { [weak self] in
             self?.hasNewLetters = true
             self?.refresh()
-        }
-        // Nil if it was abandoned.
-        let report: LettersReport? = await withCheckedContinuation { continuation in
-            var waiting: CheckedContinuation<LettersReport?, Never>? = continuation
-            func finish(_ report: LettersReport?) {
-                waiting?.resume(returning: report)
-                waiting = nil
-            }
-            running = Running(session: current.session) {
-                observer.stop()
-                finish(nil)
-            }
-            Task { finish(await current.letters.exchange(observer: observer)) }
-        }
-        running = nil
-        observer.takeIn()
+        } _: { await current.letters.exchange(observer: $0) }
         // If the account or the key has changed meanwhile, this says nothing about them.
         guard let report, isUpToDate(current) else {
             isNextWanted = true
@@ -586,12 +558,10 @@ public final class LettersModel {
         var delay = nextTry()
         switch error {
         case .Offline, .Unavailable, .UnexpectedAnswer, .Stopped, .Vault:
-            let wait = min(SyncModel.firstRetryDelay * pow(2, Double(failures)), SyncModel.longestRetryDelay)
-            delay = min(delay ?? .infinity, wait * Double.random(in: jitter))
-            failures += 1
+            delay = min(delay ?? .infinity, retry.spread(retry.delayAfterFailure()))
         case .RateLimited(let seconds):
-            rateLimit.begin(seconds: seconds)
-            delay = (Double(seconds) + 1) * Double.random(in: jitter)
+            retry.rateLimit.begin(seconds: seconds)
+            delay = retry.spread(Double(seconds) + 1)
         case .SignedOut:
             deadSession = session
             delay = nil
@@ -599,13 +569,10 @@ public final class LettersModel {
             // Only the user can do something about it.
             delay = nil
         default:
-            failures = 0
+            retry.startOver()
         }
         guard let delay else { return }
-        retryTimer = scheduler.schedule(after: .seconds(delay)) { [weak self] in
-            self?.cancelRetry()
-            self?.start()
-        }
+        retry.schedule(after: delay) { [weak self] in self?.start() }
     }
 
     /// How many seconds until the first letter that has to wait can be tried again.
@@ -618,12 +585,6 @@ public final class LettersModel {
         }
         // The core counts whole seconds.
         return times.min().map { max($0.timeIntervalSince(now()), 0) + 1 }
-    }
-
-    private func cancelRetry() {
-        retryTimer?.cancel()
-        retryTimer = nil
-        rateLimit.end()
     }
 
     private static func addedMacsKey(_ session: AccountSession) -> String { "addedMacs.\(session.accountId)" }

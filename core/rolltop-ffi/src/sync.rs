@@ -216,6 +216,7 @@ mod tests {
     use futures_executor::block_on;
     use rolltop_wire::ApiError;
     use rolltop_wire::account::SessionToken;
+    use rolltop_wire::vault::{Ciphertext, PullResponse, Record, RecordId, VaultId};
     use tempfile::TempDir;
 
     use super::*;
@@ -234,13 +235,27 @@ mod tests {
         }
     }
 
-    /// Answers every request with an error. Returns its address and how many it got.
-    fn failing_server(status: u16, error: &ApiError) -> (String, Arc<AtomicU32>) {
+    /// Wants to stop once the server has got a request, if `stops`.
+    struct Late {
+        vault: Arc<Vault>,
+        requests: Arc<AtomicU32>,
+        stops: bool,
+    }
+
+    impl SyncObserver for Late {
+        fn vault_changed(&self) {}
+        fn should_stop(&self) -> bool {
+            assert!(self.vault.is_locked());
+            self.stops && self.requests.load(Ordering::Relaxed) > 0
+        }
+    }
+
+    /// Answers every request the same. Returns its address and how many it got.
+    fn server(status: u16, body: &str) -> (String, Arc<AtomicU32>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let body = serde_json::to_string(error).unwrap();
         let answer = format!(
-            "HTTP/1.1 {status} Error\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+            "HTTP/1.1 {status} Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
             body.len()
         );
         let count = Arc::new(AtomicU32::new(0));
@@ -258,6 +273,15 @@ mod tests {
     }
 
     fn sync(url: &str, vault: &Arc<Vault>, steps: u32) -> Result<SyncReport, SyncError> {
+        let steps_left = AtomicU32::new(steps);
+        sync_observed(url, vault, Arc::new(Observer { steps_left }))
+    }
+
+    fn sync_observed(
+        url: &str,
+        vault: &Arc<Vault>,
+        observer: Arc<dyn SyncObserver>,
+    ) -> Result<SyncReport, SyncError> {
         let client = AccountClient::with_server(url.into()).unwrap();
         let session = AccountSession {
             name: "Ada".into(),
@@ -265,9 +289,6 @@ mod tests {
             identity: "identity".into(),
             token: SessionToken::from_bytes([2; 32]).to_text(),
         };
-        let observer = Arc::new(Observer {
-            steps_left: AtomicU32::new(steps),
-        });
         block_on(client.sync(vault.clone(), session, observer))
     }
 
@@ -297,7 +318,7 @@ mod tests {
             ),
             (503, ApiError::Unavailable, SyncError::Unavailable),
         ] {
-            let (url, count) = failing_server(code, &answer);
+            let (url, count) = server(code, &serde_json::to_string(&answer).unwrap());
             // It stops before it sends anything, or it asks once.
             assert_eq!(sync(&url, &vault, 0), Err(SyncError::Stopped));
             assert_eq!(count.load(Ordering::Relaxed), 0);
@@ -308,5 +329,38 @@ mod tests {
         vault.close();
         let closed = sync("http://127.0.0.1:1", &vault, u32::MAX);
         assert_eq!(closed, Err(SyncError::Stopped));
+    }
+
+    /// The sync is stopped while it waits for the answer. Only the vault can tell that this one
+    /// is about notes with another key.
+    #[test]
+    fn a_late_answer_does_not_reach_the_vault() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("vault").to_string_lossy().into_owned();
+        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        let page = PullResponse {
+            vault_id: VaultId::from_bytes([3; 16]),
+            at_cursor: None,
+            records: vec![Record {
+                id: RecordId::from_bytes([4; 16]),
+                version: 1,
+                deleted: false,
+                ciphertext: Ciphertext::new(vec![5; 100]).unwrap(),
+            }],
+            cursor: 1,
+            more: false,
+            storage: None,
+        };
+        let page = serde_json::to_string(&page).unwrap();
+        for (stops, expected) in [(true, SyncError::Stopped), (false, SyncError::WrongKey)] {
+            let (url, requests) = server(200, &page);
+            let observer = Arc::new(Late {
+                vault: vault.clone(),
+                requests: requests.clone(),
+                stops,
+            });
+            assert_eq!(sync_observed(&url, &vault, observer), Err(expected));
+            assert_eq!(requests.load(Ordering::Relaxed), 1);
+        }
     }
 }

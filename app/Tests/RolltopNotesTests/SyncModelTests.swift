@@ -302,6 +302,28 @@ import Testing
         #expect(sync.state == .delayed)
     }
 
+    /// Many Macs mustn't all come back at once.
+    @Test func everyWaitIsSpread() async throws {
+        mac.jitter = 1.25...1.25
+        try await launch(.failure(.Offline(message: "")))
+        for (count, (result, delay)) in ([
+            (.failure(.RateLimited(retryAfterSeconds: 1)), 6.25),
+            // The one before has counted as a failure, but the server wants more than that.
+            (.failure(.RateLimited(retryAfterSeconds: 120)), 12.5),
+            (.failure(.Unavailable), 150),
+            (.success(report(waiting: 1, isStorageFull: true, limit: 2_000_000, limitGrowsIn: 1000)), 50),
+            (.success(report()), 1250),
+        ] as [(Result<SyncReport, SyncError>, Double)]).enumerated() {
+            answer(result)
+            try await advance(.seconds(delay) - .milliseconds(1))
+            #expect(syncs == count + 1)
+            try await advance(.milliseconds(1))
+            #expect(syncs == count + 2)
+        }
+        try await advance(.seconds(3600))
+        #expect(syncs == 6)
+    }
+
     @Test func aLimitThatMakesNoSenseCanBeShown() {
         #expect(SyncProblem.storageFull(limit: .max).message.contains("It has room for"))
     }
@@ -424,6 +446,38 @@ import Testing
         try await idle()
         #expect(syncs == 2)
         #expect(sync.state == nil)
+    }
+
+    @Test(arguments: SessionEnd.allCases, [.success(report(waiting: 1)), .failure(.RateLimited(retryAfterSeconds: 60)), .failure(.SignedOut)] as [Result<SyncReport, SyncError>])
+    func aLateAnswerDoesNothing(ending: SessionEnd, late: Result<SyncReport, SyncError>) async throws {
+        _ = sync
+        try await account.signIn(name: "Ada", address: "address", password: "password")
+        try await account.turnOnLock(password: "password")
+        try await idle()
+        let gate = Gate(), wasStopped = Mutex<Bool?>(nil), before = syncs
+        client.onSync = { _, _, observer in
+            await gate.wait()
+            wasStopped.withLock { $0 = observer.shouldStop() }
+            return try late.get()
+        }
+        sync.serverDidChange()
+        try await mac.wait { syncs == before + 1 }
+        answer(.success(report()))
+        try await ending.happen(on: mac)
+        try await idle()
+        let after = syncs, state = sync.state
+        #expect(state == (ending == .otherAccount ? .synced : nil))
+        gate.open()
+        try await mac.wait { wasStopped.withLock { $0 } != nil }
+        #expect(wasStopped.withLock { $0 } == true)
+        try await advance(.seconds(3600))
+        #expect(syncs == after && sync.state == state)
+        // Nothing keeps the next one from starting.
+        if ending == .lock { #expect(await mac.unlock(password: "password") == nil) }
+        sync.serverDidChange()
+        try await idle()
+        #expect(sync.state == (ending == .signOut ? nil : .synced))
+        #expect((syncs > after) == (ending != .signOut))
     }
 
     /// The user signs out during a sync, and in to an account with another key.

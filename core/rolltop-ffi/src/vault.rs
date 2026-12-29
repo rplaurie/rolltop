@@ -226,6 +226,11 @@ impl Vault {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
+
+    #[cfg(test)]
+    pub(crate) fn is_locked(&self) -> bool {
+        self.inner.try_lock().is_err()
+    }
 }
 
 /// Reads a vault key from Swift and wipes the copy.

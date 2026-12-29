@@ -74,6 +74,98 @@ import Testing
         #expect(exchanges == 4)
     }
 
+    @Test func onlyOneExchangeAtATime() async throws {
+        let running = Mutex(0), most = Mutex(0), gate = Gate()
+        mail.onExchange = { _, _ in
+            let now = running.withLock { $0 += 1; return $0 }
+            most.withLock { $0 = max($0, now) }
+            await gate.wait()
+            running.withLock { $0 -= 1 }
+            return lettersReport()
+        }
+        mac.store.session = session("token")
+        _ = letters
+        try await account.restore()
+        try await mac.wait { exchanges == 1 }
+        for _ in 0..<5 {
+            mac.sync.onLetters()
+            letters.retry(UUID())
+            letters.networkDidChange(isOnline: true)
+        }
+        gate.open()
+        try await idle()
+        // All of them together get one more.
+        #expect(exchanges == 2)
+        #expect(most.withLock { $0 } == 1)
+    }
+
+    /// The Mac slept, and the answer will never come.
+    @Test(arguments: [true, false])
+    func aDeadConnectionHoldsNothingUp(afterSleep: Bool) async throws {
+        let made = Mutex(0)
+        mac.makeLetters = { [mail] _, _ in
+            made.withLock { $0 += 1 }
+            return mail
+        }
+        try await launch()
+        let gate = Gate(), wasStopped = Mutex<Bool?>(nil), isFirst = Mutex(true), before = made.withLock { $0 }
+        mail.onExchange = { _, observer in
+            guard isFirst.withLock({ first in defer { first = false }; return first }) else { return lettersReport() }
+            await gate.wait()
+            wasStopped.withLock { $0 = observer.shouldStop() }
+            return lettersReport(.SignedOut)
+        }
+        mac.sync.onLetters()
+        try await mac.wait { exchanges == 2 }
+        if afterSleep {
+            letters.macDidWake()
+        } else {
+            letters.networkDidChange(isOnline: false)
+            letters.networkDidChange(isOnline: true)
+        }
+        try await idle()
+        #expect(exchanges == 3 && letters.problem == nil)
+        #expect(made.withLock { $0 } == before + 1)
+        gate.open()
+        try await mac.wait { wasStopped.withLock { $0 } != nil }
+        #expect(wasStopped.withLock { $0 } == true)
+        letters.macDidWake()
+        try await idle()
+        #expect(exchanges == 4 && letters.problem == nil)
+    }
+
+    @Test(arguments: SessionEnd.allCases, [nil, .RateLimited(retryAfterSeconds: 60), .SignedOut] as [LettersError?])
+    func aLateAnswerDoesNothing(ending: SessionEnd, late: LettersError?) async throws {
+        _ = letters
+        try await account.signIn(name: "Ada", address: "address", password: "password")
+        try await account.turnOnLock(password: "password")
+        try await idle()
+        let gate = Gate(), wasStopped = Mutex<Bool?>(nil), before = exchanges
+        mail.onExchange = { _, observer in
+            await gate.wait()
+            wasStopped.withLock { $0 = observer.shouldStop() }
+            return lettersReport(late, addedMacs: [2], unverified: 1, malformed: 1)
+        }
+        mac.sync.onLetters()
+        try await mac.wait { exchanges == before + 1 }
+        answer(lettersReport())
+        try await ending.happen(on: mac)
+        try await idle()
+        let after = exchanges
+        gate.open()
+        try await mac.wait { wasStopped.withLock { $0 } != nil }
+        #expect(wasStopped.withLock { $0 } == true)
+        try await advance(.seconds(3600))
+        #expect(exchanges == after && letters.problem == nil)
+        #expect(letters.notices(for: .inbox) == (ending == .otherAccount ? [] : [.noAccount]))
+        // Nothing keeps the next one from starting.
+        if ending == .lock { #expect(await mac.unlock(password: "password") == nil) }
+        mac.sync.onLetters()
+        try await idle()
+        #expect((exchanges > after) == (ending != .signOut))
+        #expect(letters.notices(for: .inbox) == (ending == .signOut ? [.noAccount] : []))
+    }
+
     @Test func errorsAreTriedAgainMoreAndMoreSlowly() async throws {
         try await launch(lettersReport(.Offline(message: "")))
         try await advance(.seconds(4))
@@ -88,6 +180,59 @@ import Testing
         letters.networkDidChange(isOnline: true)
         try await idle()
         #expect(exchanges == 4)
+    }
+
+    /// Many Macs mustn't all come back at once.
+    @Test func everyWaitAfterAnErrorIsSpread() async throws {
+        mac.jitter = 1.25...1.25
+        try await launch(lettersReport(.Offline(message: "")))
+        for (count, (error, delay)) in ([
+            (.RateLimited(retryAfterSeconds: 60), 6.25),
+            // The core counts whole seconds. This is no failure that makes the next wait longer.
+            (.Unavailable, 76.25), (.Unavailable, 12.5), (.Unavailable, 25), (.Unavailable, 50), (.Unavailable, 100),
+            (.Unavailable, 200), (.Unavailable, 375), (nil, 375),
+        ] as [(LettersError?, Double)]).enumerated() {
+            answer(lettersReport(error))
+            try await advance(.seconds(delay) - .milliseconds(1))
+            #expect(exchanges == count + 1)
+            try await advance(.milliseconds(1))
+            #expect(exchanges == count + 2)
+        }
+        try await advance(.seconds(3600))
+        #expect(exchanges == 10)
+        // After a success it starts from the beginning.
+        answer(lettersReport(.Offline(message: "")))
+        letters.macDidWake()
+        try await idle()
+        try await advance(.seconds(6.25))
+        #expect(exchanges == 12)
+    }
+
+    @Test func anotherAccountStartsFromTheBeginning() async throws {
+        try await launch(lettersReport(.Offline(message: "")))
+        try await advance(.seconds(5))
+        #expect(exchanges == 2)
+        try await account.signOut()
+        try await account.signIn(name: "Ada", address: "address", password: "password")
+        try await idle()
+        let before = exchanges
+        try await advance(.seconds(5))
+        #expect(exchanges == before + 1)
+    }
+
+    @Test func whatAskedBeforeARateLimitWaitsToo() async throws {
+        try await launch()
+        let gate = Gate()
+        mail.onExchange = { _, _ in
+            await gate.wait()
+            return lettersReport(.RateLimited(retryAfterSeconds: .max))
+        }
+        mac.sync.onLetters()
+        try await mac.wait { exchanges == 2 }
+        letters.retry(UUID())
+        gate.open()
+        try await idle()
+        #expect(exchanges == 2)
     }
 
     @Test func aRateLimitIsKept() async throws {
@@ -140,12 +285,24 @@ import Testing
     @Test func aLetterThatHasToWaitIsTriedAgainInTime() async throws {
         let start = Date.now
         mac.now = { [scheduler] in start.addingTimeInterval(scheduler.now / .seconds(1)) }
+        // That is a time for this Mac only, so it isn't spread.
+        mac.jitter = 1.25...1.25
         mail.waiting = [waitingLetter(status: .tooManyTries(until: start.addingTimeInterval(600)))]
         try await launch()
         try await advance(.seconds(600))
         #expect(exchanges == 1)
+        // An error doesn't put it off, and may bring an earlier try.
+        mail.waiting[0].status = .tooManyTries(until: start.addingTimeInterval(603))
+        answer(lettersReport(.Offline(message: "")))
         try await advance(.seconds(1))
         #expect(exchanges == 2)
+        try await advance(.seconds(3))
+        #expect(exchanges == 3)
+        mail.waiting[0].status = .tooManyTries(until: start.addingTimeInterval(6000))
+        try await advance(.seconds(1))
+        #expect(exchanges == 4)
+        try await advance(.seconds(25))
+        #expect(exchanges == 5)
     }
 
     @Test func aDeadSessionIsLeftAloneUntilTheUserSignsIn() async throws {

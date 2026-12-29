@@ -12,7 +12,7 @@ final class RateLimit {
     }
 
     /// In seconds. Everything keeps a wait that isn't longer than this.
-    static let longestKept = SyncModel.longestRetryDelay
+    static let longestKept = RetryTimer.longestDelay
     /// The shortest time between two early tries.
     static let macPause: Duration = .seconds(longestKept)
     static let userPause: Duration = .seconds(5)

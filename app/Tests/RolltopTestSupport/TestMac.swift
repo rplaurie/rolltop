@@ -19,13 +19,15 @@ final class TestMac {
     let flow: AccountFlow
     /// Set this before `sync` is used.
     var scheduler: any Scheduler = TaskScheduler()
+    /// How much longer than usual `sync` and `letters` wait. Set this before they are used.
+    var jitter = 1.0...1.0
     /// The time for `letters`. Set this before that is used.
     var now: () -> Date = { .now }
     /// Opens a live connection. Set this before `sync` is used too.
     var connect: (AccountSession) -> (any LiveConnectionProtocol)? = { _ in nil }
     /// Nothing syncs until a test uses this.
     private(set) lazy var sync = SyncModel(
-        app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: 1...1
+        app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: jitter
     )
     let mail = FakeLetters()
     /// Gives the letters of a session. Set this before `letters` is used.
@@ -34,7 +36,7 @@ final class TestMac {
     private(set) lazy var letters: LettersModel = {
         let letters = LettersModel(
             app: app, account: flow.account, sync: sync, make: { [unowned self] in makeLetters($0, $1) },
-            scheduler: scheduler, defaults: settings.defaults, jitter: 1...1, now: now
+            scheduler: scheduler, defaults: settings.defaults, jitter: jitter, now: now
         )
         flow.letters = letters
         return letters
@@ -129,5 +131,24 @@ final class TestMac {
             try await Task.sleep(for: .milliseconds(5))
         }
         throw TimedOut()
+    }
+}
+
+/// What ends a session, or the use of its vault.
+enum SessionEnd: CaseIterable {
+    case signOut, lock, otherAccount
+
+    /// Needs a Mac that is signed in with the lock on.
+    @MainActor
+    func happen(on mac: TestMac) async throws {
+        let account = mac.flow.account
+        switch self {
+        case .signOut: try await account.signOut()
+        case .lock: try account.lockNow()
+        case .otherAccount:
+            try await account.signOut()
+            mac.client.accountID = "other"
+            try await account.signIn(name: "Ben", address: "address", password: "password")
+        }
     }
 }

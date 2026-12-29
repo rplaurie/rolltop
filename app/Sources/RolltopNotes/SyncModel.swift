@@ -1,7 +1,6 @@
 import Foundation
 import Observation
 import RolltopCore
-import Synchronization
 
 /// Decides when to sync, and says how it's going. The Rust core does the syncing.
 ///
@@ -19,9 +18,6 @@ public final class SyncModel {
     static let editDeadline: Duration = .seconds(30)
     /// The longest that quitting may wait for the last changes.
     public static let quitLimit: Duration = .milliseconds(1500)
-    /// How long to wait after the first error. This doubles with each one that follows.
-    static let firstRetryDelay = 5.0
-    static let longestRetryDelay = 300.0
     /// How long to wait while the server is full.
     static let fullServerDelay = 3600.0
 
@@ -38,19 +34,10 @@ public final class SyncModel {
         static func < (a: Trigger, b: Trigger) -> Bool { a.rawValue < b.rawValue }
     }
 
-    /// Why the next try has to wait for `retryTimer`.
+    /// Why the next try has to wait for `retry`, if the server hasn't said how long.
     private enum Wait {
         case offline
         case trouble
-        /// The server has said how long. `rateLimit` knows more.
-        case rateLimit
-    }
-
-    private struct Running {
-        let session: AccountSession
-        /// Stops the sync and goes on without waiting for it. All it can still do is wait
-        /// for an answer, which may take minutes if the connection is dead.
-        let abandon: () -> Void
     }
 
     /// How the last sync ended. Nil before that, and after the user asked for another.
@@ -64,13 +51,11 @@ public final class SyncModel {
     @ObservationIgnored private var next: Trigger?
     /// The connection on which the server says that something has changed.
     @ObservationIgnored private var live: (session: AccountSession, connection: any LiveConnectionProtocol)?
-    @ObservationIgnored private var running: Running?
+    @ObservationIgnored private let request = VaultRequest()
     @ObservationIgnored private var editTimer: (any ScheduledAction)?
     @ObservationIgnored private var deadlineTimer: (any ScheduledAction)?
-    @ObservationIgnored private var retryTimer: (any ScheduledAction)?
+    @ObservationIgnored private let retry: RetryTimer
     @ObservationIgnored private var wait: Wait?
-    @ObservationIgnored private let rateLimit: RateLimit
-    @ObservationIgnored private var failures = 0
     /// The user has to sign in again before this session is of any use.
     @ObservationIgnored private var deadSession: AccountSession?
     @ObservationIgnored private var wasOnline = true
@@ -80,8 +65,6 @@ public final class SyncModel {
     @ObservationIgnored private let client: any AccountClientProtocol
     @ObservationIgnored private let connect: (AccountSession) -> (any LiveConnectionProtocol)?
     @ObservationIgnored private let scheduler: any Scheduler
-    /// Spreads out the tries of many Macs after the server had a problem.
-    @ObservationIgnored private let jitter: ClosedRange<Double>
 
     /// Called when letters may be waiting on the server.
     @ObservationIgnored var onLetters: () -> Void = {}
@@ -101,8 +84,7 @@ public final class SyncModel {
         self.client = client
         self.connect = connect
         self.scheduler = scheduler
-        rateLimit = RateLimit(scheduler: scheduler)
-        self.jitter = jitter
+        retry = RetryTimer(scheduler: scheduler, jitter: jitter)
         app.onOpen = { [weak self] in self?.notesDidOpen() }
         account.onChange = { [weak self] in self?.accountDidChange() }
         if app.notes != nil { notesDidOpen() }
@@ -143,16 +125,16 @@ public final class SyncModel {
 
     /// For the user's Sync Now command.
     public func syncNow() {
-        guard rateLimit.allows(.user), deadSession == nil || deadSession != account.session else { return }
+        guard retry.rateLimit.allows(.user), deadSession == nil || deadSession != account.session else { return }
         outcome = nil
-        failures = 0
+        retry.startOver()
         start(.user)
     }
 
     public func macDidWake() {
         live?.connection.checkNow()
         // Its connection is most likely dead. Sending the same again does no harm.
-        running?.abandon()
+        request.abandon()
         start(.resume)
     }
 
@@ -162,7 +144,7 @@ public final class SyncModel {
         wasOnline = isOnline
         guard isBack || isOnline && wait == .offline else { return }
         live?.connection.checkNow()
-        if isBack { running?.abandon() }
+        if isBack { request.abandon() }
         start(.resume)
     }
 
@@ -174,7 +156,7 @@ public final class SyncModel {
 
     private func accountDidChange() {
         defer { updateLiveConnection() }
-        if let running, running.session != account.session { running.abandon() }
+        if request.session != account.session { request.abandon() }
         if account.session == nil {
             cancelEditTimers()
             cancelRetry()
@@ -228,7 +210,7 @@ public final class SyncModel {
             if records { serverDidChange() }
             if letters { onLetters() }
         case .signedOut:
-            running?.abandon()
+            request.abandon()
             cancelRetry()
             handle(SyncError.SignedOut, session: session)
         }
@@ -263,12 +245,13 @@ public final class SyncModel {
     /// Not while the account is changing, because the notes may be moving to another key.
     /// `accountDidChange` starts a sync after that.
     private func canSync(for trigger: Trigger) -> Bool {
-        guard let session = account.session, session != deadSession, !account.isWorking, app.vault != nil else { return false }
+        guard let session = account.session, session != deadSession, !account.isWorking, app.vault != nil,
+              retry.rateLimit.allows(Self.early(trigger))
+        else { return false }
         return switch wait {
         case nil: true
         case .offline: trigger > .edit
         case .trouble: trigger >= .resume
-        case .rateLimit: rateLimit.allows(Self.early(trigger))
         }
     }
 
@@ -288,7 +271,7 @@ public final class SyncModel {
             return
         }
         guard canSync(for: trigger) else { return }
-        rateLimit.willTry(Self.early(trigger))
+        retry.rateLimit.willTry(Self.early(trigger))
         task = Task { [weak self] in await self?.run() }
     }
 
@@ -300,7 +283,7 @@ public final class SyncModel {
             await syncOnce()
             trigger = next
             // What asked for another one did so before the server said to wait.
-        } while !rateLimit.isActive && trigger.map(canSync) == true
+        } while !retry.rateLimit.isActive && trigger.map(canSync) == true
         next = nil
         task = nil
     }
@@ -308,28 +291,15 @@ public final class SyncModel {
     private func syncOnce() async {
         guard let session = account.session, let vault = app.vault else { return }
         let changesBefore = changeCount
-        let observer = VaultObserver { [weak self] in self?.app.notes?.takeInSyncedChanges() }
-        // Nil if it was abandoned.
-        let result: Result<SyncReport, SyncError>? = await withCheckedContinuation { continuation in
-            var waiting: CheckedContinuation<Result<SyncReport, SyncError>?, Never>? = continuation
-            func finish(_ result: Result<SyncReport, SyncError>?) {
-                waiting?.resume(returning: result)
-                waiting = nil
-            }
-            running = Running(session: session) {
-                observer.stop()
-                finish(nil)
-            }
-            Task { [client] in
-                do {
-                    finish(.success(try await client.sync(vault: vault, session: session, observer: observer)))
-                } catch {
-                    finish(.failure(error as? SyncError ?? .UnexpectedAnswer))
-                }
+        let result: Result<SyncReport, SyncError>? = await request.run(for: session) { [weak self] in
+            self?.app.notes?.takeInSyncedChanges()
+        } _: { [client] observer in
+            do {
+                return .success(try await client.sync(vault: vault, session: session, observer: observer))
+            } catch {
+                return .failure(error as? SyncError ?? .UnexpectedAnswer)
             }
         }
-        running = nil
-        observer.takeIn()
         // If the account or the key has changed meanwhile, this says nothing about them.
         guard let result, session == account.session, session != deadSession, vault === app.vault else {
             next = .resume
@@ -350,7 +320,7 @@ public final class SyncModel {
         let isUnfinished = report.status.waiting > 0 && !hasNewChanges
         outcome = problem(in: report).map(SyncState.problem) ?? lack?.state ?? (isUnfinished ? .delayed : .synced)
         if outcome == .delayed { return retryLater(.trouble) }
-        failures = 0
+        retry.startOver()
         // Until then, a sync still sends what fits. So this doesn't hold up any other.
         if let lack { schedule(after: lack.seconds) }
     }
@@ -360,7 +330,7 @@ public final class SyncModel {
         guard report.isStorageFull, let storage = report.storage else { return nil }
         if storage.serverIsFull { return (.serverFull, Self.fullServerDelay) }
         return storage.limitGrowsInSeconds.map {
-            (.partlySynced(used: storage.used, limit: storage.limit), max(Double($0), Self.firstRetryDelay))
+            (.partlySynced(used: storage.used, limit: storage.limit), max(Double($0), RetryTimer.firstDelay))
         }
     }
 
@@ -388,8 +358,8 @@ public final class SyncModel {
             updateLiveConnection()
         case .RateLimited(let seconds):
             outcome = .delayed
-            rateLimit.begin(seconds: seconds)
-            retryLater(.rateLimit, atLeast: Double(seconds))
+            retry.rateLimit.begin(seconds: seconds)
+            schedule(after: max(retry.delayAfterFailure(), Double(seconds)))
         case .Unavailable, .UnexpectedAnswer, .Stopped:
             outcome = .delayed
             retryLater(.trouble)
@@ -399,25 +369,21 @@ public final class SyncModel {
         }
     }
 
-    private func retryLater(_ reason: Wait, atLeast seconds: Double = 0) {
-        let delay = min(Self.firstRetryDelay * pow(2, Double(failures)), Self.longestRetryDelay)
-        failures += 1
+    private func retryLater(_ reason: Wait) {
         wait = reason
-        schedule(after: max(delay, seconds))
+        schedule(after: retry.delayAfterFailure())
     }
 
     private func schedule(after seconds: Double) {
-        retryTimer = scheduler.schedule(after: .seconds(seconds * Double.random(in: jitter))) { [weak self] in
-            self?.cancelRetry()
+        retry.schedule(after: retry.spread(seconds)) { [weak self] in
+            self?.wait = nil
             self?.start(.resume)
         }
     }
 
     private func cancelRetry() {
-        retryTimer?.cancel()
-        retryTimer = nil
+        retry.cancel()
         wait = nil
-        rateLimit.end()
     }
 
     private func cancelEditTimers() {
@@ -425,42 +391,5 @@ public final class SyncModel {
         deadlineTimer?.cancel()
         editTimer = nil
         deadlineTimer = nil
-    }
-}
-
-/// Follows one sync or one exchange of letters, on its thread.
-final class VaultObserver: SyncObserver {
-    private struct State {
-        var shouldStop = false
-        var hasChanges = false
-    }
-
-    private let state = Mutex(State())
-    private let show: @MainActor () -> Void
-
-    init(show: @escaping @MainActor () -> Void) {
-        self.show = show
-    }
-
-    func shouldStop() -> Bool { state.withLock(\.shouldStop) }
-
-    func stop() { state.withLock { $0.shouldStop = true } }
-
-    func vaultChanged() {
-        let isKnown = state.withLock { state in
-            defer { state.hasChanges = true }
-            return state.hasChanges
-        }
-        if !isKnown { Task { @MainActor in takeIn() } }
-    }
-
-    /// Shows the changes that aren't shown yet.
-    @MainActor
-    func takeIn() {
-        let hasChanges = state.withLock { state in
-            defer { state.hasChanges = false }
-            return state.hasChanges
-        }
-        if hasChanges { show() }
     }
 }
