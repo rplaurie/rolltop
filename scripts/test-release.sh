@@ -98,6 +98,7 @@ equal "releasing it again asks GitHub for nothing" "$(wc -l < "$FAKE_RELEASES.lo
 first="$(git rev-parse HEAD)"
 commit "Make *lists* faster & thank @someone in #12"
 commit "Fix <b>"
+commit "Release 0.1.1"
 version_is "the next version" new 0.1.1
 for file in dmg zip; do
   package 0.1.1
@@ -132,8 +133,9 @@ git tag v0.1.9 && git tag v0.1.10-test && git tag v0.1.x
 commit "After 0.1.9"
 version_is "0.1.10 comes after 0.1.9" new 0.1.10
 printf 'version = "0.2.0"\n' > core/Cargo.toml
-commit "Raise the version"
+commit "Release 0.2.0"
 version_is "a higher version in the repository" new 0.2.0
+[[ "$(scripts/release-notes.sh 0.2.0)" != *"Release 0"* ]] || fail "the notes have a commit that only raises the version"
 
 git -C "$FAKE_REMOTE" tag v0.2.0 "$first"
 package 0.2.0

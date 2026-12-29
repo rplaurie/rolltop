@@ -2,20 +2,21 @@
 # Usage: scripts/set-version.sh <version>, for example 0.2.0
 #
 # Changes the app's version everywhere it is written down: core/Cargo.toml, what the crates
-# in there ask of each other, and both lock files. Commit the result, unless this is the
-# release workflow, which changes only its own copy.
+# in there ask of each other, and both lock files. scripts/publish.sh runs this, and commits
+# those files or puts them back. The release workflow changes only its own copy.
 set -euo pipefail
 
 version="${1:-}"
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
+. scripts/versions.sh
 
 if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "error: give a version of three numbers, such as 1.2.3." >&2
   exit 1
 fi
 old="$(scripts/app-version.sh)"
-if [[ "$old" == "$version" || "$(printf '%s\n' "$old" "$version" | sort -V | tail -n 1)" != "$version" ]]; then
+if ! is_higher "$version" "$old"; then
   echo "error: the version is $old, and it can only go up." >&2
   exit 1
 fi

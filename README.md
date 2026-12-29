@@ -32,12 +32,13 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run dev` | Builds the app and opens it. If Rolltop is already open, it quits that copy first, which saves the open note. |
 | `bun run build` | Builds a release `build/Rolltop.app`. Quit Rolltop first if you opened it from there. |
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
-| `bun run publish` | Packages the app, then does the same as `bun run deploy`. Also takes `--dry-run`. |
+| `bun run publish` | Raises the version, packages the app, does the same as `bun run deploy`, and then commits the new version. See [Release an update by hand](#release-an-update-by-hand). With `--dry-run`, it uploads and commits nothing, and puts the version back. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) scripts and of the [disk image](#the-disk-image), then `swift build`, the tests of updates and `swift test` for the app. CI runs the same script. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) scripts, of `bun run publish` and of the [disk image](#the-disk-image), then `swift build`, the tests of updates and `swift test` for the app. CI runs the same script. |
 | `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. |
 | `scripts/test-performance.sh` | Measures how long the app takes to answer in a vault with 5,000 notes, and fails if something takes longer than its limit. `scripts/test.sh` doesn't run it, because the times are right only on a Mac that isn't busy. [AGENTS.md](AGENTS.md) has the rules that keep the app fast. |
 | `scripts/test-updates.ts` | Runs only the tests of [updates](#updates), after a `swift build`: a small app without windows takes Rolltop's place and updates itself from a local feed, with a made-up key. |
+| `scripts/test-publish.sh` | Runs only the tests of `bun run publish`, in a temporary repository. Nothing is packaged or deployed. |
 | `scripts/test-dmg.sh` | Runs only the tests of the [disk image](#the-disk-image), with a small stand-in for the app. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. Add `--disable-keychain` to that: otherwise SwiftPM looks for a GitHub password in your keychain when it downloads Sparkle. |
 | `scripts/package-app.sh` | Builds the app, then packages it as `build/Rolltop-<version>.dmg`, the [disk image](#the-disk-image) that people download, and `build/Rolltop-<version>.zip`, for updates. The version comes from `core/Cargo.toml`. With a [key for updates](#updates), it also signs the zip and writes the update feed, `build/appcast.xml`. |
@@ -89,7 +90,8 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
    ```sh
    cd ..
-   bun run publish --dry-run
+   scripts/package-app.sh
+   bun run deploy --dry-run
    ```
 
 5. Deploy. This also creates the `Mailbox` and `Vault` Durable Object classes, the hourly job that deletes the vaults of deleted accounts, and the DNS record and certificate for the domain. It fails, instead of creating another database, if the `id` is missing:
@@ -106,7 +108,7 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
 
 7. Turn on accounts, as described below. Until then, only the download page works.
 
-Later deploys happen with each [release](#releases), once publishing is set up. Until then, they need only `bun run publish`. `bun run deploy` is enough if the app hasn't changed, but it can't tell when the packaged app is older than the code.
+Later deploys happen with each [release](#releases), once publishing is set up. Until then, they need only `bun run publish`, which [also raises the version](#release-an-update-by-hand). `bun run deploy` is enough if the app hasn't changed. It never raises the version, and it can't tell when the packaged app is older than the code.
 
 Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database. `bunx cf d1 migrations list <uuid>` shows those that haven't been applied. A release [waits for that](#migrations).
 
@@ -198,7 +200,7 @@ Each push to `main` that passes the tests becomes a new version, without a perso
 
 **One at a time.** A release that has started is never cancelled. Commits pushed in the meantime go together into the next one, and GitHub shows the runs between as cancelled. Running a workflow again doesn't release its commit twice. Do that only while no other run waits, because it would take the waiting run's place.
 
-**Text.** The titles of the commits are what users read in the update window, followed by `app/Resources/release-notes.md`. Keep the part about the login password there until the app has a Developer ID.
+**Text.** The titles of the commits are what users read in the update window, without those that `bun run publish` makes, followed by `app/Resources/release-notes.md`. Keep the part about the login password there until the app has a Developer ID.
 
 **Tools.** `ci.yml` names the runner, Xcode and Rust that the app is built with. Keep them the same as on your Mac. The app needs the macOS 26 SDK.
 
@@ -310,11 +312,16 @@ Versions from before that have to be replaced by hand once.
 
 Only while [publishing on GitHub](#set-up-publishing) isn't set up:
 
-1. Raise the version, for example with `scripts/set-version.sh 0.1.1`, and commit the change. The version is also the build number, so it has three numbers and only ever goes up.
+1. Run `git pull`, which also gets the tags of the releases on GitHub.
 2. Say what is new in `app/Resources/release-notes.md`, which the update window shows. Keep the part about the login password until the app has a Developer ID.
-3. Run `bun run publish`. macOS asks whether `generate_appcast` may use the key. The command stops before it deploys if the version isn't higher than the published one, or if installed apps wouldn't accept the update.
+3. Run `bun run publish`. macOS asks whether `generate_appcast` may use the key. It stops before the deploy if installed apps wouldn't accept the update.
+4. Push the commit "Release <version>" that it made.
 
-If only the Worker has changed, `bun run deploy` is enough. If the packaged files of the published version are gone, make them again with `ROLLTOP_SAME_VERSION=1 bun run publish`.
+`bun run publish` takes the highest of the version in `core/Cargo.toml`, the published one and the last tag, and raises its last number, also if you have just raised it yourself. To choose a higher version, name it first: `bun run publish 0.2.0`. All other arguments go to the deploy.
+
+It commits only the files with the version, on the current branch, and only after the deploy. It never pushes or tags. If something fails, or you press Ctrl-C, it puts those files back. A deploy that seems to have failed may have gone through; just run the command again.
+
+If only the Worker has changed, `bun run deploy` is enough. It needs the packaged files of the version in `core/Cargo.toml`, which a dry run or a failed publish replaces. To make them again, run `scripts/package-app.sh`, or `ROLLTOP_SAME_VERSION=1 scripts/package-app.sh` if that version is published already.
 
 ### Until there is a Developer ID
 

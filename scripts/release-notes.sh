@@ -11,10 +11,11 @@ cd "$(dirname "$0")/.."
 
 previous="$(git tag --merged HEAD | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | grep -vxF "v$version" | sort -V | tail -n 1 || true)"
 if [[ -n "$previous" ]]; then
-  # Shows the titles as they were written. The invisible character after @ keeps GitHub from
-  # telling someone with that name.
+  # Leaves out the "Release 1.2.3" commits of scripts/publish.sh. They only raise the version,
+  # and not always to this one. Shows the other titles as they were written. The invisible
+  # character after @ keeps GitHub from telling someone with that name.
   git log --no-merges --reverse --format=%s "$previous..HEAD" |
-    perl -CSD -pe 's/([\\`*_\[\]<>&~|#])/\\$1/g; s/@/@\x{200B}/g; s/^/- /'
+    perl -CSD -ne 'next if /^Release \d+\.\d+\.\d+$/; s/([\\`*_\[\]<>&~|#])/\\$1/g; s/@/@\x{200B}/g; print "- $_"'
 else
   echo "The first release."
 fi

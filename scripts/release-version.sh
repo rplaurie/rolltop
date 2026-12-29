@@ -11,6 +11,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")/.."
+. scripts/versions.sh
 
 # Without all tags, this would give a version that exists already.
 if [[ "$(git rev-parse --is-shallow-repository)" != false ]]; then
@@ -18,20 +19,17 @@ if [[ "$(git rev-parse --is-shallow-repository)" != false ]]; then
   exit 1
 fi
 
-# The highest version among the tags that `git tag` lists with these options.
-highest() { git tag "$@" | sed -nE 's/^v([0-9]+\.[0-9]+\.[0-9]+)$/\1/p' | sort -V | tail -n 1; }
-
 state=new
-version="$(highest --points-at HEAD)"
+version="$(released_versions --points-at HEAD | highest_version)"
 if [[ -n "$version" ]]; then
   state=released
-elif [[ -n "$(highest --contains HEAD)" ]]; then
+elif [[ -n "$(released_versions --contains HEAD | highest_version)" ]]; then
   state=superseded
 else
   version="$(scripts/app-version.sh)"
-  last="$(highest)"
+  last="$(released_versions | highest_version)"
   if [[ -n "$last" ]]; then
-    version="$(printf '%s\n' "$version" "${last%.*}.$((${last##*.} + 1))" | sort -V | tail -n 1)"
+    version="$(printf '%s\n' "$version" "$(raise_version "$last")" | highest_version)"
   fi
 fi
 echo "state=$state"

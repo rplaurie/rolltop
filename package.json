@@ -7,6 +7,6 @@
     "deploy": "bun run --cwd server cf deploy --no-provision",
     "dev": "scripts/dev-app.sh",
     "licences": "scripts/licences.ts",
-    "publish": "scripts/package-app.sh && bun run deploy"
+    "publish": "scripts/publish.sh"
   }
 }
