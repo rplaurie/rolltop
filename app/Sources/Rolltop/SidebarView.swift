@@ -2,7 +2,7 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The navigation pane: the Desktop section with the folder tree, and the
+/// The navigation pane: the Desk section with the folder tree, and the
 /// Mailbox section. It never lists single notes.
 struct SidebarView: View {
     @Bindable var model: NotesModel
@@ -40,7 +40,7 @@ struct SidebarView: View {
                     .tag(SidebarItem.recentNotes)
                 ForEach(model.folders) { FolderRow(model: model, dropRows: dropRows, folder: $0) }
             } header: {
-                sectionTitle("Desktop")
+                sectionTitle("Desk")
             }
             Section {
                 Label { Text("Inbox").rowTitleColor() } icon: { Image(systemName: "tray") }
