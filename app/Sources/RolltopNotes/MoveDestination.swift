@@ -21,11 +21,11 @@ public struct MoveDestination: Identifiable, Equatable {
     public var id: UUID? { folder }
 
     /// The top level, then every folder in the sidebar's order. `current` is the
-    /// folder that the note is in.
-    static func all(in folders: [FolderNode], current: UUID?) -> [MoveDestination] {
+    /// folder that the note is in. A draft isn't in any of these places.
+    static func all(in folders: [FolderNode], current: UUID?, isDraft: Bool = false) -> [MoveDestination] {
         let places = flatten(folders, path: [])
         let details = details(of: places)
-        let topLevel = MoveDestination(folder: nil, title: "All Notes", indent: 0, detail: nil, isCurrent: current == nil)
+        let topLevel = MoveDestination(folder: nil, title: "All Notes", indent: 0, detail: nil, isCurrent: current == nil && !isDraft)
         return [topLevel] + places.map { place in
             MoveDestination(
                 folder: place.id,

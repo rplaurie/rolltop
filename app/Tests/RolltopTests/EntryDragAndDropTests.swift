@@ -1,7 +1,7 @@
 import AppKit
 import RolltopCore
 @testable import Rolltop
-import RolltopNotes
+@testable import RolltopNotes
 import SwiftUI
 import Testing
 
@@ -113,6 +113,23 @@ import Testing
         #expect(try area().draggingEntered(drag) == .copy)
         #expect(try area().performDragOperation(drag))
         #expect(try vault.entry(id: note).parentId == inner)
+    }
+
+    @Test func movesADraftToAFolderAndToAllNotes() async throws {
+        let ids = try (0..<2).map { _ in
+            try vault.saveDraft(id: nil, loadedBody: "", title: "", body: "# \n\nBen", answers: nil).draft.entry.id
+        }
+        model.mailbox.reloadDrafts()
+        model.selectSidebar(.drafts)
+        let rows = try await rows(4)
+        for (id, folder) in [(ids[0], inner), (ids[1], nil)] {
+            let drag = try drag(id, over: folder, in: rows, allowing: .copy)
+            #expect(try area().draggingEntered(drag) == .copy)
+            #expect(try area().performDragOperation(drag))
+            #expect(try vault.entry(id: id).parentId == folder)
+            #expect(try vault.note(id: id).body == "# Untitled Letter\n\nBen")
+        }
+        #expect(try vault.drafts().isEmpty)
     }
 
     @Test func refusesDropsThatWouldChangeNothingOrLoop() async throws {

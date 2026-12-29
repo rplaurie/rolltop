@@ -337,23 +337,24 @@ An app that was opened in the disk image, or in the Downloads folder without bei
 
 ## The window
 
-The window has two panes. The navigation pane has the search field, All Notes, Recent Notes (the 20 most recently edited), the folders, and the Inbox and Sent placeholders for the mailbox. The main pane lists the notes of what is selected there, with the dates they were created and edited. A folder lists only the notes directly in it.
+The window has two panes. The navigation pane has the search field, All Notes, Recent Notes (the 20 most recently edited), the folders, and the mailbox with the Inbox, Drafts and Sent. The main pane lists the notes or letters of what is selected there, with the dates they were created and edited. A folder lists only the notes directly in it.
 
 Clicking a note opens it in place of the list. The back button or ⌘[ saves it and returns to the list, at the same place. So does a click on the selected row of the navigation pane; a click on another row saves it and shows that row's list.
 
 The control at the top right of the list, or View > Sort By, sorts by last edited, date created or title. Choosing the current one again reverses the order. One choice applies to All Notes and every folder. Recent Notes always has the newest edit first, and search results the best match.
 
-“Move to” in a note's context menu, or in the File menu, puts the note in another folder, in a new one, or in no folder (All Notes).
+“Move to” in a note's context menu, or in the File menu, puts the note in another folder, in a new one, or in no folder (All Notes). It does the same with a draft, which becomes a note.
 
-Drag a note or folder onto a folder to move it there, or onto All Notes to move it to the top level. A closed folder opens when a drag stays over it.
+Drag a note, a draft or a folder onto a folder to move it there, or onto All Notes to move it to the top level. A closed folder opens when a drag stays over it.
 
 | Shortcut | What it does |
 |---|---|
 | ↑, ↓ and Return | Choose and open a note in the list |
 | ⌘[ | Close the note |
 | ⌘N, ⇧⌘N | New note, new folder |
-| ⌘⌫ | Delete the note, or the folder if the navigation pane has the focus |
+| ⌘⌫ | Delete the note or letter, or the folder if the navigation pane has the focus |
 | ⌘F | Search all notes; Return or ↓ goes to the results |
+| ⇧⌘D, ⌘R | Write a letter from the note, answer the letter |
 | ⇧⌘F | Focus mode: only the text, centred in the window. Esc leaves it. |
 
 ## Writing
@@ -404,7 +405,7 @@ When two Macs edit a note offline, the newer text stays in the note and the othe
 
 A new account has room for 2 MB, and for 1 MB more each day, up to 100 MB. Until everything fits, the core sends what does, starting with deletions, folders and contacts, and then the notes that were edited last. Letters come after the notes, and those from others may take up at most half of the room, so that nobody can keep someone's notes from syncing by writing to them. Only the Macs can keep that rule, because the server can't tell a letter from a note. The rest stays on the Mac, which tries again when the room grows, or once an hour while the whole server is full. The status in the sidebar says how much is stored and how many changes are only on this Mac.
 
-The open note takes in a synced text as one step for undo, with the cursor and the scroll position kept. If it has unsaved typing, that stays, and the synced text becomes a conflict copy.
+The open note takes in a synced text as one step for undo, with the cursor and the scroll position kept. If it has unsaved typing, that stays, and the synced text becomes a conflict copy. An open draft does the same.
 
 `rolltop_client::Live` keeps a WebSocket open on which the server says that another Mac has pushed something, or that a letter has arrived. The message has no content; the Mac then syncs as usual. Swift uses it as `LiveConnection`. It connects again by itself after a lost connection, and each time reports that there may be news, since some may have been missed. [`rolltop_wire`](core/rolltop-wire/src/lib.rs) documents the protocol.
 
@@ -412,7 +413,13 @@ The open note takes in a synced text as one step for undo, with the cursor and t
 
 ## Letters
 
-"Send…" on a note copies its text into a new letter, with the note's title as a heading, addressed to a name and an address or to someone you've written to before. The letter is written in the main window, and changing it never changes the note. Unlike in a note, its first line is ordinary text: a letter that starts with a heading has that as its title, and without one it has no title. The lists then show how its text starts. Whoever goes elsewhere with a changed letter finds its text in a new note. Whom it was for is remembered with that note, only in memory, until the notes are locked, the user signs out or Rolltop quits. The Mailbox in the sidebar has the Inbox and Sent, where a letter that is still waiting shows why.
+"Send…" on a note copies its text into a new letter, with the note's title as a heading. The letter opens in place of the note and looks like one, with three buttons at the bottom right. Changing it never changes the note. Unlike in a note, its first line is ordinary text: a letter that starts with a heading has that as its title, and without one it has no title. The lists then show how its text starts.
+
+- **Send** (⌘↩) asks whom it's for: a name and an address, or someone you've written to before. An answer goes to whoever wrote the letter. If letters are off on this Mac, it asks for the password too. Then the letter closes and is in Sent, where one that is still waiting shows why. If nobody has the name and address, a notice says so, whatever the user is doing by then, and opens the letter again to correct them.
+- **Save Draft** (⌘S) puts it in Drafts. Going elsewhere, locking or quitting does the same with a changed letter.
+- **Discard** (⇧⌘⌫) deletes it with its draft, and asks first if the user has typed something.
+
+Drafts are records of the vault, and sync like notes, with conflict copies if two Macs edit the same one. The server can't tell them from notes. Writing them needs no account. A draft of an answer remembers which letter it answers. Whom any other letter was for is only kept in memory, until the notes are locked, the user signs out or Rolltop quits. Moving a draft to All Notes or a folder makes a note of it, titled "Untitled Letter" if it had no title. Sending a draft deletes it, unless another Mac has changed it meanwhile. Search finds neither drafts nor letters. [`drafts.rs`](core/rolltop-vault/src/drafts.rs) has the rules, also for older versions of the app, which keep drafts but don't show them.
 
 The Rust core sends and receives letters. [`LettersModel`](app/Sources/RolltopNotes/LettersModel.swift) decides when the app exchanges them with the server, and has the number of unread letters. While someone is signed in and the notes are unlocked, [`DockBadge`](app/Sources/Rolltop/DockBadge.swift) shows that number on the Dock icon. The Inbox, Sent and the contacts are records of the vault, so they sync like notes. Letters can't be edited. Reading or deleting one shows on the user's other Macs, and the other person isn't told.
 
@@ -427,7 +434,8 @@ A letter is encrypted once, with a random key of its own, and the server stores 
 "Export Everything…" in the Account tab of Settings saves all notes and letters as Markdown files in one .zip file. It works without an account and offline, but not while the notes are locked. **The file isn't encrypted**, which the app says first: anyone who gets it can read it.
 
 - `Notes/` has the notes in their folders, also the empty ones, each exactly as it is stored. The files have the notes' dates.
-- `Inbox/` and `Sent/` have the letters, with whom they are from or to and when above the text. Letters that haven't been sent yet are in `Sent/`, marked "(not sent)", also those of an account that has been signed out of.
+- `Inbox/` and `Sent/` have the letters, with whom they are from or to and when above the text. Letters that are still on their way are in `Sent/`, marked "(not sent)", also those of an account that has been signed out of.
+- `Drafts/` has the letters that the user is still writing, each with when it was edited last above the text.
 - The account, all keys and the settings aren't in it, so it can't replace a backup of the vault and its key.
 
 File names come from the titles, changed where macOS or Windows couldn't store them. Names that are taken get a number. [`Exporter`](app/Sources/RolltopNotes/Export/Exporter.swift) writes the .zip file in a private temporary folder on the same disk, and only a complete one takes its place. No other readable copy reaches the disk.
@@ -476,7 +484,7 @@ What Touch ID adds to the limits below:
 
 ### What the lock doesn't do
 
-- Someone with the Mac's files and keychain still sees the user's name, the account's random id, and how many notes, folders and letters there are, with their sizes.
+- Someone with the Mac's files and keychain still sees the user's name, the account's random id, and how many notes, folders, drafts and letters there are, with their sizes.
 - They can guess passwords as fast as they can run Argon2id, and a right guess is also the account's password. Only a good password helps.
 - The vault key stays the same. Copies of the keychain from before the lock was turned on, such as backups, still hold it, and it opens newer copies of the notes too. Remains can also be left on the disk. The same goes for the account's token until that session ends, and for a copy locked with an older password.
 - While Rolltop is unlocked, the key and the notes are in its memory.

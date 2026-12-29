@@ -27,7 +27,8 @@ enum ExportFailure: Error, Equatable {
 ///     Rolltop Export 2026-12-28/
 ///         Notes/      the notes in their folders, each exactly as it is stored
 ///         Inbox/      letters, with whom they are from and when above the text
-///         Sent/       the same, and letters that haven't been sent yet
+///         Sent/       the same, and letters that are on their way
+///         Drafts/     letters that haven't been sent
 ///
 /// This takes a while, so run it off the main thread. It reads one note at a time, and between
 /// two of them the vault is free for the user and for syncing. Cancelling the task stops it.
@@ -130,26 +131,34 @@ struct Exporter {
         let unsent = try unsent()
         let inbox = try vault.letters(mailbox: .inbox)
         let sent = try vault.letters(mailbox: .sent)
-        progress.total = entries.count { $0.kind == .note } + inbox.count + sent.count + unsent.count
+        let drafts = try vault.drafts()
+        progress.total = entries.count { $0.kind == .note } + inbox.count + sent.count + unsent.count + drafts.count
         report(progress)
 
         try zip.addFolder(root, modified: now)
         try zip.addFolder("\(root)/Notes", modified: now)
         try add(entries)
         // A sync can put the text that a note had until now into a new note.
-        while case let new = try vault.entries().filter({ !seen.contains($0.id) }), !new.isEmpty {
-            progress.total += new.count { $0.kind == .note }
-            try add(new)
-        }
+        try addNewEntries()
         try add(inbox, to: "\(root)/Inbox")
         try add(sent, to: "\(root)/Sent")
         for letter in unsent { try add(letter, to: "\(root)/Sent") }
+        try add(drafts, to: "\(root)/Drafts")
+        // One may have been moved to the desk meanwhile.
+        try addNewEntries()
         try Task.checkCancellation()
         try zip.finish()
         summary.unreadable = unreadable.union(vault.unreadableRecords()).count
     }
 
     // MARK: Notes
+
+    private mutating func addNewEntries() throws {
+        while case let new = try vault.entries().filter({ !seen.contains($0.id) }), !new.isEmpty {
+            progress.total += new.count { $0.kind == .note }
+            try add(new)
+        }
+    }
 
     private mutating func add(_ entries: [Entry]) throws {
         let known = Set(entries.map(\.id)).union(folders.keys)
@@ -236,6 +245,24 @@ struct Exporter {
                 unsentTo: letter.recipientName, writtenAt: letter.writtenAt, mayBeSent: letter.mayBeSent, date: exporter.text(for:)
             )
             try exporter.addLetter(letter.title, facts, letter.body, date: letter.writtenAt, to: folder, mark: " (not sent)")
+        }
+    }
+
+    private mutating func add(_ drafts: [DraftEntry], to folder: String) throws {
+        let drafts = drafts.sorted { a, b in
+            let (first, second) = (a.createdAt ?? .distantPast, b.createdAt ?? .distantPast)
+            return first == second ? a.id.uuidString < b.id.uuidString : first < second
+        }
+        for entry in drafts {
+            try step(entry.id) { exporter in
+                let draft = try exporter.vault.draft(id: entry.id)
+                let facts = LetterFacts.facts(
+                    unsentTo: draft.entry.answers?.name, writtenAt: draft.entry.editedAt, mayBeSent: false, date: exporter.text(for:)
+                )
+                try exporter.addLetter(
+                    draft.entry.title, facts, draft.body, date: draft.entry.editedAt ?? exporter.now, to: folder
+                )
+            }
         }
     }
 

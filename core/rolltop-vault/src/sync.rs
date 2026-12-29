@@ -73,6 +73,8 @@ pub struct Changes {
     pub letters: Vec<Uuid>,
     /// The same for contacts.
     pub contacts: Vec<Uuid>,
+    /// The same for drafts, also for those that are notes now.
+    pub drafts: Vec<Uuid>,
 }
 
 impl Changes {
@@ -81,6 +83,7 @@ impl Changes {
             && self.deleted.is_empty()
             && self.letters.is_empty()
             && self.contacts.is_empty()
+            && self.drafts.is_empty()
     }
 }
 
@@ -678,16 +681,26 @@ impl Vault {
             self.unreadable.remove(&id);
             let existed = self.nodes.contains_key(&id);
             let mail_before = self.mail.kind(id);
+            let was_draft = self.drafts.contains(id);
             self.hide(id);
             let kind = touched.now.as_ref().map(|(payload, _)| payload.kind);
             if let Some((payload, version)) = &touched.now {
                 self.show(id, payload, *version);
             }
             let changes = &mut page.changes;
+            let is_draft = kind == Some(RecordKind::Draft);
+            if (was_draft || is_draft) && touched.looks_different {
+                changes.drafts.push(id);
+            }
+            if is_draft && existed {
+                // The note was deleted, and its text came back from a Mac where it was still a
+                // draft.
+                changes.deleted.push(id);
+            }
             match kind.or(mail_before) {
                 Some(RecordKind::Letter) if touched.looks_different => changes.letters.push(id),
                 Some(RecordKind::Contact) if touched.looks_different => changes.contacts.push(id),
-                Some(RecordKind::Letter | RecordKind::Contact) => {}
+                Some(RecordKind::Letter | RecordKind::Contact | RecordKind::Draft) => {}
                 Some(RecordKind::Note | RecordKind::Folder) => {
                     if touched.looks_different {
                         changes.changed.push(id);
@@ -761,7 +774,7 @@ impl Vault {
             return Err(VaultError::NotSyncing);
         }
         let key = self.key.clone();
-        let (nodes, mail) = (&self.nodes, &self.mail);
+        let (nodes, mail, drafts) = (&self.nodes, &self.mail, &self.drafts);
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -778,6 +791,7 @@ impl Vault {
         let mut waiting = waiting(&tx, false)?;
         waiting.sort_by_cached_key(|waiting| {
             let edited = nodes.get(&waiting.id).and_then(|node| node.edited_at);
+            let edited = edited.or_else(|| drafts.edited_at(waiting.id));
             let date = edited.or_else(|| mail.date(waiting.id));
             let place = if is_received(&waiting.id) {
                 Place::ReceivedLetter
@@ -957,15 +971,25 @@ impl Vault {
         })
     }
 
+    fn marker(&self, id: Uuid) -> Result<Option<Marker>> {
+        let sealed = own_version(&self.conn, id)?;
+        let opened = sealed.and_then(|sealed| Opened::new(&self.key, id, &sealed).ok());
+        Ok(match opened.map(|opened| opened.contents) {
+            Some(Contents::Deleted(marker)) => Some(marker),
+            _ => None,
+        })
+    }
+
+    /// If this Mac knows that `id` is a note or draft that was deleted, when it was made.
+    pub(crate) fn deleted_note(&self, id: Uuid) -> Result<Option<Option<Millis>>> {
+        let marker = self.marker(id)?;
+        let marker = marker.filter(|marker| marker.deleted == RecordKind::Note);
+        Ok(marker.map(|marker| marker.created_at))
+    }
+
     /// Makes the deleted note `id` again with this text, where it was.
     pub(crate) fn bring_back(&mut self, id: Uuid, title: &str, body: &str) -> Result<Note> {
-        let marker = match own_version(&self.conn, id)? {
-            Some(sealed) => Opened::new(&self.key, id, &sealed).ok(),
-            None => None,
-        };
-        let Some(Contents::Deleted(marker)) = marker.map(|opened| opened.contents) else {
-            return Err(VaultError::NotFound(id));
-        };
+        let marker = self.marker(id)?.ok_or(VaultError::NotFound(id))?;
         if marker.deleted != RecordKind::Note {
             return Err(VaultError::NotANote(id));
         }

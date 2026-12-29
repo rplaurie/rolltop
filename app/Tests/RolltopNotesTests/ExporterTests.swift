@@ -203,6 +203,25 @@ import Testing
         #expect(try vault.unreadLetters() == 2)
     }
 
+    @Test func drafts() throws {
+        let answer = LetterAnswer(letter: UUID(), contact: nil, name: "Ben", accountId: "AAAAAAAAAAAAAAAAAAAAAA")
+        _ = try vault.vault.saveDraft(id: nil, loadedBody: "", title: "Re: Hello", body: "# Re: Hello", answers: answer)
+        let moved = try vault.vault.saveDraft(id: nil, loadedBody: "", title: "", body: "Ben", answers: nil).draft.entry.id
+        #expect(try export() == ExportSummary(letters: 2))
+        var folder = try unpack()
+        #expect(try paths(in: folder) == ["Notes/", "Drafts/", "Drafts/Letter without a title.md", "Drafts/Re- Hello.md"])
+        let text = try text("Drafts/Re- Hello.md", in: folder)
+        #expect(text.hasPrefix("- To: Ben\n- Written: ") && text.hasSuffix("- Not sent yet\n\n---\n\n# Re: Hello"))
+
+        // One that is moved to the desk after the notes were written isn't missing.
+        vault.onDraft = { [vault] id in
+            if id == moved { _ = try! vault.vault.moveDraft(id: id, parentId: nil, loadedBody: "Ben", title: "Moved", body: "Ben") }
+        }
+        #expect(try export() == ExportSummary(notes: 1, letters: 1))
+        folder = try unpack()
+        #expect(try paths(in: folder).contains("Notes/Moved.md"))
+    }
+
     // MARK: A vault that changes meanwhile
 
     @Test func changesDuringTheExport() throws {

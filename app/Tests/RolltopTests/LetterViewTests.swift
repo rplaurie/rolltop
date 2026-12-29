@@ -40,7 +40,7 @@ import Testing
 
         var body: some View {
             ZStack {
-                MailboxView(mailbox: notes.mailbox, parts: parts, style: .standard, focusedPane: $pane)
+                MailboxView(model: notes, parts: parts, style: .standard, focusedPane: $pane)
                     .onAppear { pane = .noteList }
                 if let open = notes.mailbox.openLetter {
                     LetterPane(open: open, mailbox: notes.mailbox, parts: parts, style: .standard)
@@ -163,6 +163,22 @@ import Testing
         #expect(font?.pointSize == EditorStyle.standard.textSize)
     }
 
+    /// Without an account too.
+    @Test func theKeyboardOpensADraftForWriting() async throws {
+        let id = try #require(mac.app.vault).saveDraft(id: nil, loadedBody: "", title: "", body: "# \n\nBen", answers: nil).draft.entry.id
+        let drafts = try #require(mac.app.notes)
+        drafts.mailbox.reloadDrafts()
+        drafts.selectSidebar(.drafts)
+        let window = try await openMainWindow()
+        defer { window.close() }
+        #expect(drafts.mailbox.rows.map(\.title) == [""])
+        drafts.mailbox.moveSelection(by: 1)
+        try await mac.wait { drafts.focusedPane == .noteList }
+        try await window.press(.return)
+        try await mac.wait { mac.composer.source == .draft(id) }
+        #expect(mac.composer.text.hasSuffix("Ben"))
+    }
+
     @Test func aClickOpensALetter() async throws {
         try await signIn()
         let window = try await openMailbox()
@@ -191,10 +207,13 @@ import Testing
         let note = try #require(main.notes.first?.id)
         let window = try await openMainWindow()
         defer { window.close() }
+        // As in the app, where the text goes on under the toolbar.
+        window.styleMask.insert(.fullSizeContentView)
         main.openNote(note)
         try await mac.wait { window.firstResponder is MarkdownTextView }
         let noteEditor = try #require(window.firstResponder as? MarkdownTextView)
         noteEditor.setSelectedRange(NSRange(location: 4, length: 0))
+        let place = try await firstLine(of: noteEditor, in: window)
         focusMode.enter()
 
         mac.composer.start(.note(note))
@@ -202,30 +221,172 @@ import Testing
         #expect(!focusMode.isOn)
         #expect(editors(in: window).map(\.string) == ["Hello\n\nBen"])
         #expect(!editors(in: window).contains(noteEditor))
-        // The buttons have their place below the letter.
-        let canvas = try #require(editors(in: window).first?.enclosingScrollView)
-        #expect(canvas.convert(canvas.bounds, to: nil).minY > 90)
+        // It looks like the note, at the same place.
+        let editor = try #require(editors(in: window).first)
+        try await mac.wait { window.firstResponder === editor }
+        let letterPlace = try await firstLine(of: editor, in: window)
+        #expect(letterPlace == place)
+
+        #expect(popover(of: window) == nil)
+        #expect(window.performKeyEquivalent(with: try key("\r", 36, .command)))
+        try await mac.wait { popover(of: window) != nil }
+        #expect(mac.composer.isAskingToSend && mac.mail.written.isEmpty)
+        // Escape goes back to the text.
+        mac.composer.stopAskingToSend()
+        try await mac.wait { popover(of: window) == nil }
+        #expect(window.firstResponder === editor && mac.composer.source != nil)
+
+        mac.composer.askToSend()
+        (mac.composer.name, mac.composer.address) = ("Ben", "221B Baker Street")
+        mac.composer.send()
+        // The note goes on where it was.
+        try await mac.wait { mac.composer.source == nil && popover(of: window) == nil }
+        try await mac.wait { window.firstResponder === noteEditor }
+        #expect(editors(in: window) == [noteEditor])
+        #expect(noteEditor.selectedRange().location == 4)
+        #expect(main.openNoteID == note && main.notes.count == 1)
+    }
+
+    /// The popover's window can't be in front in a test, so this opens its contents alone.
+    private func openSendPopover() async throws -> KeyWindow {
+        mac.composer.askToSend()
+        return try await KeyWindow.open(
+            SendPopover(composer: mac.composer, account: mac.flow, settings: settings), width: 500, height: 500
+        )
+    }
+
+    private func key(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false) throws -> NSEvent {
+        try #require(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
+            context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: code
+        ))
+    }
+
+    private func popover(of window: NSWindow) -> NSWindow? {
+        window.childWindows?.first { NSStringFromClass(Swift.type(of: $0)).contains("Popover") }
+    }
+
+    /// Where a text begins in the window.
+    private func firstLine(of editor: NSTextView, in window: KeyWindow) async throws -> NSPoint {
+        try await window.settle()
+        let frame = editor.firstRect(forCharacterRange: NSRange(location: 0, length: 0), actualRange: nil)
+        return window.convertFromScreen(frame).origin
+    }
+
+    @Test func addressingWithTheKeyboard() async throws {
+        try await signIn()
+        _ = try composeNote()
+        let window = try await openSendPopover()
+        defer { window.close() }
         // Nothing may offer or remember an address.
-        let fields = views(NSTextField.self, in: window).filter { $0.isEditable && !($0 is NSSearchField) }
-        #expect(fields.suffix(2).allSatisfy { $0.contentType == nil && !$0.isAutomaticTextCompletionEnabled })
-        try await mac.wait { window.firstResponder is NSTextView && window.firstResponder !== noteEditor }
+        let fields = views(NSTextField.self, in: window).filter(\.isEditable)
+        #expect(fields.count == 2 && fields.allSatisfy { $0.contentType == nil && !$0.isAutomaticTextCompletionEnabled })
+        try await mac.wait { window.firstResponder is NSTextView }
         try await type("Ben", in: window) { mac.composer.name == "Ben" }
         try await window.press(.tab)
         try await type("221B Baker Street", in: window) { mac.composer.address == "221B Baker Street" }
         // Return in a field mustn't send something that can't be taken back.
         try await window.press(.return)
         #expect(mac.mail.written.isEmpty)
-        mac.composer.send()
-        try await mac.wait { mac.composer.screen == .sent }
-        #expect(mac.mail.written.map(\.recipient) == [.person(name: "Ben", address: "221B Baker Street")])
-        try await window.settle()
-        try await window.press(.escape)
+        #expect(window.performKeyEquivalent(with: try key("\r", 36, .command)))
         try await mac.wait { mac.composer.source == nil }
-        // The note goes on where it was.
-        try await mac.wait { window.firstResponder === noteEditor }
-        #expect(editors(in: window) == [noteEditor])
-        #expect(noteEditor.selectedRange().location == 4)
-        #expect(main.openNoteID == note && main.notes.count == 1)
+        #expect(mac.mail.written.map(\.recipient) == [.person(name: "Ben", address: "221B Baker Street")])
+    }
+
+    @Test func aReplyOnlySaysWhomItGoesTo() async throws {
+        try await signIn()
+        mac.composer.start(.reply(vault.mail[0].entry))
+        mac.composer.edit("# Hi", generation: mac.composer.generation)
+        let window = try await openSendPopover()
+        defer { window.close() }
+        #expect(views(NSTextField.self, in: window).filter(\.isEditable).isEmpty)
+        // The focus is on Send.
+        try await window.press(.return)
+        try await mac.wait { mac.composer.source == nil }
+        #expect(mac.mail.written.map(\.recipient) == [.reply(letter: vault.mail[0].entry.id)])
+    }
+
+    @Test func thePasswordIsAskedForOnlyWhileLettersAreOff() async throws {
+        try await signIn()
+        mac.mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
+        mac.letters.macDidWake()
+        try await mac.wait { mac.letters.needsPassword }
+        mac.composer.start(.reply(vault.mail[0].entry))
+        let window = try await openSendPopover()
+        defer { window.close() }
+        #expect(views(NSSecureTextField.self, in: window).count == 1)
+        try await mac.wait { window.firstResponder is NSTextView }
+        mac.mail.passwordError = .WrongPassword
+        try await type("wrong", in: window) { mac.composer.password == "wrong" }
+        mac.composer.send()
+        try await mac.wait { mac.composer.failedField == .password }
+        #expect(mac.composer.source != nil && mac.mail.written.isEmpty)
+    }
+
+    @Test func withoutAnAccountSendOffersOne() async throws {
+        _ = try composeNote()
+        let window = try await openSendPopover()
+        defer { window.close() }
+        #expect(views(NSTextField.self, in: window).filter(\.isEditable).isEmpty)
+        try await window.press(.space)
+        try await mac.wait { mac.flow.screen == .signUp }
+        #expect(!mac.composer.isAskingToSend && mac.composer.source != nil)
+    }
+
+    @Test(arguments: [NSSize(width: 380, height: 360), NSSize(width: 1000, height: 700)], [12.0, 17, 28])
+    func theButtonsDoNotHideTheEnd(size: NSSize, textSize: Double) async throws {
+        settings.textSize = textSize
+        _ = try composeNote("# Hello\n\n" + (1...80).map { "Line \($0)" }.joined(separator: "\n\n"))
+        mac.app.notes?.sidebar.isShown = size.width > 380
+        let window = try await openMainWindow(width: size.width, height: size.height)
+        defer { window.close() }
+        let editor = try await editLetter(in: window)
+        try await type(" and the end", in: window) { mac.composer.text.hasSuffix(" and the end") }
+        editor.scrollRangeToVisible(editor.selectedRange())
+        try await window.settle()
+        let cursor = window.convertFromScreen(editor.firstRect(forCharacterRange: editor.selectedRange(), actualRange: nil))
+        #expect(cursor.height > 0 && cursor.minY >= LetterBar.room(settings) - LetterBar.margin)
+        #expect(cursor.maxY < size.height)
+    }
+
+    @Test(arguments: [true, false]) func theButtonsWorkWithTheKeyboard(isNoteOpen: Bool) async throws {
+        let window = try await openMainWindow()
+        defer { window.close() }
+        try mac.write("# Hello\n\nBen")
+        let note = try #require(mac.app.notes?.notes.first?.id)
+        if isNoteOpen { mac.app.notes?.openNote(note) }
+        try await window.settle()
+        mac.composer.start(.note(note))
+        _ = try await editLetter(in: window)
+        // Out of the text, where Tab indents a list.
+        window.sendEvent(try key("\t", 48, .control))
+        try await window.settle()
+        #expect(!(window.firstResponder is MarkdownTextView))
+        // Discard is the first button.
+        try await window.press(.space)
+        try await mac.wait { mac.composer.source == nil }
+        #expect(try mac.app.vault?.drafts().isEmpty == true)
+        #expect(try mac.app.vault?.note(id: note).body == "# Hello\n\nBen")
+    }
+
+    @Test func aReturnedLetterShowsWithoutTakingTheFocus() async throws {
+        try await signIn()
+        mac.mail.onExchange = { letters, _ in
+            for index in letters.waiting.indices { letters.waiting[index].status = .noSuchPerson }
+            return lettersReport()
+        }
+        _ = try composeNote()
+        (mac.composer.name, mac.composer.address) = ("Ben", "221B Baker Street")
+        let window = try await openMainWindow()
+        defer { window.close() }
+        mac.composer.send()
+        try await mac.wait { mac.letters.returned != nil && window.firstResponder is MarkdownTextView }
+        let focused = window.firstResponder
+        try await window.settle()
+        #expect(window.firstResponder === focused)
+        mac.composer.start(.waiting(try #require(mac.letters.returned)))
+        try await mac.wait { popover(of: window) != nil }
+        #expect(mac.composer.failedField == .name && mac.composer.address == "221B Baker Street")
     }
 
     @Test func theCopyIsEditedAndTheNoteIsNot() async throws {
@@ -244,9 +405,11 @@ import Testing
         #expect(mac.composer.text == "# Hello\n\n**Ben**!")
         // A failure leaves the editor as it is, with its undo steps.
         mac.mail.writeError = .TooLarge
+        mac.composer.askToSend()
         mac.composer.send()
         #expect(mac.composer.isSending)
         try await mac.wait { mac.composer.failure != nil }
+        mac.composer.stopAskingToSend()
         try await mac.wait { window.firstResponder === editor && editor.isEditable }
         #expect(editor.undoManager?.canUndo == true)
         #expect(mac.app.notes?.text == "# Hello\n\nBen")
@@ -315,12 +478,12 @@ import Testing
         #expect(window.childWindows?.isEmpty != false)
         try await window.press(.escape)
         #expect(mac.composer.source == nil)
-        #expect(mac.app.notes?.notes.map(\.title) == ["Re: Hello"])
+        #expect(mac.app.notes?.mailbox.drafts.map(\.title) == ["Re: Hello"])
         try await mac.wait { mac.app.notes?.focusedPane == .noteList }
         #expect(editors(in: window).isEmpty)
     }
 
-    @Test func escapeWorksInAFieldAndWithoutAnAccount() async throws {
+    @Test func escapeWorksWithAndWithoutAnAccount() async throws {
         let window = try await openMainWindow()
         defer { window.close() }
         _ = try composeNote()
@@ -330,7 +493,8 @@ import Testing
 
         try await signIn()
         mac.composer.start(.note(try #require(mac.app.notes?.openNoteID)))
-        try await mac.wait { (window.firstResponder as? NSTextView).map { !($0 is MarkdownTextView) } == true }
+        try await window.settle()
+        #expect(window.firstResponder === editors(in: window).first)
         try await window.press(.escape)
         #expect(mac.composer.source == nil)
     }
@@ -398,8 +562,9 @@ import Testing
         _ = try await editLetter(in: window)
         try await type("!", in: window) { mac.composer.text.hasSuffix("!") }
         #expect(window.delegate!.windowShouldClose!(window))
-        let kept = try #require(mac.app.vault?.recentNotes(limit: 9).first { $0.id != note })
-        #expect(try mac.app.vault?.note(id: kept.id).body == "# Hello\n\nBen!")
+        let kept = try #require(mac.app.vault?.drafts().first)
+        #expect(try mac.app.vault?.draft(id: kept.id).body == "# Hello\n\nBen!")
+        #expect(try mac.app.vault?.note(id: note).body == "# Hello\n\nBen")
     }
 
     @Test func lockingClosesTheLetterAndKeepsIt() async throws {
@@ -421,59 +586,8 @@ import Testing
 
         #expect(await mac.flow.unlock(password: "password") == nil)
         #expect(mac.app.notes?.isWritingLetter == false)
-        let note = try #require(mac.app.notes?.notes.first)
-        #expect(try mac.app.vault?.note(id: note.id).body == "# Re: Hello\n\nHalf a letter")
-    }
-
-    /// A slow server can answer while the user already types somewhere else.
-    @Test func anAnswerLeavesTheFocusWhereTheUserTypes() async throws {
-        try await signIn()
-        let folder = try #require(try mac.app.vault?.createFolder(parentId: nil, title: "Folder").id)
-        mac.app.notes?.takeInSyncedChanges()
-        let gate = Gate()
-        mac.mail.onExchange = { letters, _ in
-            await gate.wait()
-            for index in letters.waiting.indices { letters.waiting[index].status = .noSuchPerson }
-            return lettersReport()
-        }
-        mac.composer.start(.reply(vault.mail[0].entry))
-        let window = try await openMainWindow()
-        defer { window.close() }
-        try await mac.wait { window.firstResponder is MarkdownTextView }
-        mac.composer.send()
-        try await mac.wait { mac.composer.screen == .sending }
-        try await window.settle()
-        mac.app.notes?.beginRenaming(folder)
-        try await mac.wait { window.firstResponder is NSTextView && !(window.firstResponder is MarkdownTextView) }
-        let naming = window.firstResponder
-        gate.open()
-        try await mac.wait { mac.composer.failure != nil }
-        // Long enough for the focus to move, if it does.
-        try await window.settle()
-        #expect(window.firstResponder === naming)
-        #expect(mac.app.notes?.renamingID == folder)
-    }
-
-    @Test(arguments: [NSSize(width: 380, height: 360), NSSize(width: 1400, height: 900)], [12.0, 17, 28])
-    func everythingFitsAtEveryTextSize(pane: NSSize, textSize: Double) async throws {
-        try await signIn()
-        settings.textSize = textSize
-        _ = try composeNote()
-        let view = ComposePane(
-            composer: mac.composer, account: mac.flow, settings: settings, controller: MarkdownEditorController()
-        )
-        let host = NSHostingView(rootView: view)
-        host.frame.size = pane
-        host.layoutSubtreeIfNeeded()
-        func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-        let fields = all(in: host).compactMap { $0 as? NSTextField }.filter(\.isEditable)
-        #expect(fields.count == 2)
-        for field in fields {
-            let frame = field.convert(field.bounds, to: host)
-            #expect(frame.minX >= 0 && frame.maxX <= pane.width && frame.width > 100)
-        }
-        // The letter still has room.
-        let editor = try #require(all(in: host).compactMap { $0 as? EditorCanvas }.first)
-        #expect(editor.frame.height > 100 && editor.frame.width == pane.width)
+        let draft = try #require(mac.app.notes?.mailbox.drafts.first)
+        #expect(try mac.app.vault?.draft(id: draft.id).body == "# Re: Hello\n\nHalf a letter")
+        #expect(mac.app.notes?.notes.isEmpty == true)
     }
 }

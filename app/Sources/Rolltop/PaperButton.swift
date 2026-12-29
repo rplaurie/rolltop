@@ -9,6 +9,8 @@ struct PaperButton: View {
     var size: CGFloat = 17
     /// Without the coloured shape, for what matters less.
     var isQuiet = false
+    /// Smaller, for above a text.
+    var isFloating = false
     let action: () -> Void
     @State private var isHovered = false
     @FocusState private var isFocused: Bool
@@ -17,7 +19,7 @@ struct PaperButton: View {
     var body: some View {
         Button(title, action: action)
             .buttonStyle(PaperButtonStyle(
-                font: Font(font.font(size: size)), size: size, isQuiet: isQuiet,
+                font: Font(font.font(size: size)), size: size, isQuiet: isQuiet, isFloating: isFloating,
                 isHovered: isHovered && isEnabled, isFocused: isFocused
             ))
             .onHover { isHovered = $0 }
@@ -40,6 +42,7 @@ private struct PaperButtonStyle: ButtonStyle {
     let font: Font
     let size: CGFloat
     let isQuiet: Bool
+    let isFloating: Bool
     let isHovered: Bool
     let isFocused: Bool
     @Environment(\.isEnabled) private var isEnabled
@@ -51,10 +54,14 @@ private struct PaperButtonStyle: ButtonStyle {
             .fixedSize()
             .foregroundStyle(Color(nsColor: isQuiet ? Palette.link : Palette.text))
             .opacity(isEnabled ? 1 : 0.5)
-            .padding(.horizontal, size * (isQuiet ? 0.5 : 1.3))
-            .padding(.vertical, size * (isQuiet ? 0.25 : 0.65))
+            .padding(.horizontal, size * (isQuiet ? 0.5 : isFloating ? 0.9 : 1.3))
+            .padding(.vertical, size * (isQuiet ? 0.25 : isFloating ? 0.4 : 0.65))
             .background {
-                if !isQuiet { shape.fill(Color(nsColor: Palette.selection)) }
+                if !isQuiet {
+                    // The shadow only shows that it's above the text.
+                    shape.fill(Color(nsColor: Palette.selection))
+                        .shadow(color: .black.opacity(isFloating ? 0.15 : 0), radius: isFloating ? 4 : 0, y: isFloating ? 1 : 0)
+                }
                 shape.fill(Color(nsColor: Palette.text)).opacity(configuration.isPressed ? 0.16 : isHovered ? 0.07 : 0)
                 if isFocused || !isQuiet {
                     shape.strokeBorder(Color(nsColor: isFocused ? Palette.secondaryText : Palette.line), lineWidth: isFocused ? 2 : 1)

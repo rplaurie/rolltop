@@ -33,6 +33,7 @@ import Testing
         #expect(content(of: .allNotes) == .newNoteButton)
         #expect(content(of: .recentNotes) == .newNoteButton)
         #expect(content(of: .inbox) == nil)
+        #expect(content(of: .drafts) == nil)
         #expect(content(of: .sent) == nil)
     }
 

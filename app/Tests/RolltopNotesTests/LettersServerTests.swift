@@ -36,7 +36,7 @@ struct LettersServerTests {
 
     private func send(from mac: TestMac) async throws {
         mac.composer.send()
-        try await mac.wait { !mac.composer.isSending }
+        try await mac.wait { !mac.composer.isSending && !mac.letters.isExchanging }
     }
 
     @Test func twoPeople() async throws {
@@ -51,13 +51,13 @@ struct LettersServerTests {
         ada.composer.name = "Ben \(id)"
         ada.composer.address = "221C Baker Street, London"
         try await send(from: ada)
-        #expect(ada.composer.screen == .writing)
-        #expect(ada.composer.failure != nil)
+        #expect(ada.composer.source == nil)
+        ada.composer.start(.waiting(try #require(ada.letters.returned)))
+        #expect(ada.composer.failedField == .name && ada.composer.address == "221C Baker Street, London")
         ada.composer.address = "221B Baker Street, London"
         try await send(from: ada)
-        #expect(ada.composer.screen == .sent)
+        #expect(ada.composer.source == nil)
         #expect(ada.letters.waiting.isEmpty)
-        #expect(ada.composer.stop())
         #expect(adasNotes.notes.map(\.title) == ["Hello"])
 
         // Ben asks for nothing: the live connection tells their Mac.
@@ -73,8 +73,8 @@ struct LettersServerTests {
         ben.composer.start(.reply(entry))
         ben.composer.edit("# Re: Hello\n\nDear Ada", generation: ben.composer.generation)
         try await send(from: ben)
-        #expect(ben.composer.screen == .sent)
-        #expect(ben.composer.stop())
+        #expect(ben.composer.source == nil)
+        #expect(bensNotes.mailbox.drafts.isEmpty)
         #expect(bensNotes.notes.allSatisfy { $0.title != "Re: Hello" })
         bensNotes.selectSidebar(.sent)
         #expect(bensNotes.mailbox.rows.map(\.title) == ["Re: Hello"])

@@ -52,6 +52,8 @@ impl Texts {
 struct User {
     /// The open note and its body when the editor loaded it.
     editor: Option<(Uuid, String)>,
+    /// The same for the letter that is being written, whose draft may not exist yet.
+    letter: Option<(Option<Uuid>, String)>,
     /// The body of every note, as far as the app was told about changes.
     view: HashMap<Uuid, String>,
 }
@@ -131,7 +133,11 @@ impl World {
         let mut random = self.random.borrow_mut();
         let mut texts = self.texts.borrow_mut();
         let mut user = user.borrow_mut();
-        let User { editor, view } = &mut *user;
+        let User {
+            editor,
+            letter,
+            view,
+        } = &mut *user;
         self.time.pass(random.below(60_000) as u64);
 
         let entries: Vec<Entry> = mac.everything().into_iter().map(|s| s.entry).collect();
@@ -146,7 +152,56 @@ impl World {
         let note = random.pick(&notes);
         let folder = random.pick(&folders);
 
-        match random.below(100) {
+        let drafts: Vec<Uuid> = mac.app(|v| Ok(v.drafts().iter().map(|d| d.id).collect()));
+        let draft = random.pick(&drafts);
+
+        match random.below(125) {
+            100..103 => *letter = Some((None, String::new())),
+            103..107 => {
+                let Some(draft) = draft else { return };
+                *letter = Some((Some(draft), mac.app(|v| v.draft(draft)).body));
+            }
+            // The user types, maybe before the app heard that the draft has changed.
+            107..117 => {
+                let Some((id, loaded)) = letter else { return };
+                let title = texts.new_title();
+                let new = body(&title);
+                let saved = mac.app(|v| v.save_draft(*id, loaded, &title, &new, None));
+                if let Some(old) = loaded.lines().next() {
+                    texts.done_with.insert(old[2..].to_owned());
+                }
+                *letter = Some((Some(saved.draft.entry.id), new));
+            }
+            // It is sent.
+            117..121 => {
+                let Some((Some(id), loaded)) = letter else {
+                    return;
+                };
+                let sent = mac.with(|v| v.delete_draft(*id, Some(loaded))).unwrap();
+                assert!(matches!(sent, Ok(_) | Err(VaultError::NotFound(_))));
+                texts
+                    .done_with
+                    .insert(loaded.lines().next().unwrap()[2..].to_owned());
+                *letter = None;
+            }
+            121..125 => {
+                let Some(id) = draft else { return };
+                let old = mac.app(|v| v.draft(id));
+                // Some have no title until then.
+                let title = match random.percent(50) {
+                    true => old.entry.title.clone(),
+                    false => texts.new_title(),
+                };
+                let new = body(&title);
+                if old.body != new {
+                    texts.done_with.insert(old.entry.title);
+                }
+                let moved = mac.app(|v| v.move_draft(id, place, &old.body, &title, &new));
+                assert!(moved.is_some());
+                view.insert(id, new);
+                // It can be deleted as a note, and come back with a conflict's other text.
+                texts.deleted.insert(id);
+            }
             0..12 => {
                 let title = texts.new_title();
                 let note = mac.app(|v| v.create_note(place, &title, &body(&title)));
@@ -198,7 +253,7 @@ impl World {
                 *editor = Some((note, mac.app(|v| v.get_note(note)).body));
             }
             // The editor saves, maybe before the app heard that the note has changed.
-            84.. => {
+            _ => {
                 let Some((id, loaded)) = editor else { return };
                 let title = texts.new_title();
                 let new = body(&title);
@@ -209,7 +264,10 @@ impl World {
                 }
                 view.insert(*id, new.clone());
                 if let Some(copy) = saved.conflict_copy {
-                    view.insert(copy, mac.app(|v| v.get_note(copy)).body);
+                    // It can be a draft.
+                    if let Some(Ok(copy)) = mac.with(|v| v.get_note(copy)) {
+                        view.insert(copy.id, copy.body);
+                    }
                 }
                 *loaded = new;
             }
@@ -338,9 +396,13 @@ fn run(seed: u64) {
     );
 
     let expected = macs[0].0.everything();
+    let drafts = |mac: &Mac| mac.app(|v| Ok(v.drafts()));
+    let expected_drafts = drafts(&macs[0].0);
     for (mac, user) in &mut macs {
         assert_eq!(mac.everything(), expected);
+        assert_eq!(drafts(mac), expected_drafts);
         restart(mac, user);
+        assert_eq!(drafts(mac), expected_drafts);
         assert_eq!(mac.everything(), expected, "the same after a restart");
     }
 
@@ -372,7 +434,9 @@ fn run(seed: u64) {
         }
     }
     for text in &texts.written {
-        let is_kept = kept.contains_key(text) || texts.done_with.contains(text);
+        let is_kept = kept.contains_key(text)
+            || expected_drafts.iter().any(|draft| draft.title == *text)
+            || texts.done_with.contains(text);
         assert!(is_kept, "lost: {text}");
     }
 }
@@ -381,6 +445,7 @@ fn restart(mac: &mut Mac, user: &mut RefCell<User>) {
     mac.restart();
     // The editor saved before the app quit, or its text was never in the vault.
     user.get_mut().editor = None;
+    user.get_mut().letter = None;
 }
 
 #[test]

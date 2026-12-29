@@ -187,6 +187,7 @@ fn payload(kind: RecordKind, title: String, body: String, date: Option<SystemTim
         conflict_of: None,
         letter: None,
         contact: None,
+        answers: None,
         history: History::default(),
     }
 }

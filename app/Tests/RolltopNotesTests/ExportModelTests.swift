@@ -47,12 +47,12 @@ import Testing
         mac.composer.start(.reply(letter("Hello").entry))
         mac.composer.edit("# Re: Hello\n\nDraft", generation: mac.composer.generation)
         await model.export(to: file)
-        #expect(model.state == .finished(ExportSummary(notes: 1), file))
-        #expect(try contents("Re- Hello.md") == "# Re: Hello\n\nDraft")
+        #expect(model.state == .finished(ExportSummary(notes: 0, letters: 1), file))
+        #expect(try contents("Re- Hello.md").hasSuffix("# Re: Hello\n\nDraft"))
     }
 
     /// The export has the note and the changed copy. The letter stays open, and what the user
-    /// types next goes into the same new note.
+    /// types next goes into the same draft.
     @Test func aChangedLetterThatIsOpen() async throws {
         try mac.write("# Hello\n\nBen")
         let id = try #require(notes.notes.first?.id)
@@ -62,16 +62,16 @@ import Testing
 
         mac.composer.edit("# Dear Ben\n\nBen, changed", generation: mac.composer.generation)
         await model.export(to: file)
-        #expect(model.state == .finished(ExportSummary(notes: 2), file))
+        #expect(model.state == .finished(ExportSummary(notes: 1, letters: 1), file))
         #expect(try contents("Hello.md") == "# Hello\n\nBen")
-        #expect(try contents("Dear Ben.md") == "# Dear Ben\n\nBen, changed")
+        #expect(try contents("Dear Ben.md").hasSuffix("# Dear Ben\n\nBen, changed"))
         #expect(mac.composer.source == .note(id) && mac.composer.text == "# Dear Ben\n\nBen, changed")
 
         mac.composer.edit("# Dear Ben\n\nBen, changed again", generation: mac.composer.generation)
         #expect(mac.composer.leave())
         await model.export(to: file)
-        #expect(model.state == .finished(ExportSummary(notes: 2), file))
-        #expect(try contents("Dear Ben.md") == "# Dear Ben\n\nBen, changed again")
+        #expect(model.state == .finished(ExportSummary(notes: 1, letters: 1), file))
+        #expect(try contents("Dear Ben.md").hasSuffix("# Dear Ben\n\nBen, changed again"))
     }
 
     /// They wait on this Mac, whoever is signed in now.

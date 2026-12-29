@@ -356,6 +356,7 @@ impl Mac {
             all.lost_names.extend(changes.lost_names);
             all.letters.extend(changes.letters);
             all.contacts.extend(changes.contacts);
+            all.drafts.extend(changes.drafts);
         });
         (report.unwrap(), all.into_inner())
     }

@@ -191,6 +191,25 @@ struct PerformanceTests {
 
     // MARK: Letters
 
+    /// More drafts than anyone has.
+    @Test func drafts() async throws {
+        let app = try await TestApp(hasAccount: true)
+        defer { app.close() }
+        let model = app.model, composer = try #require(app.mac?.composer)
+        for i in 0..<500 {
+            let title = "Draft \(i)", body = "# \(title)\n\n" + String(repeating: "Dear Ben, it rained again. ", count: 50)
+            _ = try app.vault.saveDraft(id: nil, loadedBody: "", title: title, body: body, answers: nil)
+        }
+        model.mailbox.reloadDrafts()
+        try await app.settle()
+        try await app.measure("open Drafts", limit: 45, before: { _ in model.selectSidebar(.allNotes) }) { _ in
+            model.selectSidebar(.drafts)
+        }
+        try await app.measure("arrow key in Drafts", limit: 12, runs: 24) { _ in model.mailbox.moveSelection(by: 1) }
+        let ids = model.mailbox.drafts.map(\.id)
+        try await app.measure("open a draft", limit: 45, before: { _ in composer.stop() }) { composer.start(.draft(ids[$0 * 10])) }
+    }
+
     @Test func writingLetters() async throws {
         let app = try await TestApp(hasAccount: true)
         defer { app.close() }

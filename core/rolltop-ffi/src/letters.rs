@@ -10,7 +10,7 @@ use rolltop_client as client;
 use rolltop_letters as core;
 use rolltop_sync::{SharedVault, SignedInServer};
 use rolltop_vault::uuid::Uuid;
-use rolltop_vault::{self as vault, mail};
+use rolltop_vault::{self as vault, drafts, mail};
 use rolltop_wire::account::{AccountId, Session};
 use rolltop_wire::letters::LetterId;
 use rolltop_wire::{ApiError, Identity};
@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 use crate::account::{AccountClient, AccountError, AccountSession, in_background, token_of};
 use crate::sync::{ObservedVault, SyncObserver};
-use crate::vault::{Vault, VaultError};
+use crate::vault::{Note, Vault, VaultError};
 
 // ---- What is in the vault ----
 
@@ -149,6 +149,159 @@ impl Vault {
     pub fn contacts(&self) -> Result<Vec<Contact>, VaultError> {
         let contacts = self.lock()?.contacts().into_iter();
         Ok(contacts.map(Contact::from).collect())
+    }
+}
+
+// ---- Drafts ----
+
+/// The letter that a draft answers. Give it back to `save_draft` as it is.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct LetterAnswer {
+    pub letter: Uuid,
+    /// Who wrote it, for when the letter isn't there any more. Nil if their contact is damaged.
+    pub contact: Option<Uuid>,
+    /// Their name, as in `LetterEntry`. Can be empty.
+    pub name: String,
+    /// The id of their account.
+    pub account_id: String,
+}
+
+/// A letter that the user hasn't sent yet, without its text. Drafts sync like notes, but aren't
+/// among them.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct DraftEntry {
+    pub id: Uuid,
+    /// Can be empty.
+    pub title: String,
+    /// As in `LetterEntry`.
+    pub preview: String,
+    pub created_at: Option<SystemTime>,
+    pub edited_at: Option<SystemTime>,
+    /// Nil if it isn't a reply.
+    pub answers: Option<LetterAnswer>,
+    /// For a conflict copy: the draft it is a copy of, which may be gone by now.
+    pub conflict_of: Option<Uuid>,
+}
+
+/// A draft with its Markdown.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Draft {
+    pub entry: DraftEntry,
+    pub body: String,
+}
+
+/// What `save_draft` did.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct SavedDraft {
+    /// Has another id than before if the text needed a new draft.
+    pub draft: Draft,
+    /// The draft that keeps the text a sync had put into this one meanwhile.
+    pub conflict_copy: Option<Uuid>,
+}
+
+fn answer(vault: &vault::Vault, answer: drafts::Answer) -> LetterAnswer {
+    let contact = vault.contact_of(&answer.account);
+    let contact_id = contact.as_ref().map(|contact| contact.id);
+    LetterAnswer {
+        letter: answer.letter,
+        contact: contact_id,
+        name: match contact {
+            Some(contact) if contact.is_name_confirmed || answer.name.is_empty() => contact.name,
+            _ => answer.name,
+        },
+        account_id: answer.account.to_text(),
+    }
+}
+
+fn draft_entry(vault: &vault::Vault, draft: drafts::DraftEntry) -> DraftEntry {
+    DraftEntry {
+        id: draft.id,
+        title: draft.title,
+        preview: draft.preview,
+        created_at: draft.created_at,
+        edited_at: draft.edited_at,
+        answers: draft.answers.map(|a| answer(vault, a)),
+        conflict_of: draft.conflict_of,
+    }
+}
+
+#[uniffi::export]
+impl Vault {
+    /// All drafts, with the last edited first.
+    pub fn drafts(&self) -> Result<Vec<DraftEntry>, VaultError> {
+        let vault = self.lock()?;
+        let drafts = vault.drafts().into_iter();
+        Ok(drafts.map(|draft| draft_entry(&vault, draft)).collect())
+    }
+
+    /// Reads a draft with its text.
+    pub fn draft(&self, id: Uuid) -> Result<Draft, VaultError> {
+        let mut vault = self.lock()?;
+        let draft = vault.draft(id)?;
+        Ok(Draft {
+            entry: draft_entry(&vault, draft.entry),
+            body: draft.body,
+        })
+    }
+
+    /// What a draft of an answer to this letter remembers.
+    pub fn answer_to(&self, letter: Uuid) -> Result<LetterAnswer, VaultError> {
+        let vault = self.lock()?;
+        let stored = vault.answer_to(letter)?;
+        Ok(answer(&vault, stored))
+    }
+
+    /// Saves what the user typed into a letter. `id` is its draft, or nil for a new one, and
+    /// `loaded_body` what that draft's text was when the editor last loaded or saved it.
+    ///
+    /// If a sync has changed the draft since, the typed text keeps it and the other becomes a
+    /// conflict copy. If it was deleted, it comes back. If it has become a note, the note stays
+    /// as it is and there is a new draft.
+    pub fn save_draft(
+        &self,
+        id: Option<Uuid>,
+        loaded_body: String,
+        title: String,
+        body: String,
+        answers: Option<LetterAnswer>,
+    ) -> Result<SavedDraft, VaultError> {
+        let answers = answers.and_then(|answer| {
+            Some(drafts::Answer {
+                letter: answer.letter,
+                account: AccountId::from_text(&answer.account_id)?,
+                name: answer.name,
+            })
+        });
+        let mut vault = self.lock()?;
+        let saved = vault.save_draft(id, &loaded_body, &title, &body, answers.as_ref())?;
+        Ok(SavedDraft {
+            draft: Draft {
+                entry: draft_entry(&vault, saved.draft.entry),
+                body: saved.draft.body,
+            },
+            conflict_copy: saved.conflict_copy,
+        })
+    }
+
+    /// Makes a note of a draft, in `parent_id` or at the top level if nil. `title` and `body`
+    /// are the note's text, made from `loaded_body`: a note has a title. Returns nil if a sync
+    /// has changed the draft's text since. Read it again then.
+    pub fn move_draft(
+        &self,
+        id: Uuid,
+        parent_id: Option<Uuid>,
+        loaded_body: String,
+        title: String,
+        body: String,
+    ) -> Result<Option<Note>, VaultError> {
+        let note = (self.lock()?).move_draft(id, parent_id, &loaded_body, &title, &body)?;
+        Ok(note.map(Note::from))
+    }
+
+    /// Deletes a draft on all of the user's Macs. With `known_body`, only if that is still its
+    /// text, because another Mac may have changed it. Returns whether it is gone.
+    pub fn delete_draft(&self, id: Uuid, known_body: Option<String>) -> Result<bool, VaultError> {
+        Ok(self.lock()?.delete_draft(id, known_body.as_deref())?)
     }
 }
 
@@ -681,5 +834,53 @@ mod tests {
         session.token = "x".into();
         let result = Letters::new(client, vault, session);
         assert_eq!(result.err(), Some(LettersError::SignedOut));
+    }
+
+    #[test]
+    fn drafts_keep_what_they_answer() {
+        let dir = TempDir::new().unwrap();
+        let path = dir.path().join("vault").to_string_lossy().into_owned();
+        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        assert_eq!(vault.drafts().unwrap(), []);
+
+        let mut answers = LetterAnswer {
+            letter: Uuid::from_u128(1),
+            contact: None,
+            name: "Ben".into(),
+            account_id: AccountId::from_bytes([1; 16]).to_text(),
+        };
+        let save = |id, loaded: &str, body: &str, answers: &LetterAnswer| {
+            let answers = Some(answers.clone());
+            (vault.save_draft(id, loaded.into(), String::new(), body.into(), answers)).unwrap()
+        };
+        let saved = save(None, "", "One", &answers);
+        let id = saved.draft.entry.id;
+        assert_eq!(saved.draft.entry.answers, Some(answers.clone()));
+        assert_eq!(saved.conflict_copy, None);
+        assert_eq!(vault.draft(id).unwrap(), saved.draft.clone());
+        assert_eq!(vault.drafts().unwrap(), [saved.draft.entry]);
+        assert!(vault.answer_to(answers.letter).is_err());
+
+        // Another Mac's text gets a draft of its own.
+        let saved = save(Some(id), "Zero", "Two", &answers);
+        assert_eq!(
+            vault.draft(saved.conflict_copy.unwrap()).unwrap().body,
+            "One"
+        );
+        assert!(!vault.delete_draft(id, Some("One".into())).unwrap());
+        let moved =
+            |loaded: &str| vault.move_draft(id, None, loaded.into(), "Two".into(), "# Two".into());
+        assert_eq!(moved("One").unwrap(), None);
+        assert_eq!(moved("Two").unwrap().unwrap().body, "# Two");
+        assert!(
+            vault
+                .delete_draft(saved.conflict_copy.unwrap(), None)
+                .unwrap()
+        );
+        assert_eq!(vault.drafts().unwrap(), []);
+
+        // Only made-up answers have such an id.
+        answers.account_id = "x".into();
+        assert_eq!(save(None, "", "Three", &answers).draft.entry.answers, None);
     }
 }

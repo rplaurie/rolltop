@@ -3,10 +3,10 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The Inbox or Sent, in place of the note list. It looks and works like that one, but its
-/// rows can't be dragged, renamed or moved.
+/// The Inbox, Drafts or Sent, in place of the note list. It looks and works like that one, but
+/// its rows can't be renamed, and only drafts can be dragged and moved.
 struct MailboxView: View {
-    let mailbox: MailboxModel
+    let model: NotesModel
     let parts: LetterParts
     let style: EditorStyle
     var focusedPane: FocusState<Pane?>.Binding
@@ -16,6 +16,7 @@ struct MailboxView: View {
 
     private static let top = "top"
     private var font: EditorFont { style.typeface }
+    private var mailbox: MailboxModel { model.mailbox }
     private var letters: LettersModel { parts.letters }
     private var actions: LetterActions { LetterActions(parts: parts, openWindow: openWindow) }
 
@@ -25,7 +26,7 @@ struct MailboxView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text(mailbox.shown == .sent ? "Sent" : "Inbox")
+                        Text(title)
                             .font(Font(font.font(.bold, size: 28)))
                             .foregroundStyle(Color(nsColor: Palette.text))
                             .accessibilityAddTraits(.isHeader)
@@ -37,7 +38,7 @@ struct MailboxView: View {
                     .id(Self.top)
                     ForEach(rows) { row in
                         LetterRow(
-                            row: row, mailbox: mailbox, actions: actions, dates: NoteDates(now: now), font: font,
+                            row: row, model: model, actions: actions, dates: NoteDates(now: now), font: font,
                             isSelected: row.id == mailbox.selection
                         )
                     }
@@ -61,15 +62,30 @@ struct MailboxView: View {
         }
     }
 
-    /// The empty list explains by itself that letters need an account.
+    private var title: String {
+        switch mailbox.shown {
+        case .drafts: "Drafts"
+        case .sent: "Sent"
+        case .inbox, nil: "Inbox"
+        }
+    }
+
+    /// The empty list explains by itself that letters need an account. Drafts don't.
     private func notices(hasRows: Bool) -> [LettersNotice] {
-        guard let shown = mailbox.shown else { return [] }
+        let shown: LetterMailbox
+        switch mailbox.shown {
+        case .inbox: shown = .inbox
+        case .sent: shown = .sent
+        case .drafts, nil: return []
+        }
         return letters.notices(for: shown).filter { hasRows || $0 != .noAccount }
     }
 
     @ViewBuilder private var empty: some View {
         VStack(spacing: 20) {
-            if !letters.hasAccount {
+            if mailbox.shown == .drafts {
+                EmptyMessage(headline: "No drafts", hint: "Letters you haven’t sent yet will be here.", font: font)
+            } else if !letters.hasAccount {
                 EmptyMessage(
                     headline: "Letters need an account",
                     hint: "With one, you can send a note to someone as a letter, and get letters from people who know your name and address. Only the two of you can read them.",
@@ -93,7 +109,7 @@ struct MailboxView: View {
         case .downArrow: mailbox.moveSelection(by: 1)
         default:
             guard press.phase == .down, let id = mailbox.selection else { return .ignored }
-            mailbox.open(id)
+            actions.open(id, in: mailbox)
         }
         return .handled
     }
@@ -111,25 +127,51 @@ struct MailboxView: View {
 /// A letter's title, or how it starts if it has none, with whom it's from or to and its date below it.
 private struct LetterRow: View {
     let row: MailboxModel.Row
-    let mailbox: MailboxModel
+    let model: NotesModel
     let actions: LetterActions
     let dates: NoteDates
     let font: EditorFont
     let isSelected: Bool
 
+    private var mailbox: MailboxModel { model.mailbox }
+
     var body: some View {
-        Button { mailbox.open(row.id) } label: { content.paperRow(isSelected: isSelected) }
+        if case .draft(let draft) = row {
+            // As a note's row, because a button can't be dragged.
+            content(copyOf: draft.conflictOf)
+                .paperRow(isSelected: isSelected)
+                .onTapGesture { open() }
+                .onDrag { DraggedEntry.provider(for: draft.id) } preview: { Text(shownTitle).lineLimit(1).padding(8) }
+                .contextMenu {
+                    Button("Open") { open() }
+                    MoveMenu(model: model, noteID: draft.id)
+                    LetterButtons(row: row, mailbox: mailbox, actions: actions)
+                }
+                .accessibilityElement(children: .combine)
+                .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
+                .accessibilityAction { open() }
+        } else {
+            letter
+        }
+    }
+
+    private var shownTitle: String { row.preview.isEmpty ? letterTitle(row.title) : row.preview }
+
+    private func open() { actions.open(row.id, in: mailbox) }
+
+    private var letter: some View {
+        Button { open() } label: { content().paperRow(isSelected: isSelected) }
             .buttonStyle(RowButtonStyle())
             // The arrow keys go through the list.
             .focusable(false)
             .contextMenu {
-                Button("Open") { mailbox.open(row.id) }
+                Button("Open") { open() }
                 LetterButtons(row: row, mailbox: mailbox, actions: actions)
             }
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 
-    private var content: some View {
+    private func content(copyOf original: UUID? = nil) -> some View {
         VStack(alignment: .leading, spacing: 5) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if row.isUnread {
@@ -139,13 +181,14 @@ private struct LetterRow: View {
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
                         .accessibilityLabel("Unread")
                 }
-                Text(row.preview.isEmpty ? letterTitle(row.title) : row.preview)
+                Text(shownTitle)
                     .font(Font(font.font(row.isUnread ? .bold : .regular, size: 17)))
                     .foregroundStyle(Color(nsColor: row.title.isEmpty ? Palette.secondaryText : Palette.text))
                     .lineLimit(1)
             }
             HStack(spacing: 16) {
-                Text(person(row)).lineLimit(1)
+                if original != nil { ConflictLabel(whatWasEdited: "draft") }
+                if let person = person(row) { Text(person).lineLimit(1) }
                 Text(dates.description(of: row)).lineLimit(1)
             }
             .font(Font(font.font(size: 12.5)))
@@ -182,6 +225,8 @@ struct LetterButtons: View {
         switch row {
         case .letter(let letter):
             if letter.mailbox == .inbox { Button("Reply") { actions.compose(.reply(letter)) } }
+            Button("Delete…", role: .destructive) { mailbox.requestDeletion(of: row) }
+        case .draft:
             Button("Delete…", role: .destructive) { mailbox.requestDeletion(of: row) }
         case .waiting(let letter):
             Button("Try Again") { actions.parts.letters.retry(letter.id) }
@@ -248,9 +293,10 @@ private struct NoticeView: View {
 /// What to call a letter.
 func letterTitle(_ title: String) -> String { title.isEmpty ? "Letter without a title" : title }
 
-/// Whom a letter is from or to.
-func person(_ row: MailboxModel.Row) -> String {
-    let name = row.name.isEmpty ? "someone without a name" : row.name
+/// Whom a letter is from or to. Nil for a draft that isn't for anyone yet.
+func person(_ row: MailboxModel.Row) -> String? {
+    guard var name = row.name else { return nil }
+    if name.isEmpty { name = "someone without a name" }
     if case .letter(let letter) = row, letter.mailbox == .inbox { return "From \(name)" }
     return "To \(name)"
 }

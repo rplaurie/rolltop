@@ -104,7 +104,7 @@ private final class SidebarClicks {
 
     /// What the table's rows are for. Nil is a section's title.
     private var items: [SidebarItem?] {
-        [nil, .allNotes, .recentNotes, .folder(outer), .folder(inner), .folder(other), nil, .inbox, .sent]
+        [nil, .allNotes, .recentNotes, .folder(outer), .folder(inner), .folder(other), nil, .inbox, .drafts, .sent]
     }
 
     private func views<V: NSView>(_ type: V.Type) -> [V] {

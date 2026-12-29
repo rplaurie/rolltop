@@ -19,7 +19,7 @@ enum EmptyNoteList: Equatable {
         switch model.sidebarSelection {
         case .allNotes, .recentNotes, .folder: self = .newNoteButton
         // `MailboxView` has these.
-        case .inbox, .sent: return nil
+        case .inbox, .drafts, .sent: return nil
         }
     }
 }

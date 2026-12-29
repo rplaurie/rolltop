@@ -27,14 +27,6 @@ public final class LettersModel {
         }
     }
 
-    /// What became of a letter that the user has just sent.
-    enum Outcome: Equatable {
-        case sent
-        case waiting(WaitingLetter)
-        /// The user has signed out or discarded it meanwhile.
-        case unknown
-    }
-
     private struct Current {
         let session: AccountSession
         let vault: Vault
@@ -56,6 +48,8 @@ public final class LettersModel {
     /// Why the last exchange stopped early. Nil if it didn't.
     public private(set) var problem: LettersError?
     public var sheet: Sheet?
+    /// Letters that need the user, who has seen that.
+    private var seenReturned: Set<UUID> = []
 
     private var task: Task<Void, Never>?
     /// What the last exchange left on the server.
@@ -68,6 +62,8 @@ public final class LettersModel {
     @ObservationIgnored private var accountID: String?
     /// Called when someone else is signed in, or nobody any more.
     @ObservationIgnored var onAccountChange: () -> Void = {}
+    /// Called after `waiting` was read again.
+    @ObservationIgnored var onRefresh: () -> Void = {}
     @ObservationIgnored private var current: Current?
     @ObservationIgnored private var running: Running?
     @ObservationIgnored private var isNextWanted = false
@@ -80,7 +76,6 @@ public final class LettersModel {
     /// The user has to sign in again before this session is of any use.
     @ObservationIgnored private var deadSession: AccountSession?
     @ObservationIgnored private var wasOnline = true
-    @ObservationIgnored private var discarded: Set<UUID> = []
 
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored private let account: AccountModel
@@ -184,6 +179,16 @@ public final class LettersModel {
         }
     }
 
+    /// A letter that stays in Sent until the user does something, for the main window to say so.
+    /// It can come back long after the user sent it. Nil once they have seen it.
+    public var returned: WaitingLetter? { waiting.first { Self.needsUser($0) && !seenReturned.contains($0.id) } }
+
+    public func dismissReturned(_ id: UUID) { seenReturned.insert(id) }
+
+    private static func needsUser(_ letter: WaitingLetter) -> Bool {
+        letter.status == .noSuchPerson || letter.status == .keyChanged
+    }
+
     /// The user has seen that these Macs get letters.
     public func dismissAddedMacs() { keep(addedMacs: []) }
 
@@ -200,17 +205,6 @@ public final class LettersModel {
         refresh()
         start(.user)
         return id
-    }
-
-    /// Waits until the exchange that sends a letter is over, and says what became of it.
-    func outcome(of id: UUID) async -> Outcome {
-        let session = account.session
-        await task?.value
-        refresh()
-        if let letter = waiting.first(where: { $0.id == id }) { return .waiting(letter) }
-        let isKnown = session != nil && session == account.session && !discarded.contains(id)
-            && (try? use { try $0.outbox() }) != nil
-        return isKnown ? .sent : .unknown
     }
 
     /// Tries a letter again at once.
@@ -234,7 +228,6 @@ public final class LettersModel {
         } catch .NotFound {
             return
         }
-        discarded.insert(id)
     }
 
     /// The Markdown of a letter that hasn't been sent.
@@ -395,6 +388,10 @@ public final class LettersModel {
         keyChanges = (try? use { try $0.keyChanges() }) ?? []
         macs = (try? use { try $0.macs() }) ?? []
         app.notes?.mailbox.waiting = waiting
+        // One that is tried again and comes back is news.
+        let seen = seenReturned.intersection(waiting.filter(Self.needsUser).map(\.id))
+        if seen != seenReturned { seenReturned = seen }
+        onRefresh()
     }
 
     private func canExchange(for trigger: RateLimit.Trigger?) -> Bool {

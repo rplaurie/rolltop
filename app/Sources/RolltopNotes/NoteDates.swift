@@ -21,12 +21,15 @@ public struct NoteDates {
             .compactMap(\.self)
     }
 
-    /// When a letter was sent, such as "Yesterday", or when one that is waiting was written.
+    /// When a letter was sent, such as "Yesterday", or when one that is waiting was
+    /// written, or a draft edited.
     public func description(of row: MailboxModel.Row) -> String {
         switch row {
         case .letter(let letter):
             let text = text(for: letter.date)
             return text.prefix(1).capitalized + text.dropFirst()
+        case .draft(let draft):
+            return draft.editedAt.map { "Edited \(text(for: $0))" } ?? ""
         case .waiting(let letter):
             return "Written \(text(for: letter.writtenAt))"
         }

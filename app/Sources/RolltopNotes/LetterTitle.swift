@@ -14,4 +14,14 @@ public enum LetterTitle {
     static func preview(of start: String) -> String {
         NoteTitle.shortened(MarkdownText.summary(of: start))
     }
+
+    /// The text of a note that was a letter. A letter without a title gets one, as a heading,
+    /// because the first line of a note is always its title.
+    static func textOfNote(from letter: String) -> String {
+        guard title(of: letter).isEmpty else { return letter }
+        let text = String(letter.trimmingPrefix(while: \.isWhitespace))
+        // It may start with a heading that nothing was typed into.
+        let isHeading = MarkdownText.openingHeading(of: text) != nil
+        return NoteTitle.replacingTitle(of: isHeading ? text : "# \n\n" + text, with: "Untitled Letter")
+    }
 }

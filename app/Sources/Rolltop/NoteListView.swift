@@ -104,7 +104,7 @@ struct NoteListView: View {
         case .recentNotes: return "Recent Notes"
         case .folder: return model.selectedFolderTitle
         // `MailboxView` has these.
-        case .inbox, .sent: return ""
+        case .inbox, .drafts, .sent: return ""
         }
     }
 }
@@ -195,6 +195,20 @@ private struct PaperRow: ViewModifier {
     }
 }
 
+/// Marks a conflict copy in a list.
+struct ConflictLabel: View {
+    let whatWasEdited: String
+
+    var body: some View {
+        Label("Conflict copy", systemImage: "doc.on.doc")
+            .foregroundStyle(Color(nsColor: Palette.text))
+            .padding(.horizontal, 8)
+            .padding(.vertical, 2)
+            .background(Color(nsColor: Palette.warning), in: Capsule())
+            .help("The same \(whatWasEdited) was edited on two Macs at the same time. This is the text that isn’t in it.")
+    }
+}
+
 /// A note's title with its dates below it.
 struct NoteRow: View {
     static let inset: CGFloat = 16
@@ -216,12 +230,7 @@ struct NoteRow: View {
             if !dates.isEmpty || note.conflictOf != nil {
                 HStack(spacing: 16) {
                     if note.conflictOf != nil {
-                        Label("Conflict copy", systemImage: "doc.on.doc")
-                            .foregroundStyle(Color(nsColor: Palette.text))
-                            .padding(.horizontal, 8)
-                            .padding(.vertical, 2)
-                            .background(Color(nsColor: Palette.warning), in: Capsule())
-                            .help("The same note was edited on two Macs at the same time. This is the text that isn’t in it.")
+                        ConflictLabel(whatWasEdited: "note")
                     }
                     ForEach(dates, id: \.self) { Text($0) }
                 }

@@ -93,6 +93,8 @@ struct MainWindow: View {
                 model.sidebar.isShown = true
                 DispatchQueue.main.async { focusedPane = .search }
             }
+            // Nothing else says so to someone who can't see that the letter has closed.
+            .onChange(of: letters?.composer.sentCount) { AccessibilityNotification.Announcement("Sending your letter").post() }
             .modifier(NotesAlerts(model: model))
             .modifier(MailboxAlerts(mailbox: model.mailbox, letters: letters?.letters, settings: settings))
     }
@@ -126,6 +128,7 @@ struct MainWindow: View {
             .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
             .overlay { openNote }
             .overlay(alignment: .trailing) { letter }
+            .overlay(alignment: .bottomTrailing) { returnedLetter }
             .onExitCommand { focusMode.leave() }
             .onAppear {
                 model.editor = controller
@@ -170,11 +173,11 @@ struct MainWindow: View {
         }
     }
 
-    /// The notes, or the letters if the Inbox or Sent is selected.
+    /// The notes, or the letters if the Inbox, Drafts or Sent is selected.
     @ViewBuilder private var list: some View {
         if let letters, model.isMailboxShown {
             let mailbox = model.mailbox
-            MailboxView(mailbox: mailbox, parts: letters, style: settings.editorStyle, focusedPane: $focusedPane)
+            MailboxView(model: model, parts: letters, style: settings.editorStyle, focusedPane: $focusedPane)
                 .disabled(mailbox.openLetter != nil)
                 .accessibilityHidden(mailbox.openLetter != nil)
                 .overlay {
@@ -232,6 +235,18 @@ struct MainWindow: View {
                 composer: letters.composer, account: letters.account, settings: settings, controller: letterController
             )
             .frame(width: pane.width)
+        }
+    }
+
+    @ViewBuilder private var returnedLetter: some View {
+        if let letters {
+            ReturnedLetter(letters: letters.letters, settings: settings) {
+                letterActions?.compose(.waiting($0))
+            } showSent: {
+                model.selectSidebar(.sent)
+            }
+            // Not on the buttons of a letter.
+            .padding(.bottom, model.isWritingLetter ? LetterBar.room(settings) - LetterBar.margin : 0)
         }
     }
 
@@ -419,9 +434,11 @@ private struct MailboxAlerts: ViewModifier {
                 Button(isWaiting(row) ? "Discard" : "Delete", role: .destructive) { mailbox.confirmDeletion() }
                 Button("Cancel", role: .cancel) { mailbox.cancelDeletion() }
             } message: { row in
-                Text(isWaiting(row)
-                    ? "It hasn’t been sent, and won’t be. If you sent it from a note, the note stays."
-                    : "This deletes it on all your Macs. The other person keeps theirs. You can’t undo this.")
+                switch row {
+                case .waiting: Text("It hasn’t been sent, and won’t be. If you sent it from a note, the note stays.")
+                case .draft: Text("You can’t undo this.")
+                case .letter: Text("This deletes it on all your Macs. The other person keeps theirs. You can’t undo this.")
+                }
             }
             .alert(
                 "That didn’t work",

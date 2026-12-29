@@ -9,6 +9,7 @@ public enum SidebarItem: Hashable, Sendable {
     case recentNotes
     case folder(UUID)
     case inbox
+    case drafts
     case sent
 }
 
@@ -74,6 +75,7 @@ public final class NotesModel {
             sidebarHighlight = sidebarSelection
             mailbox.shown = switch sidebarSelection {
             case .inbox: .inbox
+            case .drafts: .drafts
             case .sent: .sent
             default: nil
             }
@@ -180,7 +182,7 @@ public final class NotesModel {
     /// a sync made.
     @ObservationIgnored var onChange: () -> Void = {}
 
-    @ObservationIgnored private let vault: any VaultProtocol
+    @ObservationIgnored let vault: any VaultProtocol
     @ObservationIgnored private let scheduler: any Scheduler
     @ObservationIgnored private let defaults: UserDefaults
     @ObservationIgnored private var isRevertingSearch = false
@@ -214,7 +216,7 @@ public final class NotesModel {
 
     public var isSearching: Bool { !searchText.allSatisfy(\.isWhitespace) }
 
-    /// Whether the main pane belongs to the Inbox or to Sent. An open note is above it.
+    /// Whether the main pane belongs to the Inbox, Drafts or Sent. An open note is above it.
     public var isMailboxShown: Bool { mailbox.shown != nil && !isSearching }
 
     /// Whether the main pane shows a letter.
@@ -223,6 +225,8 @@ public final class NotesModel {
     /// Set while the user writes a letter, which covers the main pane. Closes the letter and
     /// keeps what was typed. Returns false, with the letter still there, if that failed.
     public internal(set) var leaveLetter: (() -> Bool)?
+    /// Set along with it. Shows what a sync has changed in the letter's draft.
+    @ObservationIgnored var takeInDraft: () -> Void = {}
     public var isWritingLetter: Bool { leaveLetter != nil }
     /// Whether the open note is what the main pane shows.
     public var isNoteShown: Bool { openNoteID != nil && !isWritingLetter }
@@ -362,7 +366,7 @@ public final class NotesModel {
         case .allNotes: return order.sorted(tree.allNotes)
         case .recentNotes: return vault.recentNotes(limit: UInt32(Self.recentNotesLimit))
         case .folder(let id): return order.sorted(tree.notes(in: id))
-        case .inbox, .sent: return []
+        case .inbox, .drafts, .sent: return []
         }
     }
 
@@ -373,7 +377,7 @@ public final class NotesModel {
         if isSearching { return false }
         switch sidebarSelection {
         case .allNotes, .folder: return true
-        case .recentNotes, .inbox, .sent: return false
+        case .recentNotes, .inbox, .drafts, .sent: return false
         }
     }
 
@@ -494,6 +498,7 @@ public final class NotesModel {
     /// naming something, or reading. The cursor and the highlight stay where they were.
     public func takeInSyncedChanges() {
         takeInOpenNote()
+        takeInDraft()
         refreshWhenPossible()
         mailbox.reload()
         mailbox.onSync()
@@ -503,13 +508,6 @@ public final class NotesModel {
     /// other Macs get them by syncing.
     func takeInLetters() {
         mailbox.reload()
-        onChange()
-    }
-
-    /// Shows a note that was written outside this model, and lets it sync.
-    func takeInWrittenNote() {
-        takeInOpenNote()
-        refreshWhenPossible()
         onChange()
     }
 
@@ -655,19 +653,29 @@ public final class NotesModel {
     // MARK: Moving
 
     public func canMove(_ id: UUID, to folder: UUID?) -> Bool {
+        if let folder, tree[folder]?.kind != .folder { return false }
+        if draft(id) != nil { return true }
         guard let entry = tree[id], entry.parentId != folder else { return false }
         guard let folder else { return true }
-        return tree[folder]?.kind == .folder && folder != id && !tree.ancestors(of: folder).contains(id)
+        return folder != id && !tree.ancestors(of: folder).contains(id)
+    }
+
+    /// Only drafts that show can be dragged or moved.
+    private func draft(_ id: UUID) -> DraftEntry? {
+        guard mailbox.shown == .drafts else { return nil }
+        return mailbox.drafts.first { $0.id == id }
     }
 
     /// Moves a note or folder into `folder`, or to the top level if nil. Returns
-    /// false if it's already there or a folder would end up inside itself.
+    /// false if it's already there or a folder would end up inside itself. A draft
+    /// becomes a note there.
     @discardableResult
     public func move(_ id: UUID, to folder: UUID?) -> Bool {
         guard canMove(id, to: folder) else { return false }
         // Its row may leave the list, with the name being edited.
         if id == renamingID { commitRenaming() }
         if id == openNoteID { save() }
+        if draft(id) != nil { return moveDraft(id, to: folder) }
         return attempt {
             _ = try vault.moveEntry(id: id, parentId: folder)
             refreshKeepingPlace()
@@ -675,12 +683,32 @@ public final class NotesModel {
         }
     }
 
-    /// The note that the Move to command applies to.
-    public var moveTarget: UUID? { isWritingLetter ? nil : openNoteID ?? listSelection }
+    private func moveDraft(_ id: UUID, to folder: UUID?) -> Bool {
+        attempt {
+            var note: Note?
+            // Again if a sync changes the text in between.
+            while note == nil {
+                let body = try vault.draft(id: id).body
+                let titled = LetterTitle.textOfNote(from: body)
+                note = try vault.moveDraft(id: id, parentId: folder, loadedBody: body, title: NoteTitle.title(of: titled), body: titled)
+            }
+            mailbox.reloadDrafts()
+            refreshWhenPossible()
+        }
+    }
+
+    /// The note that commands apply to.
+    public var noteTarget: UUID? { isWritingLetter ? nil : openNoteID ?? listSelection }
+
+    /// The note or draft that the Move to command applies to.
+    public var moveTarget: UUID? {
+        if case .draft(let draft) = letterTarget { return draft.id }
+        return noteTarget
+    }
 
     /// Where the note `id` can go, and where it is now.
     public func moveDestinations(for id: UUID) -> [MoveDestination] {
-        MoveDestination.all(in: folders, current: tree[id]?.parentId)
+        MoveDestination.all(in: folders, current: tree[id]?.parentId, isDraft: tree[id] == nil)
     }
 
     /// Moves a note into a new folder at the top level and starts editing the
@@ -706,12 +734,12 @@ public final class NotesModel {
     /// What the Delete command applies to: the selected folder when the sidebar
     /// has the focus, otherwise the open note or the one highlighted in the list.
     public var deletionTarget: UUID? {
-        focusedPane == .sidebar ? selectedFolder : moveTarget
+        focusedPane == .sidebar ? selectedFolder : noteTarget
     }
 
     public var isDeletionTargetFolder: Bool { focusedPane == .sidebar }
 
-    /// The letter that commands apply to, if the Inbox or Sent is in the main pane.
+    /// The letter or draft that commands apply to, if the Inbox, Drafts or Sent is in the main pane.
     public var letterTarget: MailboxModel.Row? {
         isMailboxShown && !isListCovered && focusedPane != .sidebar ? mailbox.target : nil
     }

@@ -49,7 +49,7 @@ public final class ExportModel {
             return
         }
         guard composer.save() else {
-            state = .failed("Your letter couldn’t be kept as a note, so nothing was exported. \(composer.saveFailure ?? "")")
+            state = .failed("Your letter couldn’t be kept as a draft, so nothing was exported. \(composer.saveFailure ?? "")")
             return
         }
         state = .exporting(done: 0, total: 0)

@@ -46,6 +46,8 @@ struct SidebarView: View {
                 Label { Text("Inbox").rowTitleColor() } icon: { Image(systemName: "tray") }
                     .badge(unreadCount)
                     .tag(SidebarItem.inbox)
+                Label { Text("Drafts").rowTitleColor() } icon: { Image(systemName: "square.and.pencil") }
+                    .tag(SidebarItem.drafts)
                 Label { Text("Sent").rowTitleColor() } icon: { Image(systemName: "paperplane") }
                     .tag(SidebarItem.sent)
             } header: {

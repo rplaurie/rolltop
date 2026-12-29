@@ -18,6 +18,10 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     var dates: [UUID: (created: Date?, edited: Date?)] = [:]
     /// Called before a note is read.
     var onNote: (UUID) -> Void = { _ in }
+    /// The same for a draft.
+    var onDraft: (UUID) -> Void = { _ in }
+    /// Whose letters the drafts answer.
+    var answeredContact: UUID?
     /// Thrown when these notes are read.
     var noteErrors: [UUID: any Error] = [:]
 
@@ -88,6 +92,31 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         mail.remove(at: index)
     }
     func unreadLetters() throws -> UInt32 { UInt32(mail.count { $0.entry.mailbox == .inbox && !$0.entry.isRead }) }
+    func drafts() throws -> [DraftEntry] { try vault.drafts() }
+    /// The core finds the contact by the account, which is made up here.
+    func draft(id: UUID) throws -> Draft {
+        onDraft(id)
+        var draft = try vault.draft(id: id)
+        if let answeredContact { draft.entry.answers?.contact = answeredContact }
+        return draft
+    }
+    func answerTo(letter: UUID) throws -> LetterAnswer {
+        let entry = try self.letter(id: letter).entry
+        return LetterAnswer(letter: letter, contact: entry.contact, name: entry.name, accountId: "AAAAAAAAAAAAAAAAAAAAAA")
+    }
+    func saveDraft(id: UUID?, loadedBody: String, title: String, body: String, answers: LetterAnswer?) throws -> SavedDraft {
+        if let updateError { throw updateError }
+        updates += 1
+        return try vault.saveDraft(id: id, loadedBody: loadedBody, title: title, body: body, answers: answers)
+    }
+    func moveDraft(id: UUID, parentId: UUID?, loadedBody: String, title: String, body: String) throws -> Note? {
+        if let moveError { throw moveError }
+        return try vault.moveDraft(id: id, parentId: parentId, loadedBody: loadedBody, title: title, body: body)
+    }
+    func deleteDraft(id: UUID, knownBody: String?) throws -> Bool {
+        if let deleteError { throw deleteError }
+        return try vault.deleteDraft(id: id, knownBody: knownBody)
+    }
     func contacts() throws -> [Contact] { people }
 
     private func dated(_ entry: Entry) -> Entry {

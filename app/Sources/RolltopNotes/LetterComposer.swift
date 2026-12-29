@@ -3,32 +3,26 @@ import Observation
 import RolltopCore
 import RolltopEditor
 
-/// Writing a letter: whom it goes to, its text, and what became of it.
+/// Writing a letter: its text, and whom it goes to.
 ///
-/// A letter starts as a copy of a note, which stays as it is, or as a reply. Once the user has
-/// changed the text, a note of its own keeps it until it's sent, so going elsewhere never
+/// A letter starts as a copy of a note, which stays as it is, as a reply or as a draft. Once the
+/// user has changed the text, a draft keeps it until it's sent, so going elsewhere never
 /// loses it. Without a change there is nothing to keep.
 ///
-/// Whom the letter was for is remembered with the note that has its text, until the notes are
+/// Sending closes the letter at once. From then on it is in Sent, and `LettersModel.returned`
+/// says if it can't be delivered.
+///
+/// Whom the letter was for is remembered with the draft or note that has its text, until the notes are
 /// locked, the user signs out or the app quits. It is only in memory.
 @MainActor
 @Observable
 public final class LetterComposer {
     public enum Source: Equatable, Sendable {
         case note(UUID)
+        case draft(UUID)
         case reply(LetterEntry)
-        /// A letter in the outbox, to send it to someone else.
+        /// A letter in the outbox, to send it to someone else. Its text stays there until then.
         case waiting(WaitingLetter)
-    }
-
-    public enum Screen: Equatable, Sendable {
-        case writing
-        case sending
-        case sent
-        /// The letter waits in Sent, and goes out by itself or once the user did something.
-        case waiting(WaitingLetter)
-        /// Nobody knows, because the user signed out meanwhile for example.
-        case unknown
     }
 
     public enum Recipient: Hashable, Sendable {
@@ -40,10 +34,10 @@ public final class LetterComposer {
     }
 
     public enum Field: Hashable, Sendable {
-        case recipient, name, address, password, text
+        case recipient, name, address, password
     }
 
-    /// Whom a letter that wasn't sent was for.
+    /// Whom a letter was for.
     private struct Addressee {
         let recipient: Recipient
         let name: String
@@ -55,9 +49,13 @@ public final class LetterComposer {
         didSet {
             // Tells the main window, which shows the letter and asks before it goes elsewhere.
             app.leaveLetter = source == nil ? nil : { [weak self] in self?.leave() ?? true }
+            app.takeInDraft = { [weak self] in self?.takeInSyncedDraft() }
         }
     }
-    public private(set) var screen = Screen.writing
+    /// Whether the user is asked whom the letter goes to, and for the password if it's needed.
+    public private(set) var isAskingToSend = false
+    /// Whether the user is asked if the letter should really be discarded.
+    public var isAskingToDiscard = false
     public var recipient = Recipient.person
     public var name = ""
     public var address = ""
@@ -75,28 +73,39 @@ public final class LetterComposer {
     public private(set) var failedField: Field?
     /// Goes up with every failure, also if it's the same one again.
     public private(set) var failureCount = 0
-    /// Why the text couldn't be kept as a note.
+    /// Why the text couldn't be kept as a draft.
     public private(set) var saveFailure: String?
     /// True after the letter had to stay because its text couldn't be kept.
     public var isLeavingBlocked = false
 
-    /// The name on the letter that was sent last.
-    public private(set) var sentTo = ""
+    /// Goes up with every letter that is sent, so that the main window can say so.
+    public private(set) var sentCount = 0
 
     private var task: Task<Void, Never>?
     /// A letter in the outbox that the next one takes the place of.
     @ObservationIgnored private var replaced: UUID?
-    /// The note that keeps the text.
+    /// The draft that keeps the text.
     @ObservationIgnored private var draft: UUID?
-    /// The text that is in `draft`, or in no note if there is none.
+    /// The text that is in `draft`, or in none.
     @ObservationIgnored private var savedText = ""
-    /// The text that needs no note: what the letter began with, or what has been sent.
-    @ObservationIgnored private var keptText = ""
+    /// The text that needs no draft: what the letter began with, or what has been sent. Nil if
+    /// it began as a draft.
+    @ObservationIgnored private var keptText: String?
+    /// The letter that this one answers.
+    private var answers: LetterAnswer?
+    /// Whether the draft was sent, deleted or moved on another Mac. The text stays on screen,
+    /// and gets a draft again if the user changes it.
+    public private(set) var isDraftGone = false
     @ObservationIgnored private var saveTimer: (any ScheduledAction)?
-    /// Whether the note list doesn't know yet what happened to `draft`.
+    @ObservationIgnored private var takeInTimer: (any ScheduledAction)?
+    /// The editor that shows the letter.
+    @ObservationIgnored public weak var editor: MarkdownEditorController?
+    /// Whether the list of drafts doesn't know yet what happened to `draft`.
     @ObservationIgnored private var isListOutdated = false
-    /// By the note that has the letter's text.
+    /// By the draft or note that has the letter's text.
     @ObservationIgnored private var addressees: [UUID: Addressee] = [:]
+    /// By the letter in the outbox. Only for as long as it is there.
+    @ObservationIgnored private var sentAddressees: [UUID: Addressee] = [:]
 
     @ObservationIgnored private let app: AppModel
     public let letters: LettersModel
@@ -106,8 +115,16 @@ public final class LetterComposer {
         self.app = app
         self.letters = letters
         self.scheduler = scheduler
-        app.onLock = { [weak self] in self?.addressees = [:] }
+        app.onLock = { [weak self] in
+            self?.addressees = [:]
+            self?.sentAddressees = [:]
+        }
         letters.onAccountChange = { [weak self] in self?.forgetAddressees() }
+        letters.onRefresh = { [weak self] in
+            guard let self, !sentAddressees.isEmpty else { return }
+            let waiting = Set(self.letters.waiting.map(\.id))
+            sentAddressees = sentAddressees.filter { waiting.contains($0.key) }
+        }
     }
 
     public var isSending: Bool { task != nil }
@@ -115,48 +132,69 @@ public final class LetterComposer {
     public var title: String { LetterTitle.title(of: text) }
     public var contacts: [Contact] { app.notes?.mailbox.contacts ?? [] }
     /// Whether the text is on screen and can be changed now.
-    public var canEdit: Bool { source != nil && screen == .writing && !isSending && letters.hasAccount }
-
-    /// Whether the text is on screen.
-    public var isTextShown: Bool { source != nil && (screen == .writing || screen == .sending) && letters.hasAccount }
+    public var canEdit: Bool { source != nil && !isSending }
 
     // MARK: Opening and closing
 
     /// Starts a letter. One that wasn't sent makes room for it, unless its text would be lost.
     public func start(_ source: Source) {
-        if source == self.source, screen == .writing { return }
+        if source == self.source { return }
         guard leave() else { return }
         do {
-            text = switch source {
-            case .note(let id): Self.copy(of: try app.notes?.currentText(of: id) ?? "")
-            case .reply(let letter): Self.openingLine(for: letter.title)
-            case .waiting(let letter): try letters.body(of: letter.id)
+            guard let notes = app.notes else { return }
+            switch source {
+            case .note(let id): text = Self.copy(of: try notes.currentText(of: id))
+            case .draft(let id):
+                let stored = try notes.vault.draft(id: id)
+                text = stored.body
+                draft = id
+                answers = stored.entry.answers
+            case .reply(let letter):
+                text = Self.openingLine(for: letter.title)
+                answers = try? notes.vault.answerTo(letter: letter.id)
+            case .waiting(let letter): text = try letters.body(of: letter.id)
             }
         } catch {
             app.notes?.errorMessage = (error as? LettersError)?.message ?? NotesModel.describe(error)
+            app.notes?.mailbox.reloadDrafts()
             return
         }
+        keptText = text
         switch source {
         case .note(let id):
+            if let addressee = addressees.removeValue(forKey: id) { address(to: addressee) }
+        case .draft(let id):
+            keptText = nil
+            if answers != nil { recipient = .sender }
             if let addressee = addressees.removeValue(forKey: id) { address(to: addressee) }
         case .reply: recipient = .sender
         case .waiting(let letter):
             name = letter.recipientName
             replaced = letter.id
+            letters.dismissReturned(letter.id)
+            if let addressee = sentAddressees[letter.id] { address(to: addressee) }
         }
         savedText = text
-        keptText = text
         generation += 1
         self.source = source
+        // What was wrong with it is about whom it went to.
+        if case .waiting(let letter) = source, letter.status == .noSuchPerson {
+            askToSend()
+            if recipient == .person {
+                fail("Nobody has this name and address, or they haven’t turned on letters. Check both.", in: .name)
+            } else {
+                fail("“\(recipientName)” can’t get letters any more. They may have given up their account or turned off letters.", in: .recipient)
+            }
+        }
     }
 
-    /// Forgets the letter. What was typed stays as a note. Returns false, and changes nothing,
-    /// if it can't be saved and `confirmDiscard` says no. A letter that is on its way isn't
-    /// stopped by this.
+    /// Forgets the letter. What was typed stays as a draft. Returns false, and changes nothing,
+    /// if it can't be saved and `confirmDiscard` says no.
     @discardableResult
     public func stop(confirmDiscard: (_ reason: String) -> Bool = { _ in false }) -> Bool {
         guard source != nil else { return true }
         if !save(), !confirmDiscard(saveFailure ?? "") { return false }
+        rememberAddressee()
         forget()
         return true
     }
@@ -170,31 +208,63 @@ public final class LetterComposer {
         return false
     }
 
-    /// Closes the letter without what couldn't be kept as a note.
-    public func discard() { forget() }
+    /// Keeps the letter as a draft and closes it. The user asked for that, so a copy that wasn't
+    /// changed is kept too.
+    public func saveDraft() {
+        if hasText {
+            keptText = nil
+            if draft == nil || isDraftGone { savedText = "" }
+        }
+        leave()
+    }
+
+    /// Closes the letter without what couldn't be kept as a draft.
+    public func closeWithoutSaving() {
+        rememberAddressee()
+        forget()
+    }
+
+    /// Discards the letter, and asks first if the user has typed something.
+    public func requestDiscard() {
+        guard source != nil else { return }
+        let hasTyped = if let keptText { !text.isIdentical(to: keptText) } else { hasText }
+        if hasTyped { isAskingToDiscard = true } else { discard() }
+    }
+
+    /// Closes the letter and deletes its draft. What it was copied from stays.
+    public func discard() {
+        guard source != nil else { return }
+        removeDraft()
+        forget()
+    }
+
+    /// Whether there is more than the marks of an empty heading.
+    private var hasText: Bool { text.contains { !$0.isWhitespace && $0 != "#" } }
 
     private func forget() {
-        rememberAddressee()
         saveTimer?.cancel()
         saveTimer = nil
+        takeInTimer?.cancel()
+        takeInTimer = nil
         if isListOutdated {
             isListOutdated = false
-            // After the letter has closed, because reading all notes takes a moment.
-            _ = scheduler.schedule(after: .zero) { [weak app] in app?.notes?.takeInWrittenNote() }
+            app.notes?.mailbox.reloadDrafts()
         }
         task?.cancel()
         task = nil
         clearFailure()
         source = nil
-        screen = .writing
+        isAskingToSend = false
+        isAskingToDiscard = false
         recipient = .person
         name = ""
         address = ""
         password = ""
-        sentTo = ""
         text = ""
         savedText = ""
-        keptText = ""
+        keptText = nil
+        answers = nil
+        isDraftGone = false
         saveFailure = nil
         isLeavingBlocked = false
         draft = nil
@@ -203,19 +273,15 @@ public final class LetterComposer {
 
     // MARK: Whom it was for
 
-    /// Remembers whom the letter is for, unless it has been sent.
+    /// Remembers whom the letter is for.
     private func rememberAddressee() {
-        guard screen == .writing, letters.hasAccount else { return }
-        // Its text is in the note that keeps it, or else still in the one it was copied from.
+        guard letters.hasAccount else { return }
+        // Its text is in the draft that keeps it, or else still in the note it was copied from.
         let original: UUID? = if case .note(let id) = source { id } else { nil }
-        guard let note = draft ?? original else { return }
-        var recipient = recipient
-        if recipient == .sender {
-            guard case .reply(let letter) = source, let contact = letter.contact else { return }
-            recipient = .contact(contact)
-        }
+        // A draft remembers by itself whom it answers.
+        guard let id = draft ?? original, recipient != .sender else { return }
         guard recipient != .person || !name.isEmpty || !address.isEmpty else { return }
-        addressees[note] = Addressee(recipient: recipient, name: name, address: address)
+        addressees[id] = Addressee(recipient: recipient, name: name, address: address)
     }
 
     private func address(to addressee: Addressee) {
@@ -230,14 +296,12 @@ public final class LetterComposer {
     /// nobody else's business who uses this Mac with another account.
     private func forgetAddressees() {
         addressees = [:]
+        sentAddressees = [:]
         name = ""
         address = ""
         password = ""
         if case .contact = recipient { recipient = .person }
     }
-
-    /// Shows Sent, which closes the letter.
-    public func showSent() { app.notes?.selectSidebar(.sent) }
 
     /// A note's text, with its title as a heading, as the note shows it. In the letter, that is a
     /// heading like any other.
@@ -256,14 +320,14 @@ public final class LetterComposer {
 
     /// Takes a change from the editor that was made for `generation`.
     public func edit(_ newText: String, generation: Int) {
-        guard source != nil, screen == .writing, generation == self.generation, !newText.isIdentical(to: text) else { return }
+        guard source != nil, generation == self.generation, !newText.isIdentical(to: text) else { return }
         text = newText
         if saveTimer == nil {
             saveTimer = scheduler.schedule(after: NotesModel.autosaveDeadline) { [weak self] in self?.save() }
         }
     }
 
-    /// Keeps what was typed as a note, if there is anything new. Returns false if that failed.
+    /// Keeps what was typed as a draft, if there is anything new. Returns false if that failed.
     @discardableResult
     public func save() -> Bool {
         saveTimer?.cancel()
@@ -272,21 +336,18 @@ public final class LetterComposer {
             clearSaveFailure()
             return true
         }
-        if text.isIdentical(to: keptText) {
+        if let keptText, text.isIdentical(to: keptText) {
             // The user has undone everything.
             removeDraft()
             return true
         }
         do {
-            guard let vault = app.vault else { throw VaultError.Closed }
-            // A note always has one, in its first line.
-            let title = NoteTitle.title(of: text)
-            if let draft {
-                _ = try vault.saveNote(id: draft, loadedBody: savedText, title: title, body: text)
-            } else {
-                draft = try vault.createNote(parentId: nil, title: title, body: text).id
-            }
+            guard let vault = app.notes?.vault else { throw VaultError.Closed }
+            draft = try vault.saveDraft(
+                id: draft, loadedBody: savedText, title: title, body: text, answers: answers
+            ).draft.entry.id
             savedText = text
+            if isDraftGone { isDraftGone = false }
             clearSaveFailure()
             draftChanged()
             return true
@@ -296,7 +357,7 @@ public final class LetterComposer {
         }
     }
 
-    /// Deletes the note that kept the text, now that it isn't needed. Not if it has been
+    /// Deletes the draft that kept the text, now that it isn't needed. Not if it has been
     /// changed on another Mac.
     private func removeDraft() {
         let kept = savedText
@@ -306,17 +367,56 @@ public final class LetterComposer {
             keptText = text
             clearSaveFailure()
         }
-        guard let draft, let vault = app.vault, (try? vault.note(id: draft).body)?.isIdentical(to: kept) == true
-        else { return }
-        try? vault.delete(id: draft)
+        guard let draft, let vault = app.notes?.vault else { return }
+        _ = try? vault.deleteDraft(id: draft, knownBody: kept)
         draftChanged()
     }
 
-    /// Lets the note sync. The list, which the letter covers, has it once the letter closes:
-    /// reading all notes again would hold up the typing.
+    /// Lets the draft sync. The list, which the letter covers, has it once the letter closes.
     private func draftChanged() {
         isListOutdated = true
         app.notes?.onChange()
+    }
+
+    /// Shows what a sync has changed in the draft, as `NotesModel` does for the open note.
+    private func takeInSyncedDraft() {
+        takeInTimer?.cancel()
+        takeInTimer = nil
+        guard let draft, !isSending, let vault = app.notes?.vault else { return }
+        let hasUnsavedText = !text.isIdentical(to: savedText)
+        let body: String
+        do {
+            body = try vault.draft(id: draft).body
+        } catch VaultError.NotFound {
+            // Text that was typed brings the draft back.
+            if hasUnsavedText { save() } else if !isDraftGone { isDraftGone = true }
+            return
+        } catch {
+            // The next save says what is wrong.
+            return
+        }
+        if isDraftGone { isDraftGone = false }
+        if body.isIdentical(to: savedText) { return }
+        if body.isIdentical(to: text) {
+            savedText = body
+            return
+        }
+        if hasUnsavedText {
+            // The typed text keeps the draft, and the other one becomes a conflict copy.
+            save()
+            return
+        }
+        switch editor?.replaceText(text, with: body) ?? .notShown {
+        case .done:
+            text = body
+        case .notShown:
+            text = body
+            generation += 1
+        case .busy:
+            takeInTimer = scheduler.schedule(after: NotesModel.busyDelay) { [weak self] in self?.takeInSyncedDraft() }
+            return
+        }
+        savedText = body
     }
 
     /// Setting it to nil again would draw the letter again.
@@ -326,13 +426,31 @@ public final class LetterComposer {
 
     // MARK: Sending
 
+    /// Asks whom the letter goes to.
+    public func askToSend() {
+        guard source != nil, !isAskingToSend else { return }
+        clearFailure()
+        isAskingToSend = true
+    }
+
+    /// Goes back to the text. What was typed about the recipient stays, but not the password.
+    public func stopAskingToSend() {
+        guard isAskingToSend else { return }
+        isAskingToSend = false
+        password = ""
+        clearFailure()
+        guard task != nil else { return }
+        // Nothing is sent before the password is checked.
+        task?.cancel()
+        task = nil
+        takeInSyncedDraft()
+    }
+
     /// Sends the letter as it is shown.
     public func send() {
-        guard !isSending, source != nil, screen == .writing, letters.hasAccount else { return }
+        guard !isSending, source != nil, letters.hasAccount else { return }
         clearFailure()
-        guard text.contains(where: { !$0.isWhitespace && $0 != "#" }) else {
-            return fail("There’s nothing in this letter yet.", in: .text)
-        }
+        guard hasText else { return fail("There’s nothing in this letter yet.") }
         guard !letters.needsPassword || !password.isEmpty else {
             return fail("Type your password.", in: .password)
         }
@@ -342,58 +460,61 @@ public final class LetterComposer {
             } catch {
                 if !Task.isCancelled { show(error) }
             }
-            // There may be another letter by now.
-            if !Task.isCancelled { task = nil }
+            // The letter is closed by now, or there is another one.
+            if Task.isCancelled { return }
+            task = nil
+            takeInSyncedDraft()
         }
     }
 
     private func deliver() async throws(LettersError) {
         if letters.needsPassword {
             try await letters.unlock(password: password)
-            // The letter was closed before anything was written.
+            // The user has gone back to the text, or closed the letter.
             if Task.isCancelled { return }
             password = ""
         }
         let id = try letters.write(to: target, title: title, body: text)
-        if let replaced { try? letters.discard(replaced) }
-        replaced = nil
-        // The letter has the text now.
-        saveTimer?.cancel()
-        saveTimer = nil
-        removeDraft()
-        sentTo = recipientName
-        screen = .sending
-        let outcome = await letters.outcome(of: id)
-        if Task.isCancelled { return }
-        switch outcome {
-        case .sent: screen = .sent
-        case .unknown: screen = .unknown
-        case .waiting(let letter) where letter.status == .noSuchPerson:
-            // It stays in Sent until the user sends it to someone else.
-            replaced = id
-            screen = .writing
-            if recipient == .person {
-                fail("Nobody has this name and address, or they haven’t turned on letters. Check both, then send it again.", in: .name)
-            } else {
-                fail("“\(sentTo)” can’t get letters any more. They may have given up their account or turned off letters.", in: .recipient)
-            }
-        case .waiting(let letter): screen = .waiting(letter)
+        if let replaced {
+            try? letters.discard(replaced)
         }
+        sentAddressees[id] = sentAddressee
+        // The letter has the text now.
+        removeDraft()
+        sentCount += 1
+        forget()
+    }
+
+    /// Whom the letter goes to, for the case that nobody has this name and address.
+    private var sentAddressee: Addressee {
+        let recipient: Recipient = switch target {
+        case .contact(let id): .contact(id)
+        case .reply: answers?.contact.map { .contact($0) } ?? .person
+        case .person: .person
+        }
+        return Addressee(recipient: recipient, name: recipientName, address: address)
     }
 
     private var target: LetterRecipient {
-        switch (recipient, source) {
-        case (.contact(let id), _): .contact(id: id)
-        case (.sender, .reply(let letter)): .reply(letter: letter.id)
-        default: .person(name: name, address: address)
+        switch recipient {
+        case .contact(let id): return .contact(id: id)
+        case .person: return .person(name: name, address: address)
+        case .sender:
+            // The letter may have been deleted since.
+            if let answers, app.notes?.mailbox.hasLetter(answers.letter) == false, let contact = answers.contact {
+                return .contact(id: contact)
+            }
+            if case .reply(let letter) = source { return .reply(letter: letter.id) }
+            return answers.map { .reply(letter: $0.letter) } ?? .person(name: name, address: address)
         }
     }
 
     /// Whom the letter goes to, for the user.
-    var recipientName: String {
+    public var recipientName: String {
         switch (recipient, source) {
         case (.contact(let id), _): contacts.first { $0.id == id }?.name ?? ""
         case (.sender, .reply(let letter)): letter.name
+        case (.sender, _): answers?.name ?? ""
         default: name.trimmingCharacters(in: .whitespacesAndNewlines)
         }
     }
@@ -407,9 +528,13 @@ public final class LetterComposer {
             field == .name ? .name : .address
         case .ToYourself: recipient == .person ? .name : .recipient
         case .WrongPassword: .password
-        case .TooLarge: .text
         case .NotFound: .recipient
         default: nil
+        }
+        if error == .NotFound, recipient == .sender {
+            // The letter and whoever wrote it are gone.
+            name = recipientName
+            recipient = .person
         }
         fail(error == .NotFound ? "This contact isn’t there any more. Choose someone else." : error.message, in: field)
     }

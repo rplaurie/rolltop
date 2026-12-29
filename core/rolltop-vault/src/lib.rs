@@ -1,10 +1,10 @@
 //! Local SQLite store of encrypted records.
 //!
-//! Each note, folder, letter and contact is one row `{id, kind, version, ciphertext}`. The
+//! Each note, folder, draft, letter and contact is one row `{id, kind, version, ciphertext}`. The
 //! ciphertext is a [`rolltop_crypto::seal_record`] of a JSON payload holding the
 //! title, the parent folder and, for notes, the Markdown body and the created and
 //! edited dates. Nothing else about a record is stored in the clear. [`mail`] describes
-//! letters and contacts.
+//! letters and contacts, and [`drafts`] letters that haven't been sent.
 //!
 //! Opening a vault decrypts every record once to build the folder tree and the
 //! search index in memory. Note bodies are read from SQLite and decrypted on
@@ -17,6 +17,7 @@
 //! changed. Without an account it stores nothing and changes nothing. What must stay on this
 //! Mac, such as the private keys for letters, is in a table of its own; see [`local`].
 
+pub mod drafts;
 mod history;
 pub mod local;
 pub mod mail;
@@ -41,6 +42,7 @@ use uuid::Uuid;
 pub use rolltop_crypto::{KEY_LEN, RecordKey as VaultKey};
 pub use uuid;
 
+use crate::drafts::{Answer, Drafts};
 use crate::history::History;
 use crate::mail::{ContactPart, LetterPart, Mail};
 use crate::search::{SearchIndex, Words};
@@ -109,6 +111,7 @@ pub enum Kind {
 enum RecordKind {
     Note,
     Folder,
+    Draft,
     Letter,
     Contact,
 }
@@ -127,6 +130,7 @@ impl RecordKind {
         match self {
             Self::Note => "note",
             Self::Folder => "folder",
+            Self::Draft => "draft",
             Self::Letter => "letter",
             Self::Contact => "contact",
         }
@@ -137,7 +141,7 @@ impl RecordKind {
         match self {
             Self::Note => Some(Kind::Note),
             Self::Folder => Some(Kind::Folder),
-            Self::Letter | Self::Contact => None,
+            Self::Draft | Self::Letter | Self::Contact => None,
         }
     }
 }
@@ -207,6 +211,9 @@ struct Payload {
     /// Only a contact has this, and every contact.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     contact: Option<ContactPart>,
+    /// Only a draft can have this.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    answers: Option<Answer>,
     /// Empty until the record has been sent to a server.
     #[serde(default, skip_serializing_if = "History::is_empty")]
     history: History,
@@ -225,6 +232,7 @@ impl Payload {
             conflict_of: None,
             letter: None,
             contact: None,
+            answers: None,
             history: History::default(),
         }
     }
@@ -233,7 +241,8 @@ impl Payload {
         let payload: Self =
             serde_json::from_slice(plaintext).map_err(|_| CryptoError::Malformed)?;
         let is_complete = payload.letter.is_some() == (payload.kind == RecordKind::Letter)
-            && payload.contact.is_some() == (payload.kind == RecordKind::Contact);
+            && payload.contact.is_some() == (payload.kind == RecordKind::Contact)
+            && (payload.answers.is_none() || payload.kind == RecordKind::Draft);
         is_complete.then_some(payload).ok_or(CryptoError::Malformed)
     }
 }
@@ -294,6 +303,7 @@ pub struct Vault {
     conn: Connection,
     key: RecordKey,
     nodes: HashMap<Uuid, Node>,
+    drafts: Drafts,
     mail: Mail,
     /// Records whose ciphertext failed authentication when the vault opened or
     /// when read later.
@@ -360,6 +370,7 @@ impl Vault {
             conn,
             key,
             nodes: HashMap::new(),
+            drafts: Drafts::default(),
             mail: Mail::default(),
             unreadable: HashSet::new(),
             index: SearchIndex::default(),
@@ -567,8 +578,12 @@ impl Vault {
                         self.index.insert_words(id, words);
                         self.nodes.insert(id, node);
                     }
-                    Some(ReadRecord::Mail(payload, title, preview, version)) => {
-                        self.mail.show(id, &payload, title, preview, version);
+                    Some(ReadRecord::NotInTree(payload, title, preview, version)) => {
+                        if payload.kind == RecordKind::Draft {
+                            self.drafts.show(id, &payload, title, preview, version);
+                        } else {
+                            self.mail.show(id, &payload, title, preview, version);
+                        }
                     }
                     None => {
                         self.unreadable.insert(id);
@@ -663,8 +678,15 @@ impl Vault {
         result
     }
 
+    /// The version of any readable record.
+    fn version(&self, id: Uuid) -> Option<u64> {
+        let node = self.nodes.get(&id).map(|node| node.version);
+        node.or_else(|| self.mail.version(id))
+            .or_else(|| self.drafts.version(id))
+    }
+
     fn stored_payload(&self, id: Uuid) -> Result<Payload> {
-        let expected = match self.mail.version(id) {
+        let expected = match self.version(id) {
             Some(version) => version,
             None => self.node(id)?.version,
         };
@@ -692,13 +714,19 @@ impl Vault {
         let title = payload.shown_title(&self.titles);
         match payload.kind.in_tree() {
             Some(kind) => {
+                // It may have been one until now.
+                self.drafts.hide(id);
                 self.index.insert(id, &title, &payload.body);
                 self.nodes
                     .insert(id, Node::new(kind, payload, title, version));
             }
             None => {
                 let preview = payload.preview(&self.titles);
-                self.mail.show(id, payload, title, preview, version);
+                if payload.kind == RecordKind::Draft {
+                    self.drafts.show(id, payload, title, preview, version);
+                } else {
+                    self.mail.show(id, payload, title, preview, version);
+                }
             }
         }
     }
@@ -706,6 +734,7 @@ impl Vault {
     fn hide(&mut self, id: Uuid) {
         self.nodes.remove(&id);
         self.index.remove(id);
+        self.drafts.hide(id);
         self.mail.hide(id);
     }
 
@@ -722,8 +751,7 @@ impl Vault {
     /// Seals `payload` as the next version of `id` (version 1 for a new record)
     /// and writes it, then updates the in-memory state. Sets the payload's history.
     fn write(&mut self, id: Uuid, mut payload: Payload) -> Result<u64> {
-        let nodes = &self.nodes;
-        let previous = (self.mail.version(id)).or_else(|| nodes.get(&id).map(|n| n.version));
+        let previous = self.version(id);
         let tx = self.conn.transaction()?;
         let version = write_in(&tx, &self.key, id, previous, &mut payload)?;
         tx.commit()?;
@@ -831,6 +859,8 @@ impl Vault {
     ///   a conflict copy beside it. If nothing was typed, the other text stays, and is
     ///   returned.
     /// - The note was deleted: it comes back with the typed text.
+    /// - The note was deleted, and came back as a draft from a Mac where it still was one: the
+    ///   typed text makes it a note again, and the other becomes a draft of its own.
     pub fn save_note(
         &mut self,
         id: Uuid,
@@ -841,6 +871,10 @@ impl Vault {
         check_size(title, body)?;
         let mut conflict_copy = None;
         let note = match self.stored_payload(id) {
+            Ok(stored) if stored.kind == RecordKind::Draft && body != loaded_body => {
+                conflict_copy = self.keep_conflict_copy(id)?;
+                self.make_note_again(id, title, body)?
+            }
             Ok(stored) if stored.kind != RecordKind::Note => return Err(VaultError::NotANote(id)),
             Ok(stored) if stored.body != loaded_body && stored.body != body => {
                 if body == loaded_body {
@@ -1070,7 +1104,7 @@ struct StoredRecord {
 enum ReadRecord {
     InTree(Node, Words),
     /// With its title and preview.
-    Mail(Payload, String, String, u64),
+    NotInTree(Payload, String, String, u64),
 }
 
 /// Decrypts records on several threads. `None` stands for a damaged one.
@@ -1094,9 +1128,9 @@ fn read_records(
                     None => {
                         let (title, preview) =
                             (payload.shown_title(titles), payload.preview(titles));
-                        // Only an open letter needs its text.
+                        // Only an open letter or draft needs its text.
                         payload.body = String::new();
-                        ReadRecord::Mail(payload, title, preview, version)
+                        ReadRecord::NotInTree(payload, title, preview, version)
                     }
                 });
         (record.id, record_read)
@@ -1149,12 +1183,14 @@ fn write_in(
         }
         Some(prev) => {
             let changed = tx.execute(
-                "UPDATE records SET version = ?2, ciphertext = ?3 WHERE id = ?1 AND version = ?4",
+                "UPDATE records SET version = ?2, ciphertext = ?3, kind = ?5
+                 WHERE id = ?1 AND version = ?4",
                 params![
                     id.as_bytes(),
                     version_to_sql(version),
                     sealed,
-                    version_to_sql(prev)
+                    version_to_sql(prev),
+                    payload.kind.as_str()
                 ],
             )?;
             if changed != 1 {

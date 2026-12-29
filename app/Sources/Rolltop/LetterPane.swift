@@ -32,7 +32,7 @@ struct LetterPane: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text(person(open.row)).foregroundStyle(Color(nsColor: Palette.text))
+                Text(person(open.row) ?? "").foregroundStyle(Color(nsColor: Palette.text))
                 Spacer(minLength: 0)
                 Text(NoteDates().description(of: open.row))
             }
@@ -69,7 +69,7 @@ struct LetterPane: View {
         switch open.row {
         case .letter(let letter) where letter.fromRemovedMac:
             ["This was sent from a Mac that \(letter.name.isEmpty ? "the sender" : letter.name) has since removed. It may be from before that, or from whoever has that Mac now."]
-        case .letter: []
+        case .letter, .draft: []
         case .waiting(let letter): [parts.letters.status(of: letter)]
         }
     }

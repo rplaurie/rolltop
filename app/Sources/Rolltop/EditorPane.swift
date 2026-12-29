@@ -40,8 +40,11 @@ struct EditorPane: View {
                 // note's text.
                 .id(model.editorGeneration)
         }
-        // Under a letter it's only transparent, and could still take a drop.
-        .onChange(of: model.isWritingLetter) { controller.textView?.isEditable = !model.isWritingLetter }
+        // Under a letter it's only transparent, and could still take a drop or the keyboard focus.
+        .onChange(of: model.isWritingLetter) {
+            controller.textView?.isEditable = !model.isWritingLetter
+            controller.textView?.isSelectable = !model.isWritingLetter
+        }
     }
 }
 

@@ -64,6 +64,7 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
     /// Thrown by `write`, and by `turnOn` and `removeMac`.
     var writeError: LettersError?
     var passwordError: LettersError?
+    var onTurnOn: @Sendable () async -> Void = {}
     private(set) var written: [Written] = []
     private(set) var passwords: [String] = []
     private(set) var removed: [UInt8] = []
@@ -117,6 +118,7 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
 
     func turnOn(password: String) async throws {
         passwords.append(password)
+        await onTurnOn()
         if let passwordError { throw passwordError }
     }
 

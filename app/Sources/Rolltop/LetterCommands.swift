@@ -10,9 +10,18 @@ struct LetterCommands: Commands {
 
     var body: some Commands {
         CommandGroup(before: .saveItem) {
-            Button("Send…") { app.notes?.moveTarget.map { actions.compose(.note($0)) } }
-                .keyboardShortcut("d", modifiers: [.command, .shift])
-                .disabled(app.notes?.moveTarget == nil)
+            Button("Send…") {
+                if isWriting { parts.composer.askToSend() } else if let source { actions.compose(source) }
+            }
+            .keyboardShortcut("d", modifiers: [.command, .shift])
+            .disabled(!isWriting && source == nil)
+            // Only while they work, so that they keep no keys from the text of a note.
+            if isWriting {
+                Button("Save Draft") { parts.composer.saveDraft() }
+                    .keyboardShortcut("s")
+                Button("Discard Letter…") { parts.composer.requestDiscard() }
+                    .keyboardShortcut(.delete, modifiers: [.command, .shift])
+            }
             Button("Reply…") {
                 if let letter { actions.compose(.reply(letter)) }
             }
@@ -22,6 +31,14 @@ struct LetterCommands: Commands {
     }
 
     private var actions: LetterActions { LetterActions(parts: parts, openWindow: openWindow) }
+
+    private var isWriting: Bool { app.notes?.isWritingLetter == true && !parts.composer.isSending }
+
+    /// The note or draft to send.
+    private var source: LetterComposer.Source? {
+        if case .draft(let draft) = app.notes?.letterTarget { return .draft(draft.id) }
+        return app.notes?.noteTarget.map { .note($0) }
+    }
 
     /// The letter to reply to.
     private var letter: LetterEntry? {

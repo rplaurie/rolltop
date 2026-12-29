@@ -1275,3 +1275,126 @@ fn a_letter_without_a_title_shows_how_it_starts() {
     assert_eq!(previews(&vault), expected);
     assert!(vault.letter(id).is_err());
 }
+
+// ---- Drafts ----
+
+#[test]
+fn drafts_are_not_among_the_notes() {
+    let (_dir, path, mut vault) = new_vault();
+    let note = vault.create_note(None, "Note", "# Note").unwrap();
+    let saved = vault
+        .save_draft(None, "", "", "# \n\nwalrus", None)
+        .unwrap();
+    let id = saved.draft.entry.id;
+    assert_eq!(saved.conflict_copy, None);
+    let check = |vault: &mut Vault| {
+        assert_eq!(vault.draft(id).unwrap(), saved.draft);
+        assert_eq!(vault.drafts(), std::slice::from_ref(&saved.draft.entry));
+        assert_eq!(titles(&vault.entries()), ["Note"]);
+        assert_eq!(titles(&vault.recent_notes(9)), ["Note"]);
+        assert_eq!(titles(&vault.list_children(None).unwrap()), ["Note"]);
+        assert!(vault.search("walrus").is_empty());
+        for result in [
+            vault.get_note(id).map(drop),
+            vault.update_note(id, "x", "x").map(drop),
+            vault.move_entry(id, None).map(drop),
+            vault.delete(id),
+        ] {
+            assert!(matches!(result, Err(VaultError::NotFound(_))));
+        }
+        assert!(matches!(
+            vault.save_note(id, "", "", ""),
+            Err(VaultError::NotANote(_))
+        ));
+        assert!(matches!(vault.draft(note.id), Err(VaultError::NotFound(_))));
+    };
+    check(&mut vault);
+    drop(vault);
+    check(&mut Vault::open(&path, key()).unwrap());
+
+    // It moves to another key like the rest.
+    let mut vault = Vault::open(&path, key()).unwrap();
+    vault.change_key(RecordKey::from_bytes([1; 32])).unwrap();
+    check(&mut vault);
+}
+
+#[test]
+fn a_draft_moves_to_the_desk() {
+    let (_dir, path, mut vault) = new_vault();
+    let folder = vault.create_folder(None, "Folder").unwrap();
+    let mut save = |body: &str| {
+        let title = body.trim_start_matches("# ");
+        let saved = vault.save_draft(None, "", title, body, None).unwrap();
+        saved.draft.entry
+    };
+    let (first, second) = (save("# walrus"), save(""));
+    let moved = vault
+        .move_draft(first.id, Some(folder.id), "# walrus", "walrus", "# walrus")
+        .unwrap()
+        .unwrap();
+    assert_eq!((moved.id, moved.parent_id), (first.id, Some(folder.id)));
+    assert_eq!(
+        (moved.created_at, moved.edited_at),
+        (first.created_at, first.edited_at)
+    );
+    assert_eq!(vault.search("walrus")[0].id, first.id);
+    // The text that the caller made this from is no longer the draft's.
+    let result = vault.move_draft(second.id, None, "old", "Untitled", "# Untitled");
+    assert_eq!(result.unwrap(), None);
+    let result = vault.move_draft(second.id, None, "", "Untitled", "# Untitled");
+    assert_eq!(result.unwrap().unwrap().title, "Untitled");
+    assert!(vault.drafts().is_empty());
+    assert!(matches!(
+        vault.move_draft(second.id, None, "", "", ""),
+        Err(VaultError::NotFound(_))
+    ));
+    drop(vault);
+
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.get_note(first.id).unwrap(), moved);
+    assert_eq!(vault.entries().len(), 3);
+    assert!(vault.drafts().is_empty() && vault.unreadable_records().is_empty());
+
+    // Typing goes on in a new draft, and the note stays as it is.
+    let saved = vault.save_draft(Some(first.id), "# walrus", "seal", "# seal", None);
+    let entry = saved.unwrap().draft.entry;
+    assert_ne!(entry.id, first.id);
+    assert_eq!(vault.drafts(), [entry]);
+    assert_eq!(vault.get_note(first.id).unwrap(), moved);
+}
+
+#[test]
+fn a_draft_is_deleted_only_with_the_known_text() {
+    let (_dir, path, mut vault) = new_vault();
+    let saved = vault.save_draft(None, "", "a", "# a", None).unwrap();
+    let id = saved.draft.entry.id;
+    assert!(!vault.delete_draft(id, Some("# b")).unwrap());
+    assert_eq!(vault.drafts().len(), 1);
+    assert!(vault.delete_draft(id, Some("# a")).unwrap());
+    assert!(matches!(
+        vault.delete_draft(id, None),
+        Err(VaultError::NotFound(_))
+    ));
+    // Nothing new was typed, so there is nothing to bring back.
+    assert!(matches!(
+        vault.save_draft(Some(id), "# a", "a", "# a", None),
+        Err(VaultError::NotFound(_))
+    ));
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert!(vault.drafts().is_empty());
+    let saved = vault.save_draft(None, "", "b", "# b", None).unwrap();
+    assert!(vault.delete_draft(saved.draft.entry.id, None).unwrap());
+}
+
+/// Only what is encrypted tells a draft from a note.
+#[test]
+fn only_a_draft_remembers_an_answer() {
+    let answers = r#""answers":{"letter":"00000000-0000-0000-0000-000000000001","account":"#;
+    let account = serde_json::to_string(&rolltop_wire::account::AccountId::from_bytes([1; 16]));
+    let payload = |kind: &str| {
+        let account = account.as_ref().unwrap();
+        format!(r#"{{"kind":"{kind}","parent_id":null,"title":"",{answers}{account},"name":""}}}}"#)
+    };
+    assert!(Payload::parse(payload("draft").as_bytes()).is_ok());
+    assert!(Payload::parse(payload("note").as_bytes()).is_err());
+}

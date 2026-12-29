@@ -19,8 +19,7 @@ public struct PrintableText: Equatable, Sendable {
     @MainActor
     public static func isAvailable(in notes: NotesModel?, composer: LetterComposer) -> Bool {
         guard let notes else { return false }
-        if notes.isWritingLetter { return composer.isTextShown }
-        return notes.openNoteID != nil || notes.isLetterOpen
+        return notes.isWritingLetter || notes.openNoteID != nil || notes.isLetterOpen
     }
 
     /// Nil if nothing is open. `ownName` is that of the signed-in user.
@@ -32,14 +31,16 @@ public struct PrintableText: Equatable, Sendable {
         guard Self.isAvailable(in: notes, composer: composer), let notes else { return nil }
         if notes.isWritingLetter {
             let name = composer.recipient == .person && composer.recipientName.isEmpty ? nil : composer.recipientName
-            let facts = LetterFacts.facts(unsentTo: name, ownName: ownName, writtenAt: nil, mayBeSent: composer.isSending, date: date)
+            let facts = LetterFacts.facts(unsentTo: name, ownName: ownName, writtenAt: nil, mayBeSent: false, date: date)
             self.init(letter: composer.text, facts: facts)
         } else if notes.openNoteID != nil {
             let title = NoteTitle.title(of: notes.text)
             self.init(title: title, name: ExportNames.safeName(displayTitle(title)), facts: [], body: notes.text, hasTitle: true)
         } else if let letter = notes.mailbox.openLetter {
-            let facts = switch letter.row {
+            let facts: [String] = switch letter.row {
             case .letter(let entry): LetterFacts.facts(of: entry, ownName: ownName, date: date)
+            // `composer` has it.
+            case .draft: []
             case .waiting(let entry):
                 LetterFacts.facts(
                     unsentTo: entry.recipientName, ownName: ownName, writtenAt: entry.writtenAt, mayBeSent: entry.mayBeSent, date: date

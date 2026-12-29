@@ -201,8 +201,8 @@ func saveBeforeClosing(_ notes: NotesModel?) -> Bool {
 @MainActor
 func saveBeforeClosing(_ composer: LetterComposer) -> Bool {
     if composer.save() { return true }
-    guard askToDiscard(composer.saveFailure ?? "", title: "This letter couldn’t be kept as a note") else { return false }
-    composer.discard()
+    guard askToDiscard(composer.saveFailure ?? "", title: "This letter couldn’t be kept as a draft") else { return false }
+    composer.closeWithoutSaving()
     return true
 }
 

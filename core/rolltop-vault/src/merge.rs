@@ -1,4 +1,4 @@
-//! What becomes of a note or folder that two Macs changed at the same time. The crate
+//! What becomes of a note, draft or folder that two Macs changed at the same time. The crate
 //! documentation of `rolltop-sync` explains the rules.
 
 use crate::mail::{merge_contacts, merge_letters};
@@ -44,6 +44,7 @@ impl Payload {
             && self.same_text(other)
             && self.letter == other.letter
             && self.contact == other.contact
+            && self.answers == other.answers
     }
 }
 
@@ -55,7 +56,12 @@ pub(crate) fn merge(
     theirs: &Payload,
     now: Millis,
 ) -> Merged {
-    if ours.kind != theirs.kind {
+    let became_note = match (ours.kind, theirs.kind) {
+        (RecordKind::Note, RecordKind::Draft) => Some(Side::Ours),
+        (RecordKind::Draft, RecordKind::Note) => Some(Side::Theirs),
+        _ => None,
+    };
+    if ours.kind != theirs.kind && became_note.is_none() {
         // No Mac does this. Keep a note's text anyway.
         return Merged {
             payload: theirs.clone(),
@@ -66,13 +72,21 @@ pub(crate) fn merge(
     match ours.kind {
         RecordKind::Letter => return Merged::without_conflict(merge_letters(ours, theirs)),
         RecordKind::Contact => return Merged::without_conflict(merge_contacts(ours, theirs)),
-        RecordKind::Note | RecordKind::Folder => {}
+        RecordKind::Note | RecordKind::Draft | RecordKind::Folder => {}
     }
     let mut payload = theirs.clone();
     payload.created_at = theirs.created_at.or(ours.created_at);
     payload.conflict_of = theirs.conflict_of.or(ours.conflict_of);
     if base.is_some_and(|base| base.parent_id == theirs.parent_id) {
         payload.parent_id = ours.parent_id;
+    }
+    payload.answers = theirs.answers.clone().or(ours.answers.clone());
+    if let Some(side) = became_note {
+        let note = if side == Side::Ours { ours } else { theirs };
+        payload.kind = RecordKind::Note;
+        payload.parent_id = note.parent_id;
+        payload.conflict_of = note.conflict_of;
+        payload.answers = None;
     }
 
     let mut needs_copy = None;
@@ -84,6 +98,13 @@ pub(crate) fn merge(
     } else if ours.kind == RecordKind::Folder {
         lost_name = Some(ours.title.clone());
         Side::Theirs
+    } else if let Some(side) = became_note {
+        // The note stays as it was moved, and the other text is still a draft.
+        needs_copy = Some(match side {
+            Side::Ours => Side::Theirs,
+            Side::Theirs => Side::Ours,
+        });
+        side
     } else if is_newer(ours, theirs, base, now) {
         needs_copy = Some(Side::Theirs);
         Side::Ours
@@ -173,6 +194,35 @@ mod tests {
             assert!(merged.payload.same_contents(kept));
             assert_eq!(merged.payload.edited_at, kept.edited_at);
             assert_eq!(merged.needs_copy, Some(copied));
+        }
+    }
+
+    #[test]
+    fn a_draft_that_became_a_note_stays_one() {
+        let draft = |title: &str, edited_at| Payload {
+            kind: RecordKind::Draft,
+            parent_id: None,
+            ..note(title, 0, edited_at)
+        };
+        let base = draft("a", 10);
+        // Moved with its text as it was: an edit elsewhere is the note's.
+        let (moved, edited) = (note("a", 2, 10), draft("b", 20));
+        for (ours, theirs) in [(&moved, &edited), (&edited, &moved)] {
+            let merged = merged(Some(&base), ours, theirs);
+            assert!(merged.payload.same_contents(&note("b", 2, 20)));
+            assert_eq!(merged.needs_copy, None);
+        }
+        // Both have a new text: the later edit stays a draft.
+        let moved = note("Untitled Letter", 2, 15);
+        for (ours, theirs, copied) in [
+            (&moved, &edited, Side::Theirs),
+            (&edited, &moved, Side::Ours),
+        ] {
+            for base in [Some(&base), None] {
+                let merged = merged(base, ours, theirs);
+                assert!(merged.payload.same_contents(&moved));
+                assert_eq!(merged.needs_copy, Some(copied));
+            }
         }
     }
 

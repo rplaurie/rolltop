@@ -28,6 +28,10 @@ public final class AppModel {
     @ObservationIgnored var leaveLetter: (() -> Bool)? {
         didSet { notes?.leaveLetter = leaveLetter }
     }
+    /// The same for `NotesModel.takeInDraft`.
+    @ObservationIgnored var takeInDraft: () -> Void = {} {
+        didSet { notes?.takeInDraft = takeInDraft }
+    }
     /// Called when the user has locked the notes.
     @ObservationIgnored var onLock: () -> Void = {}
     /// Called when the vault has opened, also if it was open before.
@@ -128,6 +132,7 @@ public final class AppModel {
         lock = opened.lock
         let notes = NotesModel(vault: contents(opened.vault))
         notes.leaveLetter = leaveLetter
+        notes.takeInDraft = takeInDraft
         state = .ready(notes)
         lockedKey = nil
         lockMayHaveChanged()

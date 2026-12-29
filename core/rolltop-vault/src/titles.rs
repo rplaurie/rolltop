@@ -106,15 +106,17 @@ impl Payload {
     /// The names of folders and contacts were never Markdown.
     pub(crate) fn shown_title(&self, reader: &Reader) -> String {
         match self.kind {
-            RecordKind::Note | RecordKind::Letter => shown_title(reader, &self.title, &self.body),
+            RecordKind::Note | RecordKind::Draft | RecordKind::Letter => {
+                shown_title(reader, &self.title, &self.body)
+            }
             RecordKind::Folder | RecordKind::Contact => self.title.clone(),
         }
     }
 
-    /// See [`LetterEntry::preview`](crate::mail::LetterEntry::preview). Only letters have one.
+    /// See [`LetterEntry::preview`](crate::mail::LetterEntry::preview). Only letters and drafts have one.
     pub(crate) fn preview(&self, reader: &Reader) -> String {
         match self.kind {
-            RecordKind::Letter => preview(reader, &self.title, &self.body),
+            RecordKind::Letter | RecordKind::Draft => preview(reader, &self.title, &self.body),
             _ => String::new(),
         }
     }

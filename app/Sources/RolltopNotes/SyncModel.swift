@@ -367,7 +367,7 @@ public final class SyncModel {
     private func problem(in report: SyncReport) -> SyncProblem? {
         if report.isStorageFull, lackOfRoom(in: report) == nil { return .storageFull(limit: report.storage?.limit) }
         if let first = report.status.tooLarge.first {
-            return .tooLarge(titles: report.status.tooLarge.map { app.notes?.title(of: $0) ?? "" }, first: first)
+            return .tooLarge(titles: report.status.tooLarge.map { app.notes?.title(of: $0) ?? app.notes?.mailbox.title(ofDraft: $0) ?? "" }, first: first)
         }
         if report.status.unreadable > 0 { return .unreadable(Int(report.status.unreadable)) }
         return nil

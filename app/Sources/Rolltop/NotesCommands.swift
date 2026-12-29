@@ -75,6 +75,7 @@ struct NotesCommands: Commands {
     private var deletionTitle: String {
         switch app.notes?.letterTarget {
         case .letter: "Delete Letter…"
+        case .draft: "Delete Draft…"
         case .waiting: "Discard Letter…"
         case nil: app.notes?.isDeletionTargetFolder == true ? "Delete Folder…" : "Delete Note…"
         }

@@ -22,17 +22,14 @@ import Testing
         try await mac.wait { !mac.letters.isExchanging }
     }
 
-    /// The bodies of all notes, also of those that the list doesn't have yet.
-    private var bodies: [String] {
+    /// The texts of all drafts.
+    private var drafts: [String] {
         guard let vault = mac.app.vault else { return [] }
-        return vault.recentNotes(limit: 99).compactMap { try? vault.note(id: $0.id).body }
+        return ((try? vault.drafts()) ?? []).compactMap { try? vault.draft(id: $0.id).body }
     }
 
-    /// Closes the letter and lets the list hear of it.
-    private func leave() -> Bool {
-        defer { (mac.scheduler as? ManualScheduler)?.advance(by: .zero) }
-        return composer.leave()
-    }
+    /// The drafts in the list.
+    private var listed: [DraftEntry] { notes.mailbox.drafts }
 
     private func composeNote(_ text: String = "# Hello\n\nBen") throws -> UUID {
         try mac.write(text)
@@ -42,8 +39,17 @@ import Testing
     }
 
     private func send() async throws {
+        composer.askToSend()
         composer.send()
         try await mac.wait { !composer.isSending }
+    }
+
+    /// Lets the server say that nobody has the name and address of a letter.
+    private func returnLetters() {
+        mail.onExchange = { letters, _ in
+            for index in letters.waiting.indices { letters.waiting[index].status = .noSuchPerson }
+            return lettersReport()
+        }
     }
 
     private func address() {
@@ -58,12 +64,11 @@ import Testing
         #expect(composer.title == "Hi")
         address()
         try await send()
-        #expect(composer.screen == .sent)
-        #expect(composer.sentTo == "Ben")
+        #expect(composer.sentCount == 1)
         #expect(mail.written == [.init(recipient: .person(name: " Ben ", address: "221B Baker Street"), title: "Hi", body: "# Hi\n\nBen")])
-        composer.stop()
-        #expect(composer.source == nil && composer.address.isEmpty)
-        #expect(titles == ["Hello"])
+        // It closes at once.
+        #expect(composer.source == nil && composer.address.isEmpty && !composer.isAskingToSend)
+        #expect(titles == ["Hello"] && drafts.isEmpty)
         #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nBen")
     }
 
@@ -83,15 +88,14 @@ import Testing
         let id = try composeNote("# Hello\n\nDear Ben")
         composer.edit(text, generation: composer.generation)
         #expect(composer.title == "")
-        // The note that keeps it has one, as every note does.
+        // The draft that keeps it has none either, and shows how it starts.
         composer.save()
-        let kept = try #require(mac.app.vault?.recentNotes(limit: 9).first { $0.id != id })
-        #expect(kept.title == NoteTitle.title(of: text))
+        let kept = try #require(mac.app.vault?.drafts().first)
+        #expect(kept.title == "" && kept.preview == "Dear Ben")
         address()
         try await send()
-        #expect(composer.screen == .sent)
+        #expect(composer.source == nil && drafts.isEmpty)
         #expect(mail.written.map(\.title) == [""] && mail.written.map(\.body) == [text])
-        #expect(leave())
         #expect(titles == ["Hello"])
         #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nDear Ben")
     }
@@ -117,12 +121,12 @@ import Testing
         composer.start(.note(notes.notes[0].id))
         composer.edit("# Something else", generation: composer.generation)
         composer.save()
-        #expect(bodies.count == 2)
-        // The list hears of it later, so that typing isn't held up.
-        #expect(notes.notes.count == 1)
+        #expect(drafts == ["# Something else"])
+        // The list hears of it once the letter closes.
+        #expect(listed.isEmpty)
         composer.edit(start, generation: composer.generation)
-        #expect(leave())
-        #expect(bodies.count == 1)
+        #expect(composer.leave())
+        #expect(drafts.isEmpty && listed.isEmpty)
         #expect(notes.notes.count == 1)
         #expect(try mac.app.vault?.note(id: notes.notes[0].id).body == text)
     }
@@ -151,9 +155,9 @@ import Testing
         composer.edit("# Hello\n\nBen, half a letter", generation: composer.generation)
         try go(place)
         #expect(notes.isWritingLetter == (place == .letter))
-        let bodies = try mac.app.vault!.recentNotes(limit: 9).map { try mac.app.vault!.note(id: $0.id).body }
-        #expect(bodies.count { $0 == "# Hello\n\nBen, half a letter" } == 1)
-        #expect(bodies.contains("# Hello\n\nBen"))
+        #expect(drafts == ["# Hello\n\nBen, half a letter"])
+        // The note stays as it was.
+        #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nBen")
     }
 
     @Test(arguments: Elsewhere.allCases)
@@ -168,7 +172,7 @@ import Testing
         #expect(composer.source == .note(id) && composer.text == tooLong)
         #expect(composer.isLeavingBlocked && composer.saveFailure != nil)
         #expect(notes.isWritingLetter && notes.openNoteID == id)
-        composer.discard()
+        composer.closeWithoutSaving()
         #expect(!notes.isWritingLetter && !composer.isLeavingBlocked)
         #expect(titles.sorted() == ["Hello", "Other"])
     }
@@ -201,27 +205,46 @@ import Testing
         composer.start(.note(id))
         #expect(composer.name == " Ben ")
 
-        // A changed text has a note of its own, and the addressee goes with it.
+        // A changed text has a draft of its own, and the addressee goes with it.
         composer.edit("# Hello\n\nBen, half", generation: composer.generation)
-        #expect(leave())
+        #expect(composer.leave())
         composer.start(.note(id))
         #expect(composer.name.isEmpty && composer.address.isEmpty)
         composer.stop()
-        composer.start(.note(try #require(notes.notes.first { $0.id != id }?.id)))
+        composer.start(.draft(try #require(listed.first?.id)))
         #expect(composer.text == "# Hello\n\nBen, half")
         #expect(composer.name == " Ben " && composer.address == "221B Baker Street")
     }
 
-    @Test func aKeptReplyGoesToTheSameContact() async throws {
-        let entry = letter("Hello").entry
-        let contact = try #require(entry.contact)
-        // Contacts come from an exchange, so these are made up.
-        try await lockAndUnlock(people: [Contact(id: contact, name: "Ben", isNameConfirmed: true)])
+    @Test func aKeptReplyStillAnswersTheLetter() async throws {
+        let answered = letter("Hello")
+        let entry = answered.entry
+        try await lockAndUnlock(letters: [answered])
         composer.start(.reply(entry))
         composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
-        #expect(leave())
-        composer.start(.note(try #require(notes.notes.first?.id)))
-        #expect(composer.recipient == .contact(contact))
+        #expect(composer.leave())
+        #expect(listed.first?.answers?.letter == entry.id)
+        // Also after the notes were locked: it is in the draft itself.
+        try await lockAndUnlock(letters: [answered])
+        composer.start(.draft(try #require(listed.first?.id)))
+        #expect(composer.recipient == .sender && composer.text == "# Re: Hello\n\nHi")
+        composer.edit("# Re: Hello\n\nHi Ben", generation: composer.generation)
+        try await send()
+        #expect(mail.written.last?.recipient == .reply(letter: entry.id))
+        #expect(drafts.isEmpty)
+    }
+
+    @Test func aReplyFindsItsRecipientWithoutTheLetter() async throws {
+        let answered = letter("Hello")
+        try await lockAndUnlock(letters: [answered])
+        composer.start(.reply(answered.entry))
+        composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
+        #expect(composer.leave())
+        try await lockAndUnlock(letters: [])
+        try #require(notes.vault as? TestVault).answeredContact = answered.entry.contact
+        composer.start(.draft(try #require(listed.first?.id)))
+        try await send()
+        #expect(mail.written.last?.recipient == .contact(id: try #require(answered.entry.contact)))
     }
 
     @Test func aSentLetterIsNotRemembered() async throws {
@@ -255,7 +278,7 @@ import Testing
     }
 
     /// As Lock Now does.
-    private func lockAndUnlock(people: [Contact] = [], withTouchID: Bool = false) async throws {
+    private func lockAndUnlock(letters: [Letter] = [], withTouchID: Bool = false) async throws {
         if !mac.app.isLockOn {
             try await mac.flow.account.signIn(name: "Ada", address: "address", password: "password")
             try await mac.flow.account.turnOnLock(password: "password")
@@ -265,7 +288,7 @@ import Testing
         try mac.flow.account.lockNow()
         mac.app.contents = {
             let vault = TestVault($0)
-            vault.people = people
+            vault.mail = letters
             return vault
         }
         try await unlock(withTouchID: withTouchID)
@@ -291,9 +314,7 @@ import Testing
         #expect(composer.text == "# Hello\n\nBen, half")
         notes.selectSidebar(.inbox)
         #expect(composer.source == nil)
-        (mac.scheduler as? ManualScheduler)?.advance(by: .zero)
-        notes.selectSidebar(.allNotes)
-        #expect(titles == ["Hello", "Hello"])
+        #expect(drafts == ["# Hello\n\nBen, half"] && listed.count == 1)
     }
 
     @Test func aWrongNameOrAddressCanBeCorrected() async throws {
@@ -306,24 +327,71 @@ import Testing
         #expect(composer.failedField == .name)
         #expect(mail.waiting.isEmpty)
 
+        #expect(composer.isAskingToSend && composer.source != nil)
+        // The failure is about the last try.
+        composer.stopAskingToSend()
+        #expect(composer.failure == nil && composer.failedField == nil)
+
         mail.writeError = nil
         address()
-        mail.onExchange = { letters, _ in
-            for index in letters.waiting.indices { letters.waiting[index].status = .noSuchPerson }
-            return lettersReport()
-        }
+        returnLetters()
         try await send()
-        #expect(composer.screen == .writing)
-        #expect(composer.failure?.hasPrefix("Nobody has this name and address") == true)
+        #expect(composer.source == nil)
+        try await mac.wait { mac.letters.returned != nil }
+        let returned = try #require(mac.letters.returned)
         // It stays in Sent, until the corrected one takes its place.
         #expect(mail.waiting.count == 1)
+        composer.start(.waiting(returned))
+        #expect(mac.letters.returned == nil)
+        #expect(composer.text == "# Hello\n\nBen")
+        #expect(composer.isAskingToSend && composer.failedField == .name)
+        #expect(composer.failure?.hasPrefix("Nobody has this name and address") == true)
+        #expect(composer.name == "Ben" && composer.address == "221B Baker Street")
         mail.onExchange = { _, _ in lettersReport(.Offline(message: "")) }
         composer.address = "221 Baker Street"
         try await send()
-        guard case .waiting(let letter) = composer.screen else { throw TestMac.TimedOut() }
-        #expect(mail.waiting.map(\.id) == [letter.id])
+        try await mac.wait { !mac.letters.isExchanging }
+        let letter = try #require(mac.letters.waiting.first)
+        #expect(mail.waiting.map(\.id) == [letter.id] && letter.id != returned.id)
         #expect(mac.letters.status(of: letter).contains("when you’re online"))
+        #expect(mac.letters.returned == nil)
         #expect(mail.written.count == 2)
+    }
+
+    /// Such a letter can come back long after it was sent.
+    @Test func aReturnedLetterIsSaidOnceForEachTry() async throws {
+        mail.onExchange = { _, _ in lettersReport(.Offline(message: "")) }
+        _ = try composeNote()
+        address()
+        try await send()
+        try await mac.wait { !mac.letters.isExchanging }
+        #expect(mac.letters.returned == nil)
+        returnLetters()
+        mac.letters.macDidWake()
+        try await mac.wait { mac.letters.returned != nil }
+        let id = try #require(mac.letters.returned?.id)
+        mac.letters.dismissReturned(id)
+        mac.letters.macDidWake()
+        try await mac.wait { !mac.letters.isExchanging }
+        #expect(mac.letters.returned == nil && mac.letters.waiting.count == 1)
+        mac.letters.retry(id)
+        try await mac.wait { mac.letters.returned?.id == id }
+    }
+
+    @Test func aReturnedAnswerSaysWhoCannotGetIt() async throws {
+        let answered = letter("Hello")
+        try await lockAndUnlock(letters: [answered])
+        let vault = try #require(notes.vault as? TestVault)
+        vault.people = [Contact(id: try #require(answered.entry.contact), name: "Ben", isNameConfirmed: true)]
+        notes.takeInSyncedChanges()
+        returnLetters()
+        composer.start(.reply(answered.entry))
+        composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
+        try await send()
+        try await mac.wait { mac.letters.returned != nil }
+        composer.start(.waiting(try #require(mac.letters.returned)))
+        #expect(composer.recipient == .contact(try #require(answered.entry.contact)))
+        #expect(composer.failure?.hasPrefix("“Ben” can’t get letters any more") == true && composer.failedField == .recipient)
     }
 
     @Test func aWaitingLetterCanGoToSomeoneElse() async throws {
@@ -334,37 +402,36 @@ import Testing
         composer.name = "Ben"
         composer.address = "221B Baker Street"
         try await send()
-        #expect(composer.screen == .sent)
+        #expect(composer.source == nil)
         #expect(!mail.waiting.contains { $0.id == id })
         #expect(mail.written.last?.body == "# Hello")
     }
 
-    @Test func aReplyKeepsItsTextAsANoteUntilItIsSent() async throws {
+    @Test func aReplyKeepsItsTextAsADraftUntilItIsSent() async throws {
         let entry = letter("Hello").entry
         composer.start(.reply(entry))
         #expect(composer.text == "# Re: Hello\n\n")
         // Nothing was typed, so nothing is kept.
         #expect(composer.stop())
-        #expect(titles.isEmpty)
+        #expect(drafts.isEmpty)
 
         composer.start(.reply(entry))
         composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
-        #expect(leave())
-        #expect(titles == ["Re: Hello"])
+        #expect(composer.leave())
+        #expect(listed.map(\.title) == ["Re: Hello"] && titles.isEmpty)
 
         composer.start(.reply(entry))
         composer.edit("# Re: Hello\n\nOne", generation: composer.generation)
         composer.save()
         // What hasn't been saved yet goes out too.
         composer.edit("# Re: Hello\n\nTwo", generation: composer.generation)
-        #expect(bodies.count == 2)
+        #expect(drafts.count == 2)
         // Something that a closed editor still says.
         composer.edit("# Old", generation: composer.generation - 1)
         try await send()
         #expect(mail.written == [.init(recipient: .reply(letter: entry.id), title: "Re: Hello", body: "# Re: Hello\n\nTwo")])
-        #expect(leave())
-        #expect(titles == ["Re: Hello"])
-        #expect(bodies == ["# Re: Hello\n\nHi"])
+        #expect(composer.leave())
+        #expect(drafts == ["# Re: Hello\n\nHi"])
     }
 
     @Test func answersToAnswersHaveOneRe() {
@@ -388,6 +455,9 @@ import Testing
         try await send()
         #expect(composer.failedField == .password)
         composer.password = "wrong"
+        composer.stopAskingToSend()
+        #expect(composer.password.isEmpty)
+        composer.password = "wrong"
         mail.passwordError = .WrongPassword
         try await send()
         #expect(composer.failedField == .password)
@@ -398,11 +468,11 @@ import Testing
             return lettersReport()
         }
         try await send()
-        #expect(composer.screen == .sent)
+        #expect(composer.source == nil && mail.written.count == 1)
         #expect(composer.password.isEmpty)
     }
 
-    @Test func closingWhileSendingLetsTheLetterGo() async throws {
+    @Test func theNextLetterDoesNotWaitForOneOnItsWay() async throws {
         let gate = Gate()
         mail.onExchange = { letters, _ in
             await gate.wait()
@@ -411,32 +481,36 @@ import Testing
         }
         composer.start(.reply(letter("Hello").entry))
         composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
-        composer.send()
-        try await mac.wait { composer.screen == .sending }
-        #expect(composer.stop())
-        #expect(titles.isEmpty)
-        // The user writes another letter meanwhile.
+        try await send()
+        #expect(composer.source == nil && drafts.isEmpty)
+        #expect(mac.letters.waiting.count == 1)
         _ = try composeNote()
         gate.open()
         try await mac.wait { !mac.letters.isExchanging }
-        #expect(mail.waiting.isEmpty)
-        #expect(composer.screen == .writing && composer.source != nil)
+        #expect(mail.waiting.isEmpty && mac.letters.returned == nil)
+        #expect(composer.source != nil)
     }
 
-    @Test func signingOutMeanwhileIsNotTakenForSent() async throws {
+    /// Checking the password can take a while.
+    @Test func goingBackToTheTextStopsSending() async throws {
+        mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
+        mac.letters.macDidWake()
+        try await mac.wait { mac.letters.needsPassword && !mac.letters.isExchanging }
         let gate = Gate()
-        mail.onExchange = { _, _ in
-            await gate.wait()
-            return lettersReport()
-        }
+        mail.onTurnOn = { await gate.wait() }
         _ = try composeNote()
         address()
+        composer.askToSend()
+        composer.password = "password"
         composer.send()
-        try await mac.wait { composer.screen == .sending }
-        try await mac.flow.account.signOut()
+        try await mac.wait { !mail.passwords.isEmpty }
+        #expect(!composer.canEdit)
+        composer.stopAskingToSend()
+        #expect(composer.canEdit && composer.password.isEmpty)
         gate.open()
-        try await mac.wait { !composer.isSending }
-        #expect(composer.screen == .unknown)
+        for _ in 0..<20 { await Task.yield() }
+        #expect(mail.written.isEmpty && composer.source != nil)
+        #expect(composer.name == " Ben ")
     }
 
     @Test func aWaitingLetterWithoutATitleStaysWithoutOne() throws {
@@ -446,7 +520,7 @@ import Testing
         #expect(mail.waiting[0].id == id && composer.text == "Dear Ben" && composer.title == "")
         // Nothing has changed.
         #expect(composer.leave())
-        #expect(bodies.isEmpty)
+        #expect(drafts.isEmpty)
     }
 
     @Test(arguments: ["", "# ", "#", "\n\n", "# \n\n"]) func anEmptyLetterIsNotSent(text: String) async throws {
@@ -454,12 +528,80 @@ import Testing
         #expect(composer.text.isEmpty)
         composer.edit(text, generation: composer.generation)
         try await send()
-        #expect(composer.failedField == .text)
+        #expect(composer.failure == "There’s nothing in this letter yet." && composer.failedField == nil)
         #expect(mail.written.isEmpty)
     }
 
+    @Test func writingAndSavingWorkWithoutAnAccount() async throws {
+        try await mac.flow.account.signOut()
+        let id = try composeNote()
+        #expect(composer.canEdit)
+        composer.edit("# Hello\n\nBen, half", generation: composer.generation)
+        composer.askToSend()
+        composer.send()
+        #expect(composer.isAskingToSend && !composer.isSending && mail.written.isEmpty)
+        composer.saveDraft()
+        #expect(composer.source == nil && !composer.isAskingToSend)
+        #expect(listed.count == 1 && drafts == ["# Hello\n\nBen, half"])
+        #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nBen")
+    }
+
+    /// The user asked for it, so a copy that wasn't changed is kept too.
+    @Test func saveDraftKeepsWhatIsThere() throws {
+        _ = try composeNote()
+        composer.saveDraft()
+        #expect(composer.source == nil && drafts == ["# Hello\n\nBen"] && listed.count == 1)
+        // Not a second time.
+        composer.start(.draft(try #require(listed.first?.id)))
+        composer.saveDraft()
+        #expect(listed.count == 1)
+        composer.start(.reply(letter("").entry))
+        composer.saveDraft()
+        #expect(composer.source == nil && listed.count == 1)
+        // Also if what was typed has just been undone.
+        composer.start(.reply(letter("Hi").entry))
+        composer.edit("# Re: Hi\n\nBen", generation: composer.generation)
+        composer.save()
+        composer.edit("# Re: Hi\n\n", generation: composer.generation)
+        composer.saveDraft()
+        #expect(Set(listed.map(\.title)) == ["Hello", "Re: Hi"])
+        try mac.app.vault.map { vault in _ = try vault.deleteDraft(id: #require(listed.first { $0.title == "Re: Hi" }?.id), knownBody: nil) }
+        notes.takeInSyncedChanges()
+
+        composer.start(.draft(try #require(listed.first?.id)))
+        composer.edit("# Changed", generation: composer.generation)
+        composer.saveDraft()
+        #expect(drafts == ["# Changed"])
+    }
+
+    @Test func discardAsksOnlyAboutWhatWasTyped() throws {
+        let id = try composeNote()
+        composer.requestDiscard()
+        #expect(composer.source == nil && drafts.isEmpty)
+
+        composer.start(.note(id))
+        composer.edit("# Hello\n\nBen, half", generation: composer.generation)
+        composer.save()
+        composer.requestDiscard()
+        #expect(composer.isAskingToDiscard && composer.source != nil && drafts.count == 1)
+        composer.isAskingToDiscard = false
+        composer.discard()
+        #expect(composer.source == nil && drafts.isEmpty && listed.isEmpty)
+        #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nBen")
+
+        // The text of a draft was typed before.
+        let draft = try addDraft("# Hello")
+        composer.start(.draft(draft))
+        composer.requestDiscard()
+        #expect(composer.isAskingToDiscard)
+        // Another Mac's text stays.
+        _ = try mac.app.vault?.saveDraft(id: draft, loadedBody: "# Hello", title: "Theirs", body: "# Theirs", answers: nil)
+        composer.discard()
+        #expect(composer.source == nil && drafts == ["# Theirs"])
+    }
+
     @Test(arguments: [false, true])
-    func lockingKeepsAReplyAsANote(unlockingWithTouchID: Bool) async throws {
+    func lockingKeepsAReplyAsADraft(unlockingWithTouchID: Bool) async throws {
         let account = mac.flow.account
         try await account.signIn(name: "Ada", address: "address", password: "password")
         try await account.turnOnLock(password: "password")
@@ -472,11 +614,91 @@ import Testing
         try account.lockNow()
         #expect(composer.text.isEmpty && composer.source == nil)
         try await unlock(withTouchID: unlockingWithTouchID)
-        #expect(titles == ["Re: Hello"])
+        #expect(listed.map(\.title) == ["Re: Hello"] && titles.isEmpty)
         // The next letter works as before, and going elsewhere still closes it.
-        try composer.start(.note(#require(notes.notes.first?.id)))
+        try composer.start(.draft(#require(listed.first?.id)))
         #expect(composer.text == "# Re: Hello\n\nDear Ben" && notes.isWritingLetter)
         notes.selectSidebar(.inbox)
         #expect(composer.source == nil && !notes.isWritingLetter)
+    }
+
+    // MARK: Drafts
+
+    private func addDraft(_ text: String) throws -> UUID {
+        composer.start(.reply(letter("").entry))
+        composer.edit(text, generation: composer.generation)
+        #expect(composer.leave())
+        return try #require(listed.first?.id)
+    }
+
+    /// What another Mac does with a draft, and the sync that brings it here.
+    private func elsewhere(_ change: (Vault) throws -> Void) throws {
+        try change(try #require(mac.app.vault))
+        notes.takeInSyncedChanges()
+    }
+
+    @Test func aDraftIsOpenedAndGoesOnBeingOne() throws {
+        let id = try addDraft("# Hello")
+        composer.start(.draft(id))
+        #expect(composer.text == "# Hello" && notes.isWritingLetter)
+        #expect(composer.leave())
+        #expect(listed.map(\.id) == [id])
+        composer.start(.draft(id))
+        composer.edit("# Hello, Ben", generation: composer.generation)
+        #expect(composer.leave())
+        #expect(listed.map(\.id) == [id] && listed.map(\.title) == ["Hello, Ben"])
+    }
+
+    @Test func aDraftFollowsAnotherMac() throws {
+        let id = try addDraft("# Hello")
+        composer.start(.draft(id))
+        let generation = composer.generation
+        try elsewhere { _ = try $0.saveDraft(id: id, loadedBody: "# Hello", title: "Hi", body: "# Hi", answers: nil) }
+        #expect(composer.text == "# Hi" && composer.generation > generation)
+
+        // What is being typed stays, and the other text is kept beside it.
+        composer.edit("# Mine", generation: composer.generation)
+        try elsewhere { _ = try $0.saveDraft(id: id, loadedBody: "# Hi", title: "Theirs", body: "# Theirs", answers: nil) }
+        #expect(composer.text == "# Mine")
+        #expect(composer.leave())
+        #expect(Set(drafts) == ["# Mine", "# Theirs"])
+    }
+
+    @Test func aDraftThatIsGoneElsewhereComesBackOnlyWithAChange() throws {
+        let id = try addDraft("# Hello")
+        composer.start(.draft(id))
+        try elsewhere { _ = try $0.deleteDraft(id: id, knownBody: nil) }
+        #expect(composer.isDraftGone && composer.text == "# Hello")
+        #expect(composer.leave())
+        #expect(drafts.isEmpty)
+
+        let second = try addDraft("# Hello")
+        composer.start(.draft(second))
+        try elsewhere { _ = try $0.moveDraft(id: second, parentId: nil, loadedBody: "# Hello", title: "Hello", body: "# Hello") }
+        #expect(composer.isDraftGone)
+        composer.edit("# More", generation: composer.generation)
+        #expect(composer.leave())
+        // The note isn't touched.
+        #expect(titles == ["Hello"] && drafts == ["# More"])
+        #expect(!composer.isDraftGone)
+    }
+
+    @Test func aSentDraftGoesUnlessItWasChangedElsewhere() async throws {
+        let id = try addDraft("# Hello")
+        composer.start(.draft(id))
+        address()
+        composer.recipient = .person
+        // The sync that would tell hasn't come yet.
+        _ = try mac.app.vault?.saveDraft(id: id, loadedBody: "# Hello", title: "Theirs", body: "# Theirs", answers: nil)
+        try await send()
+        composer.stop()
+        #expect(mail.written.last?.body == "# Hello")
+        #expect(drafts == ["# Theirs"])
+        composer.start(.draft(id))
+        composer.recipient = .person
+        address()
+        try await send()
+        composer.stop()
+        #expect(drafts.isEmpty && listed.isEmpty)
     }
 }

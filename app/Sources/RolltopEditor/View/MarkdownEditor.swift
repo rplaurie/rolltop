@@ -64,6 +64,8 @@ public struct MarkdownEditor: NSViewRepresentable {
     public var hasTitle: Bool
     /// Whether the text can be changed. If not, it can still be selected and copied.
     public var isEditable: Bool
+    /// How much of the bottom is under something else. The end of the text can be scrolled past it.
+    public var bottomRoom: CGFloat
     /// Where the text column goes in the window. Nil centres it in the editor.
     public var placement: EditorPlacement?
 
@@ -74,6 +76,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         takesFocus: Bool = false,
         hasTitle: Bool = false,
         isEditable: Bool = true,
+        bottomRoom: CGFloat = 0,
         placement: EditorPlacement? = nil
     ) {
         _text = text
@@ -82,6 +85,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         self.takesFocus = takesFocus
         self.hasTitle = hasTitle
         self.isEditable = isEditable
+        self.bottomRoom = bottomRoom
         self.placement = placement
     }
 
@@ -102,6 +106,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
         scrollView.borderType = .noBorder
+        if bottomRoom > 0 { scrollView.automaticallyAdjustsContentInsets = false }
         scrollView.documentView = textView
         // Only now, because AppKit lays out all the text there is when the scroll view gets it.
         textView.markdown = shownText
@@ -128,6 +133,9 @@ public struct MarkdownEditor: NSViewRepresentable {
             let length = textView.document.shownLength
             let location = min(selection.location, length)
             textView.setSelectedRange(NSRange(location: location, length: min(selection.length, length - location)))
+        }
+        if canvas.scrollView.contentInsets.bottom != bottomRoom, !canvas.scrollView.automaticallyAdjustsContentInsets {
+            canvas.scrollView.contentInsets.bottom = bottomRoom
         }
         canvas.place(placement)
     }
