@@ -14,7 +14,6 @@ struct MainWindow: View {
     @State private var pane = CGRect.zero
     @State private var windowWidth: CGFloat = 0
     @State private var controller = MarkdownEditorController()
-    @State private var columns = NavigationSplitViewVisibility.all
     @FocusState private var focusedPane: Pane?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
@@ -24,80 +23,122 @@ struct MainWindow: View {
     /// How long focus mode takes to start and end.
     private var focusDuration: TimeInterval { reduceMotion ? 0 : 0.3 }
 
+    private static let leastPaneWidth: CGFloat = 380
+
+    /// How wide the sidebar can be in this window.
+    private var sidebarLimit: CGFloat {
+        let widths = SidebarState.widths
+        guard windowWidth > 0 else { return widths.upperBound }
+        return max(windowWidth - Self.leastPaneWidth - SidebarColumn<EmptyView>.lineWidth, widths.lowerBound)
+    }
+
+    /// How narrow the window can be.
+    private var leastWidth: CGFloat {
+        guard model.sidebar.isShown else { return Self.leastPaneWidth }
+        return SidebarState.widths.lowerBound + SidebarColumn<EmptyView>.lineWidth + Self.leastPaneWidth
+    }
+
+    private var sidebarWidth: CGFloat { min(model.sidebar.width, sidebarLimit) }
+
     var body: some View {
-        NavigationSplitView(columnVisibility: $columns) {
-            ScrollViewReader { proxy in
-                SidebarView(model: model, focusedPane: $focusedPane)
-                    .onChange(of: model.renamingID) {
-                        // A new folder may be out of sight, and its name can't take the
-                        // focus there. The list has its row only after this update.
-                        guard let id = model.renamingID else { return }
-                        DispatchQueue.main.async { proxy.scrollTo(id) }
-                    }
+        content
+            .onChange(of: focusMode.isOn) {
+                // Writing is what's left to do, so put the cursor there.
+                if focusMode.isOn { controller.focus() }
             }
-            .safeAreaInset(edge: .bottom, spacing: 0) { syncStatus }
-            .navigationSplitViewColumnWidth(min: 170, ideal: 210, max: 340)
-        } detail: {
+            .onChange(of: model.openNoteID) {
+                guard model.openNoteID == nil else { return }
+                focusMode.leave()
+                // Unless the user closed the note from the sidebar or by searching. The
+                // focus is still moving there now.
+                DispatchQueue.main.async { if focusedPane == nil { focusedPane = .noteList } }
+            }
+            .onChange(of: model.mailbox.openLetter == nil) {
+                guard model.mailbox.openLetter == nil else { return }
+                DispatchQueue.main.async { if focusedPane == nil, model.openNoteID == nil { focusedPane = .noteList } }
+            }
+            .onChange(of: model.renamingID) { old, new in
+                // Folders are named in the sidebar, which may be hidden.
+                if let new, new != model.openNoteID, !model.notes.contains(where: { $0.id == new }) { model.sidebar.isShown = true }
+                if new == nil, model.notes.contains(where: { $0.id == old }) { focusedPane = .noteList }
+                // Return and Escape go back to the notes after moving one to a new folder.
+                // A click somewhere else has already moved the focus.
+                if new == nil, model.isNamingForMove, NSApp.currentEvent?.type == .keyDown {
+                    DispatchQueue.main.async {
+                        if model.openNoteID == nil { focusedPane = .noteList } else { controller.focus() }
+                    }
+                }
+            }
+            .onChange(of: focusedPane) { model.focusedPane = focusedPane }
+            .onChange(of: focusedPane != nil || model.renamingID != nil) { _, isInChrome in
+                focusMode.hasKeyboardInChrome = isInChrome
+            }
+            .onChange(of: model.searchFocusRequest) {
+                // The search field sits in the sidebar, which may be hidden.
+                model.sidebar.isShown = true
+                DispatchQueue.main.async { focusedPane = .search }
+            }
+            .modifier(NotesAlerts(model: model))
+            .modifier(MailboxAlerts(mailbox: model.mailbox, letters: letters?.letters, settings: settings))
+    }
+
+    /// Both panes with everything around and above them.
+    private var content: some View {
+        panes
+            .onChange(of: model.sidebar.isShown) {
+                // The keyboard focus can't stay in a hidden sidebar.
+                guard !model.sidebar.isShown, focusedPane != .noteList else { return }
+                if model.openNoteID == nil { focusedPane = .noteList } else if focusedPane != nil { controller.focus() }
+            }
+            .toolbar { toolbar }
+            .navigationTitle("Rolltop")
+            .toolbar(removing: .title)
+            .background(WindowCloseGuard { saveBeforeClosing(model) })
+            .toolbarBackground(.hidden, for: .windowToolbar)
+            .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
+            .overlay { openNote }
+            .onExitCommand { focusMode.leave() }
+            .onAppear {
+                model.editor = controller
+                controller.onEscape = { [focusMode] in focusMode.leave() }
+                focusedPane = .noteList
+            }
+    }
+
+    /// The sidebar and the main pane next to it.
+    private var panes: some View {
+        HStack(spacing: 0) {
+            SidebarColumn(isShown: model.sidebar.isShown, width: sidebarWidth) {
+                ScrollViewReader { proxy in
+                    SidebarView(model: model, focusedPane: $focusedPane)
+                        .onChange(of: model.renamingID) {
+                            // A new folder may be out of sight, and its name can't take the
+                            // focus there. The list has its row only after this update.
+                            guard let id = model.renamingID else { return }
+                            DispatchQueue.main.async { proxy.scrollTo(id) }
+                        }
+                }
+                .safeAreaInset(edge: .bottom, spacing: 0) { syncStatus }
+            }
             // Stays in place under the open note, so it keeps its scroll position.
             list
                 .opacity(model.openNoteID == nil ? 1 : 0)
                 .disabled(model.openNoteID != nil)
                 .accessibilityHidden(model.openNoteID != nil)
-                .frame(minWidth: 380, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
+                .frame(minWidth: Self.leastPaneWidth, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
                 .background(Color(nsColor: Palette.paper))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pane = $0 }
-                .toolbar { toolbar }
         }
-        .navigationTitle("Rolltop")
-        .toolbar(removing: .title)
-        .background(WindowCloseGuard { saveBeforeClosing(model) })
-        .toolbarBackground(.hidden, for: .windowToolbar)
-        .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
-        .overlay { openNote }
-        .onExitCommand { focusMode.leave() }
-        .onAppear {
-            model.editor = controller
-            controller.onEscape = { [focusMode] in focusMode.leave() }
-            focusedPane = .noteList
+        // The window can be narrower than what the sidebar's width would leave room for.
+        // The sidebar gives way then.
+        .frame(minWidth: leastWidth, maxWidth: .infinity, alignment: .leading)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.sidebar.isShown)
+        .overlay(alignment: .leading) {
+            SidebarEdge(
+                sidebar: model.sidebar, width: sidebarWidth, limit: sidebarLimit,
+                isActive: model.sidebar.isShown && !focusMode.hidesChrome
+            )
         }
-        .onChange(of: focusMode.isOn) {
-            // Writing is what's left to do, so put the cursor there.
-            if focusMode.isOn { controller.focus() }
-        }
-        .onChange(of: model.openNoteID) {
-            guard model.openNoteID == nil else { return }
-            focusMode.leave()
-            // Unless the user closed the note from the sidebar or by searching. The
-            // focus is still moving there now.
-            DispatchQueue.main.async { if focusedPane == nil { focusedPane = .noteList } }
-        }
-        .onChange(of: model.mailbox.openLetter == nil) {
-            guard model.mailbox.openLetter == nil else { return }
-            DispatchQueue.main.async { if focusedPane == nil, model.openNoteID == nil { focusedPane = .noteList } }
-        }
-        .onChange(of: model.renamingID) { old, new in
-            // Folders are named in the sidebar, which may be hidden.
-            if let new, new != model.openNoteID, !model.notes.contains(where: { $0.id == new }) { columns = .all }
-            if new == nil, model.notes.contains(where: { $0.id == old }) { focusedPane = .noteList }
-            // Return and Escape go back to the notes after moving one to a new folder.
-            // A click somewhere else has already moved the focus.
-            if new == nil, model.isNamingForMove, NSApp.currentEvent?.type == .keyDown {
-                DispatchQueue.main.async {
-                    if model.openNoteID == nil { focusedPane = .noteList } else { controller.focus() }
-                }
-            }
-        }
-        .onChange(of: focusedPane) { model.focusedPane = focusedPane }
-        .onChange(of: focusedPane != nil || model.renamingID != nil) { _, isInChrome in
-            focusMode.hasKeyboardInChrome = isInChrome
-        }
-        .onChange(of: model.searchFocusRequest) {
-            // The search field sits in the sidebar, which may be hidden.
-            columns = .all
-            DispatchQueue.main.async { focusedPane = .search }
-        }
-        .modifier(NotesAlerts(model: model))
-        .modifier(MailboxAlerts(mailbox: model.mailbox, letters: letters?.letters, settings: settings))
     }
 
     /// The notes, or the letters if the Inbox or Sent is selected.
@@ -150,8 +191,20 @@ struct MainWindow: View {
             .ignoresSafeArea()
     }
 
+    private var sidebarToggle: some ToolbarContent {
+        ToolbarItem(placement: .navigation) {
+            SidebarToggle(isShown: model.sidebar.isShown, sidebarWidth: sidebarWidth) { model.sidebar.isShown.toggle() }
+        }
+    }
+
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
+        if #available(macOS 26, *) {
+            // No glass above the sidebar.
+            sidebarToggle.sharedBackgroundVisibility(.hidden)
+        } else {
+            sidebarToggle
+        }
         if model.openNoteID != nil {
             ToolbarItem(placement: .navigation) {
                 Button { model.closeNote() } label: {

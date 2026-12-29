@@ -24,6 +24,15 @@ struct NotesCommands: Commands {
     let app: AppModel
 
     var body: some Commands {
+        // macOS has a command only for the sidebars that it draws itself.
+        CommandGroup(replacing: .sidebar) {
+            Button(app.notes?.sidebar.isShown == false ? "Show Sidebar" : "Hide Sidebar") {
+                app.notes?.sidebar.isShown.toggle()
+            }
+            .keyboardShortcut("s", modifiers: [.command, .control])
+            .disabled(app.notes == nil)
+            Divider()
+        }
         CommandGroup(replacing: .newItem) {
             Button("New Note") { app.notes.map { $0.createNote(in: $0.selectedFolder) } }
                 .keyboardShortcut("n")

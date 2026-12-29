@@ -10,6 +10,23 @@ struct SidebarView: View {
     @State private var dropRows = EntryDropRows()
 
     var body: some View {
+        VStack(spacing: 0) {
+            SidebarSearchField(text: $model.searchText, focusedPane: focusedPane)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 6)
+            list
+        }
+        .onLeavingSearchField(isFocused: focusedPane.wrappedValue == .search) {
+            // On to the results. Otherwise the down arrow goes to the folders,
+            // which ends the search.
+            guard !model.notes.isEmpty, model.openNoteID == nil else { return model.isSearching }
+            if model.listSelection == nil { model.moveSelection(by: 1) }
+            focusedPane.wrappedValue = .noteList
+            return true
+        }
+    }
+
+    private var list: some View {
         List(selection: selection) {
             Section {
                 Label { Text("All Notes").rowTitleColor() } icon: { Image(systemName: "note.text") }
@@ -38,21 +55,10 @@ struct SidebarView: View {
         .listStyle(.sidebar)
         .entryDropArea(model, rows: dropRows)
         .scrollContentBackground(.hidden)
-        .background(Color(nsColor: Palette.sidebar))
         // The list reports only clicks that change the selection. This one returns
         // from the open note, or from a search.
         .onClickOfSelectedRow(isIgnored: model.renamingID != nil) { model.selectSidebar(model.sidebarSelection) }
         .focused(focusedPane, equals: .sidebar)
-        .searchable(text: $model.searchText, placement: .sidebar, prompt: "Search")
-        .searchFocused(focusedPane, equals: .search)
-        .onLeavingSearchField(isFocused: focusedPane.wrappedValue == .search) {
-            // On to the results. Otherwise the down arrow goes to the folders,
-            // which ends the search.
-            guard !model.notes.isEmpty, model.openNoteID == nil else { return model.isSearching }
-            if model.listSelection == nil { model.moveSelection(by: 1) }
-            focusedPane.wrappedValue = .noteList
-            return true
-        }
     }
 
     private var unreadCount: Text? {

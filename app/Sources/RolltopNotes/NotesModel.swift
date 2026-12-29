@@ -153,6 +153,8 @@ public final class NotesModel {
     public private(set) var isNamingForMove = false
     /// The pane with the keyboard focus. The view keeps it up to date.
     public var focusedPane: Pane?
+    /// Whether the sidebar shows, and its width.
+    public let sidebar: SidebarState
 
     /// The letters in the vault.
     public let mailbox: MailboxModel
@@ -189,6 +191,7 @@ public final class NotesModel {
         self.scheduler = scheduler
         self.defaults = defaults
         order = NoteOrder(savedIn: defaults)
+        sidebar = SidebarState(defaults: defaults)
         mailbox = MailboxModel(vault: vault)
         refresh()
         mailbox.onChange = { [weak self] in self?.onChange() }
