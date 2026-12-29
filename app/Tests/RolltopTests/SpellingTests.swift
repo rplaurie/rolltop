@@ -105,6 +105,125 @@ private final class OpenEditor {
         #expect(marked(editor).isEmpty)
     }
 
+    @Test func skipsEmojiShortcodesButNotOtherTextWithColons() async throws {
+        let editor = try await OpenEditor("A :thubsup: and :grimbatl_face: code, but note: wrnog: and mispeled: too", Spelling(isOn: true))
+        try await expect(["wrnog", "mispeled"], in: editor)
+    }
+
+    // MARK: Letting go
+
+    /// Gives the checker something to hold for the note, and returns a function that says whether it still does.
+    private func hold(_ editor: OpenEditor) -> () -> Bool {
+        // Not the learned words: it keeps these only until the tag is closed.
+        let checker = NSSpellChecker.shared, tag = editor.view.spellCheckerDocumentTag
+        checker.setIgnoredWords(["wrnog"], inSpellDocumentWithTag: tag)
+        return { checker.ignoredWords(inSpellDocumentWithTag: tag)?.isEmpty == false }
+    }
+
+    @Test func letsGoOfANoteThatCloses() async throws {
+        let editor = try await OpenEditor(Self.text, Spelling(isOn: true))
+        try await expect(["wrnog", "Zorblax"], in: editor)
+        let view = editor.view, canvas = try #require(view.enclosingScrollView?.superview), parent = try #require(canvas.superview)
+        var isHeld = hold(editor)
+        #expect(isHeld())
+        canvas.removeFromSuperview()
+        #expect(!isHeld())
+        // Back in a window, it's checked again.
+        view.spellingChecks.spelling.learnedWords = ["Zorblax"]
+        parent.addSubview(canvas)
+        try await expect(["wrnog"], in: editor)
+
+        // Another note in the same editor, checking turned off, and a text that can't be edited.
+        isHeld = hold(editor)
+        #expect(isHeld())
+        view.markdown = "Another note"
+        #expect(!isHeld())
+        isHeld = hold(editor)
+        #expect(isHeld())
+        view.spellingChecks.spelling.isOn = false
+        #expect(!isHeld())
+        view.spellingChecks.spelling.isOn = true
+        isHeld = hold(editor)
+        #expect(isHeld())
+        view.isEditable = false
+        #expect(!isHeld())
+    }
+
+    @Test func letsGoWhenTheEditorIsGone() async throws {
+        let checker = NSSpellChecker.shared
+        var checks: SpellingChecks? = SpellingChecks(textView: MarkdownTextView(usingTextLayoutManager: true), marks: SpellingMarks())
+        let tag = try #require(checks?.documentTag)
+        checker.setIgnoredWords(["wrnog"], inSpellDocumentWithTag: tag)
+        #expect(checker.ignoredWords(inSpellDocumentWithTag: tag) == ["wrnog"])
+        checks = nil
+        await mainQueue()
+        #expect(checker.ignoredWords(inSpellDocumentWithTag: tag)?.isEmpty != false)
+    }
+
+    /// Waits for what is in the main queue now.
+    private func mainQueue() async {
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+    }
+
+    @Test func dropsAnAnswerThatComesAfterTheNoteHasClosed() async throws {
+        let editor = try await OpenEditor(Self.text, Spelling(isOn: true))
+        try await expect(["wrnog", "Zorblax"], in: editor)
+        let view = editor.view, canvas = try #require(view.enclosingScrollView?.superview)
+        var asked: [(tag: Int, answer: @Sendable ([NSTextCheckingResult]) -> Void)] = []
+        view.spellingChecks.ask = { asked.append(($1, $2)) }
+        let word = NSTextCheckingResult.spellCheckingResult(range: NSRange(location: 0, length: 4))
+        func ask() async throws {
+            let count = asked.count
+            view.spellingChecks.viewDidScroll()
+            let limit = Date(timeIntervalSinceNow: 5)
+            while asked.count == count, Date() < limit { try await Task.sleep(for: .milliseconds(10)) }
+            try #require(asked.count > count)
+        }
+
+        // An answer in time counts.
+        try await ask()
+        asked.last?.answer([word])
+        await mainQueue()
+        #expect(marked(editor) == ["Some"])
+
+        try await ask()
+        let last = try #require(asked.last)
+        canvas.removeFromSuperview()
+        // The checker comes to the question only now, and holds something for it again.
+        NSSpellChecker.shared.setIgnoredWords(["wrnog"], inSpellDocumentWithTag: last.tag)
+        last.answer([])
+        await mainQueue()
+        #expect(marked(editor) == ["Some"])
+        #expect(NSSpellChecker.shared.ignoredWords(inSpellDocumentWithTag: last.tag)?.isEmpty != false)
+    }
+
+    // MARK: AppKit's settings
+
+    @Test func correctsByItselfOnlyIfCheckingIsOnAndTheUserWantsIt() async throws {
+        let editor = try await OpenEditor("Some words", Spelling(isOn: true))
+        let view = editor.view, correction = NSTextCheckingResult.CheckingType.correction.rawValue
+        let others = [view.isAutomaticTextReplacementEnabled, view.isAutomaticQuoteSubstitutionEnabled, view.isAutomaticDashSubstitutionEnabled]
+        // What macOS is set to, on the Mac that runs the tests.
+        #expect(view.isAutomaticSpellingCorrectionEnabled == NSSpellChecker.isAutomaticSpellingCorrectionEnabled)
+        for wanted in [true, false] {
+            // Only for this view.
+            view.isAutomaticSpellingCorrectionEnabled = wanted
+            #expect(view.isAutomaticSpellingCorrectionEnabled == wanted)
+            view.spellingChecks.spelling.isOn = false
+            #expect(!view.isAutomaticSpellingCorrectionEnabled)
+            // This is what AppKit goes by.
+            #expect(view.enabledTextCheckingTypes & correction == 0)
+            #expect(others == [
+                view.isAutomaticTextReplacementEnabled, view.isAutomaticQuoteSubstitutionEnabled, view.isAutomaticDashSubstitutionEnabled,
+            ])
+            view.spellingChecks.spelling.isOn = true
+            #expect(view.isAutomaticSpellingCorrectionEnabled == wanted)
+            #expect((view.enabledTextCheckingTypes & correction != 0) == wanted)
+        }
+    }
+
+    // MARK: Marks and corrections
+
     @Test func checksNothingUnlessItIsOn() async throws {
         let editor = try await OpenEditor(Self.text, Spelling())
         editor.view.insertText(" wrnog ", replacementRange: NSRange(location: 0, length: 0))
@@ -185,6 +304,46 @@ private final class OpenEditor {
         editor.view.undoManager?.undo()
         #expect(editor.saved == "Some words are **mispeled** wrnog")
         try await expect(["mispeled", "wrnog"], in: editor)
+    }
+
+    @Test(arguments: [
+        ("Some **mispeled words** here", "Some **misspelled words** here"),
+        ("Some **mispeled** here", "Some **misspelled** here"),
+        ("Some [mispeled words](https://example.com/mispeled) here", "Some [misspelled words](https://example.com/mispeled) here"),
+        ("Some [mispeled](https://example.com) here", "Some [misspelled](https://example.com) here"),
+        ("Some **[mispeled](https://example.com)** here", "Some **[misspelled](https://example.com)** here"),
+    ])
+    func correctsInsideFormattingAsOneUndoStep(_ text: String, _ corrected: String) async throws {
+        let editor = try await OpenEditor(text, Spelling(isOn: true))
+        try await expect(["mispeled"], in: editor)
+        // The undo manager takes what happens in one event as one step. The click is another one.
+        editor.view.insertText("x", replacementRange: NSRange(location: 0, length: 0))
+        let undoManager = try #require(editor.view.undoManager), limit = Date(timeIntervalSinceNow: 5)
+        while undoManager.groupingLevel > 0, Date() < limit { try await Task.sleep(for: .milliseconds(10)) }
+        try await expect(["mispeled"], in: editor)
+        let menu = menu(on: "mispeled", in: editor)
+        menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "misspelled" }))
+        #expect(editor.saved == "x" + corrected)
+        undoManager.undo()
+        #expect(editor.saved == "x" + text)
+        undoManager.redo()
+        #expect(editor.saved == "x" + corrected)
+    }
+
+    @Test func copiesNoTraceOfTheMarks() async throws {
+        func copied(_ spelling: Spelling, marked words: [String]) async throws -> [Data?] {
+            let editor = try await OpenEditor("Some **mispeled** words", spelling)
+            try await expect(words, in: editor)
+            let pasteboard = NSPasteboard.withUniqueName()
+            defer { pasteboard.releaseGlobally() }
+            editor.view.selectAll(nil)
+            #expect(editor.view.writeSelection(to: pasteboard, types: editor.view.writablePasteboardTypes))
+            #expect(pasteboard.string(forType: .string) == "Some **mispeled** words")
+            return editor.view.writablePasteboardTypes.map { pasteboard.data(forType: $0) }
+        }
+        let marked = try await copied(Spelling(isOn: true), marked: ["mispeled"])
+        #expect(!marked.contains(nil))
+        #expect(try await copied(Spelling(), marked: []) == marked)
     }
 
     /// How much of the text is drawn in the red of the marks.

@@ -1,6 +1,7 @@
 import AppKit
 @testable import Rolltop
 import RolltopCore
+@testable import RolltopEditor
 @testable import RolltopNotes
 @testable import RolltopTestSupport
 import SwiftUI
@@ -68,6 +69,23 @@ import Testing
         #expect(mac.app.notes?.notes.map(\.title) == ["A secret note"])
         try await window.settle()
         #expect(!fields(in: window).contains { $0 is NSSecureTextField })
+    }
+
+    @Test func theSpellingCheckerLetsGoOfTheOpenNote() async throws {
+        let window = try await open()
+        defer { window.close() }
+        let notes = try #require(mac.app.notes)
+        notes.openNote(try #require(notes.notes.first).id)
+        func editor(in view: NSView) -> MarkdownTextView? {
+            view as? MarkdownTextView ?? view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        try await mac.wait { editor(in: window.contentView!) != nil }
+        let checker = NSSpellChecker.shared
+        let tag = try #require(editor(in: window.contentView!)).spellCheckerDocumentTag
+        checker.setIgnoredWords(["secret"], inSpellDocumentWithTag: tag)
+        #expect(checker.ignoredWords(inSpellDocumentWithTag: tag) == ["secret"])
+        try mac.flow.account.lockNow()
+        try await mac.wait { checker.ignoredWords(inSpellDocumentWithTag: tag)?.isEmpty != false }
     }
 
     /// The button comes after Unlock. A failure leads back to the password field.

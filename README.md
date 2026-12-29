@@ -386,9 +386,11 @@ Tables, footnotes and HTML other than `<u>` have no formatting, so their marks s
 
 ### Spelling
 
-Misspelled words in notes and in letters being written have red dots under them. Code and other people's letters aren't checked. Settings turns this off, and so does Check Spelling in the text's context menu.
+Misspelled words in notes and in letters being written have red dots under them. Code, emoji shortcodes and other people's letters aren't checked. Settings turns this off, and so does Check Spelling in the text's context menu. While it is off, macOS's automatic spelling correction is off in Rolltop too.
 
-The checker is the one built into macOS. It runs on the Mac, and Rolltop sends nothing to a server for it. It would save the words it is taught in a plain file, `~/Library/Spelling/LocalDictionary`, so Rolltop's own Learn Spelling keeps them in the vault instead, encrypted. They stay on this Mac and aren't synced, and other apps don't know them. The system's spelling panel, which has a Learn button of its own, isn't available in the text. [`Spelling`](app/Sources/RolltopEditor/View/Spelling.swift) documents it.
+The checker is the one built into macOS. It runs in a process on this Mac, and we saw no network connection while it checked, but Apple doesn't guarantee that it never sends anything, such as usage statistics. Rolltop asks it not to remember what is typed, with an option that Apple doesn't document, and to let go of a note when it closes or the notes are locked.
+
+The checker would save the words it is taught in a plain file, `~/Library/Spelling/LocalDictionary`, so Rolltop's own Learn Spelling keeps them in the vault instead, encrypted. They stay on this Mac and aren't synced, and other apps don't know them. The system's spelling panel, which has a Learn button of its own, isn't available in the text. [`Spelling`](app/Sources/RolltopEditor/View/Spelling.swift) documents it.
 
 ## Accounts
 

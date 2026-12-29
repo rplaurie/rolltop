@@ -27,20 +27,37 @@ public struct EmojiTrigger: Equatable, Sendable {
         return trigger(in: text, selection: selection, codeEnd: codeEnd)
     }
 
+    /// Whether `word` is in a finished `:code:`, wherever the caret is. Unlike `finished`, this is
+    /// also true in a URL: looking for one goes through the whole line, and there can be many words.
+    static func isInFinishedCode(_ word: NSRange, in text: NSString) -> Bool {
+        var codeEnd = NSMaxRange(word)
+        while codeEnd < text.length, codeEnd - word.location < maximumCodeLength, isCodeCharacter(text.character(at: codeEnd)) {
+            codeEnd += 1
+        }
+        guard codeEnd < text.length, text.character(at: codeEnd) == colon, let start = start(ofCodeEndingAt: codeEnd, in: text)
+        else { return false }
+        return start < word.location
+    }
+
     private static func trigger(in text: NSString, selection: NSRange, codeEnd: Int) -> EmojiTrigger? {
-        guard selection.length == 0, selection.location <= text.length else { return nil }
+        guard selection.length == 0, selection.location <= text.length,
+              let start = start(ofCodeEndingAt: codeEnd, in: text), !isInURL(start, in: text)
+        else { return nil }
+        return EmojiTrigger(
+            range: NSRange(location: start, length: selection.location - start),
+            code: text.substring(with: NSRange(start + 1..<codeEnd))
+        )
+    }
+
+    /// Where the opening colon is, if there is one where a word could start.
+    private static func start(ofCodeEndingAt codeEnd: Int, in text: NSString) -> Int? {
         var codeStart = codeEnd
         while codeStart > 0, codeEnd - codeStart < maximumCodeLength, isCodeCharacter(text.character(at: codeStart - 1)) {
             codeStart -= 1
         }
         let start = codeStart - 1
-        guard codeStart < codeEnd, start >= 0, text.character(at: start) == colon,
-              isWordStart(start, in: text), !isInURL(start, in: text)
-        else { return nil }
-        return EmojiTrigger(
-            range: NSRange(location: start, length: selection.location - start),
-            code: text.substring(with: NSRange(location: codeStart, length: codeEnd - codeStart))
-        )
+        guard codeStart < codeEnd, start >= 0, text.character(at: start) == colon, isWordStart(start, in: text) else { return nil }
+        return start
     }
 
     // MARK: - Context

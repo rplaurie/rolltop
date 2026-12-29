@@ -121,6 +121,17 @@ private let catalog = EmojiCatalog(entries: [
         #expect(finished("|") == nil)
     }
 
+    /// For the spelling checker, which has words from anywhere in the text.
+    @Test(arguments: [
+        ("a :wrnog: b", true), (":wrnog:", true), ("“:wrnog_face:”", true), (":big_wrnog:", true), (":big-wrnog-face: b", true),
+        ("a: wrnog: b", false), ("a:wrnog: b", false), ("10:wrnog:", false), (":wrnog", false), (":wrnog b:", false), ("wrnog:", false),
+        (":a: wrnog :b:", false), (":" + String(repeating: "a", count: 70) + "-wrnog:", false),
+    ])
+    func wordsInFinishedCodes(_ text: String, _ isInCode: Bool) {
+        let text = text as NSString
+        #expect(EmojiTrigger.isInFinishedCode(text.range(of: "wrnog"), in: text) == isInCode)
+    }
+
     @Test func rangesAreUTF16() {
         var (text, selection) = caret("👍🏽 é :wi|nk")
         #expect(EmojiTrigger.unfinished(in: text, selection: selection)?.range == NSRange(location: 7, length: 3))

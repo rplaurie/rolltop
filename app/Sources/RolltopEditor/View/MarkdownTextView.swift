@@ -77,6 +77,7 @@ open class MarkdownTextView: NSTextView {
 
     open override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
+        spellingChecks.windowDidChange()
         if takesFocusInWindow, let window {
             takesFocusInWindow = false
             window.makeFirstResponder(self)
@@ -129,6 +130,7 @@ open class MarkdownTextView: NSTextView {
         set {
             linkPanel?.close()
             linkHover?.end()
+            spellingChecks.letGo()
             document = MarkdownDocument(newValue, hasTitle: hasTitle)
             styler?.document = document
             coalescing = nil
@@ -659,6 +661,15 @@ open class MarkdownTextView: NSTextView {
     }
 
     // MARK: - Spelling
+
+    /// For what AppKit itself asks the checker too, so that it's all let go of together.
+    open override var spellCheckerDocumentTag: Int { spellingChecks.documentTag }
+
+    /// While checking is on, the user's setting in macOS decides.
+    open override var isAutomaticSpellingCorrectionEnabled: Bool {
+        get { spellingChecks.spelling.isOn && super.isAutomaticSpellingCorrectionEnabled }
+        set { super.isAutomaticSpellingCorrectionEnabled = newValue }
+    }
 
     /// The panel's Learn button saves words outside the vault.
     open override func showGuessPanel(_ sender: Any?) {}

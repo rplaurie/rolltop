@@ -4,10 +4,13 @@ import SwiftUI
 /// Whether editors mark misspelled words, and which words the user has taught them. Set it in
 /// the environment. Text that can't be edited is never checked.
 ///
-/// The checker is the one in macOS, which works on this Mac without a connection. Only its own
-/// ways to remember words would break Rolltop's promise that everything is encrypted: it keeps
-/// them in plain files in `~/Library/Spelling`. So the editor doesn't let it learn anything.
-/// Learned words are in the vault, and the editor itself takes them out of what the checker finds.
+/// The checker is the one in macOS, another process on this Mac. We saw no network connection
+/// while it checked, but Apple doesn't promise that it never sends anything, such as statistics.
+///
+/// It keeps the words it learns in plain files in `~/Library/Spelling`, and Rolltop promises that
+/// everything is encrypted. So the editor never teaches it a word, and asks it not to remember
+/// what is typed, with an option that Apple doesn't document. Learned words are in the vault, and
+/// the editor itself takes them out of what the checker finds.
 public struct Spelling: Equatable {
     public var isOn: Bool
     public var learnedWords: Set<String>
@@ -80,6 +83,15 @@ final class SpellingChecks: NSObject {
     let marks: SpellingMarks
     /// Whether the user may still be typing the word before the cursor.
     private var isTypingWord = false
+    /// What the checker knows the note by, once it has been asked about it.
+    private var openTag: Int?
+    /// Asks the checker. Tests put their own in its place, to answer when they want to.
+    var ask: (_ text: String, _ tag: Int, _ answer: @escaping @Sendable ([NSTextCheckingResult]) -> Void) -> Void = { text, tag, answer in
+        NSSpellChecker.shared.requestChecking(
+            of: text, range: NSRange(location: 0, length: text.utf16.count), types: NSTextCheckingResult.CheckingType.spelling.rawValue,
+            options: [.suppressAdaptation: true], inSpellDocumentWithTag: tag
+        ) { @Sendable _, results, _, _ in answer(results) }
+    }
 
     var spelling = Spelling() {
         didSet {
@@ -92,13 +104,35 @@ final class SpellingChecks: NSObject {
         self.marks = marks
     }
 
+    deinit {
+        guard let openTag else { return }
+        DispatchQueue.main.async { NSSpellChecker.shared.closeSpellDocument(withTag: openTag) }
+    }
+
+    /// A tag for the note. `letGo` closes it.
+    var documentTag: Int {
+        if let openTag { return openTag }
+        let tag = NSSpellChecker.uniqueSpellDocumentTag()
+        openTag = tag
+        return tag
+    }
+
+    /// Makes the checker forget the note, and drops an answer that is on its way. Call when the
+    /// note closes, which includes locking, or when another takes its place.
+    func letGo() {
+        cancel()
+        question += 1
+        guard let tag = openTag else { return }
+        openTag = nil
+        NSSpellChecker.shared.closeSpellDocument(withTag: tag)
+    }
+
     private var isOn: Bool { spelling.isOn && textView?.isEditable == true }
 
     /// Call when it's turned on or off.
     func update() {
         if isOn { return schedule(after: 0) }
-        cancel()
-        question += 1
+        letGo()
         show([], in: NSRange(location: 0, length: textView?.textStorage?.length ?? 0))
     }
 
@@ -113,6 +147,11 @@ final class SpellingChecks: NSObject {
         guard isTypingWord else { return }
         isTypingWord = false
         viewDidScroll()
+    }
+
+    /// Call when the text view has entered or left a window.
+    func windowDidChange() {
+        if textView?.window == nil { letGo() } else { viewDidScroll() }
     }
 
     func viewDidScroll() {
@@ -134,24 +173,24 @@ final class SpellingChecks: NSObject {
               let text = textView.textStorage?.mutableString.substring(with: range)
         else { return }
         question += 1
-        NSSpellChecker.shared.requestChecking(
-            of: text, range: NSRange(location: 0, length: range.length), types: NSTextCheckingResult.CheckingType.spelling.rawValue,
-            options: [.suppressAdaptation: true], inSpellDocumentWithTag: textView.spellCheckerDocumentTag
-        ) { @Sendable [weak self, question, textVersion] _, results, _, _ in
+        let tag = documentTag
+        ask(text, tag) { @Sendable [weak self, question, textVersion] results in
             let words = results.filter { $0.resultType == .spelling }.map {
                 NSRange(location: range.location + $0.range.location, length: $0.range.length)
             }
             // Not in the thread that this is called on.
             DispatchQueue.main.async {
+                // The checker may have come to the question only after the tag was closed.
+                guard let self, self.openTag == tag else { return NSSpellChecker.shared.closeSpellDocument(withTag: tag) }
                 // If the text has changed since, the next check is on its way.
-                guard let self, self.question == question, self.textVersion == textVersion else { return }
+                guard self.question == question, self.textVersion == textVersion else { return }
                 self.mark(words, in: range)
             }
         }
     }
 
-    /// Marks those of the words that are misspelled here too: not learned ones, code, or a word
-    /// that isn't finished.
+    /// Marks those of the words that are misspelled here too: not learned ones, code, emoji
+    /// shortcodes, or a word that isn't finished.
     private func mark(_ words: [NSRange], in range: NSRange) {
         guard isOn, let textView, let text = textView.textStorage?.mutableString, NSMaxRange(range) <= text.length else { return }
         let cursor = textView.selectedRange().location
@@ -161,7 +200,7 @@ final class SpellingChecks: NSObject {
             while let first = code.first, NSMaxRange(first) <= word.location { code.removeFirst() }
             if let first = code.first, first.location < NSMaxRange(word) { return false }
             if isTypingWord, NSMaxRange(word) == cursor { return false }
-            return spelling.learnedWord(for: text.substring(with: word)) == nil
+            return spelling.learnedWord(for: text.substring(with: word)) == nil && !EmojiTrigger.isInFinishedCode(word, in: text)
         }, in: range)
     }
 
