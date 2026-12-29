@@ -65,6 +65,16 @@ pub struct Waiting {
     pub may_be_sent: bool,
 }
 
+/// What a look at the outbox has found.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Outbox {
+    /// Oldest first.
+    pub letters: Vec<Waiting>,
+    /// How many letters are damaged. Some may be another account's, which nobody can tell. While
+    /// there are any, a letter that isn't in `letters` may still be here.
+    pub unreadable: usize,
+}
+
 /// A letter in the outbox with its text, for an export of the vault.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Unsent {
@@ -285,11 +295,12 @@ pub(crate) fn write(
     Ok(id)
 }
 
-pub(crate) fn waiting(vault: &Vault, me: &AccountId) -> Result<Vec<Waiting>> {
-    let entries = list(vault, me)?.into_iter().map(|(id, entry)| {
-        let contents = entry.read_contents()?;
-        Ok(Waiting {
-            id,
+pub(crate) fn waiting(vault: &Vault, me: &AccountId) -> Result<Outbox> {
+    let read = |id: &str, stored: &[u8]| {
+        let entry: Entry = serde_json::from_slice(stored).ok()?;
+        let contents = entry.read_contents().ok()?;
+        Some(Waiting {
+            id: LetterId::from_text(id)?,
             title: vault.shown_title(&contents.title, &contents.body),
             preview: vault.letter_preview(&contents.title, &contents.body),
             name: entry.name,
@@ -297,8 +308,24 @@ pub(crate) fn waiting(vault: &Vault, me: &AccountId) -> Result<Vec<Waiting>> {
             status: entry.status,
             may_be_sent: entry.may_be_sent,
         })
-    });
-    entries.collect()
+    };
+    let prefix = prefix_of(me);
+    let items = vault.local_items(Area::Outbox, "")?;
+    let mut outbox = Outbox {
+        letters: Vec::new(),
+        unreadable: vault.count_local_items(Area::Outbox)? - items.len(),
+    };
+    for (name, stored) in items {
+        let Some(id) = name.strip_prefix(&prefix) else {
+            continue;
+        };
+        match read(id, &stored) {
+            Some(letter) => outbox.letters.push(letter),
+            None => outbox.unreadable += 1,
+        }
+    }
+    outbox.letters.sort_by_key(|letter| letter.written_at);
+    Ok(outbox)
 }
 
 pub(crate) fn body(vault: &Vault, me: &AccountId, id: &LetterId) -> Result<String> {

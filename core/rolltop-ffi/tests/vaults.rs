@@ -205,7 +205,7 @@ impl Mac {
         };
         self.letters.write(to, title.into(), body.into()).unwrap();
         self.exchange();
-        assert_eq!(self.letters.outbox().unwrap(), []);
+        assert_eq!(self.letters.outbox().unwrap().letters, []);
     }
 
     fn note(&self, title: &str, body: &str) -> Uuid {

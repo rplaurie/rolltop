@@ -122,8 +122,12 @@ public final class LetterComposer {
         letters.onAccountChange = { [weak self] in self?.forgetAddressees() }
         letters.onRefresh = { [weak self] in
             guard let self, !sentAddressees.isEmpty else { return }
-            let waiting = Set(self.letters.waiting.map(\.id))
-            sentAddressees = sentAddressees.filter { waiting.contains($0.key) }
+            sentAddressees = sentAddressees.filter {
+                switch self.letters.delivery(of: $0.key) {
+                case .waiting, .unknown: true
+                case .sent, .discarded: false
+                }
+            }
         }
     }
 

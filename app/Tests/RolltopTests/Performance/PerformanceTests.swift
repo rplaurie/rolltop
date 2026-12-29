@@ -242,6 +242,58 @@ struct PerformanceTests {
         }
     }
 
+    /// More letters than anyone has waiting, in the real outbox. Some are long.
+    @Test func aFullOutbox() async throws {
+        let app = try await TestApp(hasAccount: true, usesRealOutbox: true)
+        defer { app.close() }
+        let model = app.model, notes = app.sample.notes
+        let mac = try #require(app.mac), composer = mac.composer
+        let ben = LetterRecipient.person(name: "Ben Jonson", address: "221B Baker Street, London")
+        let real = try #require(mac.makeLetters(app.vault, session("token")))
+        for i in 0..<300 {
+            let text = "# Letter \(i)\n\n" + String(repeating: "Dear Ben, it rained again. ", count: i % 30 == 0 ? 20_000 : 50)
+            _ = try real.write(to: ben, title: "Letter \(i)", body: text)
+        }
+        func settle() async throws {
+            try await mac.wait { mac.letters.isIdle }
+            try await app.settle()
+        }
+        mac.letters.macDidWake()
+        try await settle()
+        #expect(mac.letters.waiting.count == 300)
+
+        try measure("read the outbox, off the main thread", limit: 100) { _ in _ = try real.outbox() }
+        // The outbox is read after each of these.
+        try await app.measure("exchange letters, 300 waiting", limit: 8) { _ in mac.letters.macDidWake() }
+        try await settle()
+        try await app.measure("send a letter, 300 waiting", limit: 60, before: {
+            model.openNote(notes[$0 * 100])
+            composer.start(.note(notes[$0 * 100]))
+            (composer.name, composer.address) = ("Ben Jonson", "221B Baker Street, London")
+        }) { _ in composer.send() }
+        try await settle()
+        #expect(mac.letters.waiting.count == 312)
+        model.closeNote()
+        try await app.measure("open Sent, 300 waiting", limit: 60, before: { _ in model.selectSidebar(.allNotes) }) { _ in
+            model.selectSidebar(.sent)
+        }
+        let ids = mac.letters.waiting.map(\.id)
+        try await app.measure("try a letter again, 300 waiting", limit: 15) { mac.letters.retry(ids[$0 + 1]) }
+        try await settle()
+        // Without the question before it, whose panel takes much longer to close.
+        try await app.measure("discard a letter, 300 waiting", limit: 15) { try mac.letters.discard(ids[$0 + 20]) }
+        try await settle()
+        #expect(mac.letters.waiting.count == 300)
+
+        // The outbox is read all the time, and takes turns with the window at using the vault.
+        model.selectSidebar(.allNotes)
+        model.openNote(notes[1])
+        let reads = Task.detached { while !Task.isCancelled { _ = try real.outbox() } }
+        try await app.measureWriting("a note, reading the outbox", typing: 12, saving: 20)
+        reads.cancel()
+        _ = await reads.result
+    }
+
     /// The copy must be there as fast as the note itself.
     @Test func openingAVeryLongLetter() async throws {
         let app = try await TestApp(hasAccount: true)
@@ -397,16 +449,18 @@ private final class TestApp {
     private let watch = MainThreadWatch()
 
     /// `mail` are the letters in the Inbox, which come with notes of their own.
-    init(hasAccount: Bool = false, mail: [Letter] = []) async throws {
+    /// With `usesRealOutbox`, letters wait in the vault for a server that never answers.
+    init(hasAccount: Bool = false, mail: [Letter] = [], usesRealOutbox: Bool = false) async throws {
         sample = try SampleVault()
         let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
         var letters: LetterParts?
         if hasAccount {
             let mac = try TestMac(copying: sample.path, key: SampleVault.key)
             mac.store.session = session("token")
+            if usesRealOutbox { mac.makeLetters = { vault, _ in try? OfflineLetters(vault: vault) } }
             letters = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
             try await mac.flow.account.restore()
-            try await mac.wait { !mac.letters.isExchanging }
+            try await mac.wait { mac.letters.isIdle }
             vault = try #require(mac.app.vault)
             if mail.isEmpty {
                 model = try #require(mac.app.notes)
@@ -529,6 +583,33 @@ private final class TestApp {
             }
         }
     }
+}
+
+/// The core's letters without a server. Every exchange ends at once, before the core could send
+/// anything.
+private final class OfflineLetters: LettersProtocol {
+    private let letters: Letters
+
+    init(vault: Vault) throws {
+        // Nothing listens there, and nothing asks.
+        let client = try AccountClient.withServer(url: "http://127.0.0.1:1")
+        let text = { (count: Int) in Data(repeating: 1, count: count).base64EncodedString().replacing("=", with: "").replacing("+", with: "-").replacing("/", with: "_") }
+        letters = try Letters(
+            client: client, vault: vault, session: AccountSession(name: "Ada", accountId: text(16), identity: text(32), token: text(32))
+        )
+    }
+
+    func exchange(observer: SyncObserver) async -> LettersReport { lettersReport(.Offline(message: "")) }
+    func turnOn(password: String) async throws {}
+    func removeMac(number: UInt8, password: String, observer: SyncObserver) async throws {}
+    func write(to: LetterRecipient, title: String, body: String) throws -> UUID { try letters.write(to: to, title: title, body: body) }
+    func outbox() throws -> Outbox { try letters.outbox() }
+    func outboxBody(id: UUID) throws -> String { try letters.outboxBody(id: id) }
+    func discard(id: UUID) throws { try letters.discard(id: id) }
+    func retry(id: UUID) throws { try letters.retry(id: id) }
+    func keyChanges() throws -> [KeyChange] { try letters.keyChanges() }
+    func acceptKey(change: KeyChange) throws { try letters.acceptKey(change: change) }
+    func macs() throws -> [MacWithLetters] { try letters.macs() }
 }
 
 private extension NSScrollView {

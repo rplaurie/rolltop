@@ -30,7 +30,7 @@ import Testing
         mac.store.session = session("token")
         _ = mac.letters
         try await mac.flow.account.restore()
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
     }
 
     private struct Mailbox: View {

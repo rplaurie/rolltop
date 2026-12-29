@@ -165,6 +165,15 @@ impl Vault {
         Ok(items)
     }
 
+    /// How many items an area has, with those that [`local_items`](Self::local_items) leaves out.
+    pub fn count_local_items(&self, area: Area) -> Result<usize> {
+        let mut query = self
+            .conn
+            .prepare_cached("SELECT count(*) FROM local_items WHERE area = ?1")?;
+        let count: u32 = query.query_row(params![area as u8], |row| row.get(0))?;
+        Ok(count as usize)
+    }
+
     /// The words that the user taught the spelling checker, sorted.
     pub fn learned_words(&self) -> Result<Vec<String>> {
         let items = self.local_items(Area::Words, "")?;

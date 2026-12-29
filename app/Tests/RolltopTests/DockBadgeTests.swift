@@ -55,7 +55,7 @@ import Testing
 
     /// Lets the badge follow what has just changed.
     private func settle() async throws {
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
         for _ in 0..<20 { await Task.yield() }
         try await Task.sleep(for: .milliseconds(20))
     }

@@ -2,6 +2,7 @@ import Foundation
 import RolltopCore
 @testable import RolltopNotes
 import Synchronization
+import Testing
 
 func waitingLetter(
     _ title: String = "Hello", to name: String = "Ben", body: String = "", status: LetterStatus = .waiting, mayBeSent: Bool = false,
@@ -48,6 +49,19 @@ final class FakeKeyChange: KeyChange, @unchecked Sendable {
     override func name() -> String { person }
 }
 
+/// A value that a test changes while the app reads it on another thread.
+@propertyWrapper
+final class Locked<Value>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value: Value
+
+    init(wrappedValue: Value) { value = wrappedValue }
+    var wrappedValue: Value {
+        get { lock.withLock { value } }
+        set { lock.withLock { value = newValue } }
+    }
+}
+
 /// Letters that never leave the test. An exchange does what the test says, and otherwise
 /// sends everything that is waiting.
 final class FakeLetters: LettersProtocol, @unchecked Sendable {
@@ -57,10 +71,19 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
         let body: String
     }
 
-    var waiting: [WaitingLetter] = []
-    var changes: [KeyChange] = []
-    var list = [MacWithLetters(number: 1, isThisMac: true)]
-    var bodies: [UUID: String] = [:]
+    @Locked var waiting: [WaitingLetter] = []
+    @Locked var changes: [KeyChange] = []
+    @Locked var list = [MacWithLetters(number: 1, isThisMac: true)]
+    @Locked var bodies: [UUID: String] = [:]
+    /// Letters in the outbox that are damaged.
+    @Locked var unreadable: UInt32 = 0
+    /// Thrown by `outbox`, `keyChanges` and `macs`.
+    @Locked var outboxError: LettersError?
+    @Locked var changesError: LettersError?
+    @Locked var macsError: LettersError?
+    /// How often the outbox was read, and what has to happen before such a read ends.
+    let reads = Mutex(0)
+    @Locked var onRead: @Sendable () -> Void = {}
     /// Thrown by `write`, and by `turnOn` and `removeMac`.
     var writeError: LettersError?
     var passwordError: LettersError?
@@ -89,7 +112,16 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
         return letter.id
     }
 
-    func outbox() throws -> [WaitingLetter] { waiting }
+    func outbox() throws -> Outbox {
+        #expect(!Thread.isMainThread)
+        reads.withLock { $0 += 1 }
+        let found = Result { [outboxError, waiting, unreadable] in
+            if let outboxError { throw outboxError }
+            return Outbox(letters: waiting, unreadable: unreadable)
+        }
+        onRead()
+        return try found.get()
+    }
 
     func outboxBody(id: UUID) throws -> String {
         guard let body = bodies[id] else { throw LettersError.NotFound }
@@ -107,14 +139,20 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
         waiting[index].status = .waiting
     }
 
-    func keyChanges() throws -> [KeyChange] { changes }
+    func keyChanges() throws -> [KeyChange] {
+        if let changesError { throw changesError }
+        return changes
+    }
 
     func acceptKey(change: KeyChange) throws {
         guard changes.contains(where: { $0 === change }) else { throw LettersError.NotFound }
         changes.removeAll { $0 === change }
     }
 
-    func macs() throws -> [MacWithLetters] { list }
+    func macs() throws -> [MacWithLetters] {
+        if let macsError { throw macsError }
+        return list
+    }
 
     func turnOn(password: String) async throws {
         passwords.append(password)

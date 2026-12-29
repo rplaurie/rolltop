@@ -115,7 +115,7 @@ use rolltop_wire::{ApiError, Identity, RuleError};
 use crate::exchange::{Run, State};
 use crate::outbox::Writer;
 
-pub use crate::outbox::{Status, To, Unsent, Waiting};
+pub use crate::outbox::{Outbox, Status, To, Unsent, Waiting};
 pub use crate::server::Server;
 pub use crate::trust::KeyChange;
 
@@ -321,8 +321,8 @@ impl Letters {
         })
     }
 
-    /// The letters that haven't been sent, oldest first.
-    pub fn outbox(&self, vault: &impl SharedVault) -> Result<Vec<Waiting>> {
+    /// The letters that haven't been sent.
+    pub fn outbox(&self, vault: &impl SharedVault) -> Result<Outbox> {
         with(vault, |vault| outbox::waiting(vault, &self.account))
     }
 

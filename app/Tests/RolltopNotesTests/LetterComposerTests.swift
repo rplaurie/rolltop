@@ -19,7 +19,7 @@ import Testing
         mac.store.session = session("token")
         _ = mac.letters
         try await mac.flow.account.restore()
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
     }
 
     /// The texts of all drafts.
@@ -350,7 +350,7 @@ import Testing
         mail.onExchange = { _, _ in lettersReport(.Offline(message: "")) }
         composer.address = "221 Baker Street"
         try await send()
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
         let letter = try #require(mac.letters.waiting.first)
         #expect(mail.waiting.map(\.id) == [letter.id] && letter.id != returned.id)
         #expect(mac.letters.status(of: letter).contains("when you’re online"))
@@ -364,7 +364,7 @@ import Testing
         _ = try composeNote()
         address()
         try await send()
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
         #expect(mac.letters.returned == nil)
         returnLetters()
         mac.letters.macDidWake()
@@ -372,7 +372,7 @@ import Testing
         let id = try #require(mac.letters.returned?.id)
         mac.letters.dismissReturned(id)
         mac.letters.macDidWake()
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
         #expect(mac.letters.returned == nil && mac.letters.waiting.count == 1)
         mac.letters.retry(id)
         try await mac.wait { mac.letters.returned?.id == id }
@@ -449,7 +449,7 @@ import Testing
         mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
         mac.letters.macDidWake()
         try await mac.wait { mac.letters.needsPassword }
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
         _ = try composeNote()
         address()
         try await send()
@@ -483,10 +483,10 @@ import Testing
         composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
         try await send()
         #expect(composer.source == nil && drafts.isEmpty)
-        #expect(mac.letters.waiting.count == 1)
+        try await mac.wait { mac.letters.waiting.count == 1 }
         _ = try composeNote()
         gate.open()
-        try await mac.wait { !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.isIdle }
         #expect(mail.waiting.isEmpty && mac.letters.returned == nil)
         #expect(composer.source != nil)
     }
@@ -495,7 +495,7 @@ import Testing
     @Test func goingBackToTheTextStopsSending() async throws {
         mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
         mac.letters.macDidWake()
-        try await mac.wait { mac.letters.needsPassword && !mac.letters.isExchanging }
+        try await mac.wait { mac.letters.needsPassword && mac.letters.isIdle }
         let gate = Gate()
         mail.onTurnOn = { await gate.wait() }
         _ = try composeNote()

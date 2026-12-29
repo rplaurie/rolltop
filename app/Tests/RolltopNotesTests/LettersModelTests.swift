@@ -31,7 +31,7 @@ import Testing
     }
 
     private func answer(_ report: LettersReport) { mail.onExchange = { _, _ in report } }
-    private func idle() async throws { try await mac.wait { !letters.isExchanging } }
+    private func idle() async throws { try await mac.wait { letters.isIdle } }
 
     private func advance(_ time: Duration) async throws {
         scheduler.advance(by: time)
@@ -235,8 +235,8 @@ import Testing
 
         mail.onExchange = { _, _ in lettersReport() }
         #expect(await mac.unlock(password: "password") == nil)
-        #expect(letters.waiting.map(\.id) == [waiting])
         try await idle()
+        #expect(letters.waiting.map(\.id) == [waiting])
         #expect(exchanges == before + 1)
     }
 
@@ -301,7 +301,7 @@ import Testing
         #expect(letters.hasAccount)
         mail.passwordError = nil
         // The failed attempts are followed by an exchange.
-        try await mac.wait { !letters.isExchanging }
+        try await mac.wait { letters.isIdle }
         let before = exchanges
         flow.submit()
         await mac.waitUntilIdle()

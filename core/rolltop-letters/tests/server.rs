@@ -205,7 +205,7 @@ fn letters_arrive_once_over_a_bad_connection() {
                 assert!(desk.exchange());
             }
             assert_eq!(a.titles(Mailbox::Sent), expected);
-            assert_eq!(a.letters.outbox(&a.mac).unwrap(), []);
+            assert_eq!(a.letters.outbox(&a.mac).unwrap().letters, []);
             for desk in [&b1, &b2] {
                 assert_eq!(desk.titles(Mailbox::Inbox), expected);
             }

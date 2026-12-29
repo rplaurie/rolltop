@@ -605,7 +605,7 @@ impl<'a> Desk<'a> {
     }
 
     pub fn outbox(&self) -> Vec<Waiting> {
-        self.letters.outbox(&self.mac).unwrap()
+        self.letters.outbox(&self.mac).unwrap().letters
     }
 
     pub fn all(&self, mailbox: Mailbox) -> Vec<Letter> {

@@ -1126,6 +1126,23 @@ fn a_new_key_takes_letters_and_what_stays_on_this_mac_along() {
 }
 
 #[test]
+fn a_damaged_item_is_left_out_and_counted() {
+    let (_dir, _path, mut vault) = new_vault();
+    let items = ["one", "two"].map(|name| item(Area::Outbox, name, Some("a")));
+    let commit = Commit {
+        items: items.into(),
+        ..Commit::default()
+    };
+    vault.commit(commit).unwrap();
+    assert_eq!(vault.count_local_items(Area::Outbox).unwrap(), 2);
+    assert_eq!(vault.count_local_items(Area::Notes).unwrap(), 0);
+    let damage = "UPDATE local_items SET ciphertext = zeroblob(60) WHERE id = (SELECT min(id) FROM local_items)";
+    vault.conn.execute(damage, []).unwrap();
+    assert_eq!(vault.local_items(Area::Outbox, "").unwrap().len(), 1);
+    assert_eq!(vault.count_local_items(Area::Outbox).unwrap(), 2);
+}
+
+#[test]
 fn a_damaged_contact_does_not_stop_a_letter() {
     let (_dir, path, mut vault) = new_vault();
     let commit = |source: &str| Commit {

@@ -36,7 +36,7 @@ struct LettersServerTests {
 
     private func send(from mac: TestMac) async throws {
         mac.composer.send()
-        try await mac.wait { !mac.composer.isSending && !mac.letters.isExchanging }
+        try await mac.wait { !mac.composer.isSending && mac.letters.isIdle }
     }
 
     @Test func twoPeople() async throws {

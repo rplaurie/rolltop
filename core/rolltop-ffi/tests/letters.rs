@@ -149,7 +149,7 @@ fn two_people_write_to_each_other() {
     // Ben hasn't turned on letters yet, and nobody can tell.
     ada.write(person("letters  BEN"), "Hello");
     ada.exchange();
-    let waiting = &ada.letters.outbox().unwrap()[0];
+    let waiting = &ada.letters.outbox().unwrap().letters[0];
     assert_eq!(waiting.status, LetterStatus::NoSuchPerson);
     for mac in [&ben, &ben2] {
         mac.exchange();
@@ -157,7 +157,7 @@ fn two_people_write_to_each_other() {
     assert_eq!(ben2.letters.macs().unwrap().len(), 2);
     ada.letters.retry(waiting.id).unwrap();
     assert_eq!(ada.exchange().sent.len(), 1);
-    assert_eq!(ada.letters.outbox().unwrap(), []);
+    assert_eq!(ada.letters.outbox().unwrap().letters, []);
     assert_eq!(ada.list(LetterMailbox::Sent), [read("Hello")]);
 
     // Each of Ben's Macs gets a copy, and they become one letter.

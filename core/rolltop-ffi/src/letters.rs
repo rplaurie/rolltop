@@ -471,6 +471,16 @@ impl From<core::Waiting> for WaitingLetter {
     }
 }
 
+/// What a look at the outbox has found.
+#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+pub struct Outbox {
+    /// Oldest first.
+    pub letters: Vec<WaitingLetter>,
+    /// How many letters are damaged, also of other accounts. While there are any, a letter that
+    /// isn't in `letters` may still be here.
+    pub unreadable: u32,
+}
+
 /// Someone's key isn't the one that this user trusts. Either they had to start their letters
 /// anew, or someone is posing as them. Nothing is sent to them or shown from them until the
 /// user has accepted it, after asking the person some other way.
@@ -591,10 +601,15 @@ impl Letters {
         Ok(Uuid::from_bytes(*id.as_bytes()))
     }
 
-    /// The letters that haven't been sent, oldest first.
-    pub fn outbox(&self) -> Result<Vec<WaitingLetter>> {
-        let letters = self.letters.outbox(&Quick(&self.vault))?.into_iter();
-        Ok(letters.map(WaitingLetter::from).collect())
+    /// The letters that haven't been sent. This decrypts them all, so don't call it on the
+    /// main thread.
+    pub fn outbox(&self) -> Result<Outbox> {
+        let outbox = self.letters.outbox(&Quick(&self.vault))?;
+        let letters = outbox.letters.into_iter();
+        Ok(Outbox {
+            letters: letters.map(WaitingLetter::from).collect(),
+            unreadable: count(outbox.unreadable),
+        })
     }
 
     /// The Markdown of a letter in the outbox.
@@ -791,7 +806,7 @@ mod tests {
         let write = |to| letters.write(to, "Title".into(), "# Text".into());
 
         let id = write(person("Ben Jonson")).unwrap();
-        let waiting = letters.outbox().unwrap();
+        let waiting = letters.outbox().unwrap().letters;
         assert_eq!((waiting.len(), waiting[0].id), (1, id));
         assert_eq!(waiting[0].recipient_name, "Ben Jonson");
         assert_eq!(waiting[0].status, LetterStatus::Waiting);

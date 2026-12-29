@@ -467,6 +467,32 @@ fn a_letter_that_may_be_sent_cannot_be_taken_back() {
     assert_eq!(mail.borrow().deliveries, 1);
 }
 
+/// It mustn't look as if it had been sent, and the others still show.
+#[test]
+fn a_damaged_letter_is_counted() {
+    set_up!(mail, time, ada, ben, a, b1, b2);
+    a.write(&ben.by_address(), "One");
+    a.write(&ben.by_address(), "Two");
+    assert_eq!(a.letters.outbox(&a.mac).unwrap().unreadable, 0);
+    a.mac.app(|vault| {
+        let items = vault.local_items(Area::Outbox, "")?;
+        let mut items = items.iter();
+        let one = items.find(|(_, contents)| String::from_utf8_lossy(contents).contains("One"));
+        let (name, contents) = one.unwrap();
+        vault.commit(Commit {
+            items: vec![Change {
+                area: Area::Outbox,
+                name: name.clone(),
+                contents: Some(contents[1..].to_vec().into()),
+            }],
+            ..Commit::default()
+        })
+    });
+    let outbox = a.letters.outbox(&a.mac).unwrap();
+    assert_eq!((outbox.letters.len(), outbox.unreadable), (1, 1));
+    assert_eq!(outbox.letters[0].title, "Two");
+}
+
 /// A device list for `person` that is signed with another key, with one device on it.
 fn forged_list(person: &Person, key: &AccountIdentity, version: u64) -> DeviceList {
     // The real signer is private, so this goes through a device of its own.

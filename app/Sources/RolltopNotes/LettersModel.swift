@@ -8,6 +8,9 @@ import RolltopCore
 /// Only one exchange runs at a time. What asks for another one meanwhile gets it afterwards.
 /// One that has to end at once is abandoned: it can't use the vault any more.
 ///
+/// The outbox, the key changes and the Macs are read together, off the main thread. What is shown
+/// and what is decided come from the same look, and one that fails changes neither.
+///
 /// Without an account this never does anything.
 @MainActor
 @Observable
@@ -39,8 +42,10 @@ public final class LettersModel {
         let abandon: () -> Void
     }
 
+    /// The outbox of this account, as the last successful look found it. Nil before that.
+    public private(set) var outbox: Outbox?
     /// The letters that haven't been sent, oldest first.
-    public private(set) var waiting: [WaitingLetter] = []
+    public var waiting: [WaitingLetter] { outbox?.letters ?? [] }
     /// Whose key has changed, for the user to decide.
     public private(set) var keyChanges: [KeyChange] = []
     /// The Macs that get the account's letters. Empty if letters are off on this one.
@@ -62,9 +67,26 @@ public final class LettersModel {
     @ObservationIgnored private var accountID: String?
     /// Called when someone else is signed in, or nobody any more.
     @ObservationIgnored var onAccountChange: () -> Void = {}
-    /// Called after `waiting` was read again.
+    /// Called after a look at the outbox.
     @ObservationIgnored var onRefresh: () -> Void = {}
     @ObservationIgnored private var current: Current?
+    /// Looks at the outbox until nobody has asked for another look.
+    @ObservationIgnored private var reading: Task<Void, Never>?
+    /// Goes up each time someone asks. What an earlier look finds is out of date.
+    @ObservationIgnored private var asked = 0
+    /// The number of the look that `outbox` is from.
+    @ObservationIgnored private var outboxNumber = 0
+    /// Why the last look at the outbox failed. Nil if it didn't.
+    @ObservationIgnored private(set) var outboxFailure: LettersError?
+    /// The session that the next two are about.
+    @ObservationIgnored private var session: AccountSession?
+    /// The number of a look after which each letter was in the outbox.
+    @ObservationIgnored private var wasWaiting: [UUID: Int] = [:]
+    @ObservationIgnored private var discarded: Set<UUID> = []
+    /// Whether an exchange has put letters into the vault that aren't shown yet.
+    @ObservationIgnored private var hasNewLetters = false
+    /// Whether another Mac may have accepted one of `keyChanges`.
+    @ObservationIgnored private var mayBeAccepted = false
     @ObservationIgnored private var running: Running?
     @ObservationIgnored private var isNextWanted = false
     @ObservationIgnored private var retryTimer: (any ScheduledAction)?
@@ -194,14 +216,25 @@ public final class LettersModel {
 
     public func dismissMalformed() { malformed = 0 }
 
+    /// What has become of a letter in the outbox. Nothing else can say that one was sent.
+    public func delivery(of id: UUID) -> LetterDelivery {
+        if discarded.contains(id) { return .discarded }
+        if let letter = waiting.first(where: { $0.id == id }) { return .waiting(letter) }
+        guard let outbox, outbox.unreadable == 0, let number = wasWaiting[id], outboxNumber > number else { return .unknown }
+        return .sent
+    }
+
     /// Whether an exchange is running, for tests.
     var isExchanging: Bool { task != nil }
+    /// Whether nothing is running, for tests.
+    var isIdle: Bool { task == nil && reading == nil }
 
     // MARK: Writing
 
     /// Puts a letter in the outbox and sends it.
     func write(to recipient: LetterRecipient, title: String, body: String) throws(LettersError) -> UUID {
         let id = try use { try $0.write(to: recipient, title: title, body: body) }
+        wasWaiting[id] = asked
         refresh()
         start(.user)
         return id
@@ -211,8 +244,12 @@ public final class LettersModel {
     public func retry(_ id: UUID) {
         do {
             try use { try $0.retry(id: id) }
+            if var outbox, let index = outbox.letters.firstIndex(where: { $0.id == id }) {
+                outbox.letters[index].status = .waiting
+                show(outbox)
+            }
         } catch .NotFound {
-            // It has been sent meanwhile.
+            // It isn't there any more, as `refresh` finds out.
         } catch {
             app.notes?.mailbox.errorMessage = error.message
         }
@@ -227,6 +264,11 @@ public final class LettersModel {
             try use { try $0.discard(id: id) }
         } catch .NotFound {
             return
+        }
+        discarded.insert(id)
+        if var outbox {
+            outbox.letters.removeAll { $0.id == id }
+            show(outbox)
         }
     }
 
@@ -265,28 +307,34 @@ public final class LettersModel {
     public func removeMac(_ number: UInt8, password: String) async throws(LettersError) {
         guard !isRemovingMac, let current = currentLetters() else { throw .Stopped }
         isRemovingMac = true
-        defer {
-            isRemovingMac = false
-            refresh()
-            // Without this Mac's letters, only the password helps. Removing another Mac may
-            // have made room for this one.
-            if !needsPassword { start() }
-        }
         // One that has begun could still have the key that turns on letters.
         isNextWanted = false
         await task?.value
+        await reading?.value
         let isThisMac = macs.contains { $0.number == number && $0.isThisMac }
+        var failure: LettersError?
         do {
             try await current.letters.removeMac(number: number, password: password, observer: VaultObserver {})
+            // Only if this is still about the same account.
+            if current.session == account.session {
+                if isThisMac { problem = .NeedsPassword }
+                macs = isThisMac ? [] : macs.filter { $0.number != number }
+                keep(addedMacs: addedMacs.filter { $0 != Int(number) })
+            }
         } catch {
-            throw error as? LettersError ?? .UnexpectedAnswer
+            failure = error as? LettersError ?? .UnexpectedAnswer
         }
-        if isThisMac { problem = .NeedsPassword }
-        keep(addedMacs: addedMacs.filter { $0 != Int(number) })
+        await refresh().value
+        isRemovingMac = false
+        // Without this Mac's letters, only the password helps. Removing another Mac may
+        // have made room for this one.
+        if !needsPassword { start() }
+        if let failure { throw failure }
     }
 
     /// Turns off letters on this Mac.
     func turnOffHere(password: String) async throws(LettersError) {
+        await reading?.value
         guard let mac = macs.first(where: \.isThisMac) else { return }
         try await removeMac(mac.number, password: password)
     }
@@ -319,6 +367,8 @@ public final class LettersModel {
             }
             mailbox.discardWaiting = { [weak self] id in try self?.discard(id) }
             mailbox.onSync = { [weak self] in self?.didSync() }
+            // After a move to another key, these are other notes with the same outbox.
+            mailbox.waiting = waiting
         }
         refresh()
         start(.mac)
@@ -326,10 +376,9 @@ public final class LettersModel {
 
     /// Another of the user's Macs may have accepted a key that letters wait for.
     private func didSync() {
-        let count = keyChanges.count
-        guard count > 0 else { return }
+        guard !keyChanges.isEmpty else { return }
+        mayBeAccepted = true
         refresh()
-        if keyChanges.count < count { start() }
     }
 
     private func stopIfSessionChanged() {
@@ -338,6 +387,12 @@ public final class LettersModel {
 
     private func accountDidChange() {
         if deadSession != account.session { deadSession = nil }
+        let isNewSession = account.session != session
+        if isNewSession {
+            session = account.session
+            wasWaiting = [:]
+            discarded = []
+        }
         if account.session?.accountId != accountID {
             accountID = account.session?.accountId
             onAccountChange()
@@ -349,8 +404,13 @@ public final class LettersModel {
             malformed = 0
             sheet = nil
             addedMacs = account.session.flatMap { defaults.array(forKey: Self.addedMacsKey($0)) as? [Int] } ?? []
+            show(nil)
+            outboxFailure = nil
+            if !keyChanges.isEmpty { keyChanges = [] }
+            mayBeAccepted = false
+            if !macs.isEmpty { macs = [] }
         }
-        refresh()
+        if isNewSession, account.session != nil { refresh() }
         if account.session != nil, !account.isWorking { start(.mac) }
     }
 
@@ -380,19 +440,73 @@ public final class LettersModel {
         }
     }
 
-    /// Reads what is waiting on this Mac.
-    private func refresh() {
-        // Closed for a moment, while the notes move to another key.
-        if account.session != nil, app.vault == nil { return }
-        waiting = (try? use { try $0.outbox() }) ?? []
-        keyChanges = (try? use { try $0.keyChanges() }) ?? []
-        macs = (try? use { try $0.macs() }) ?? []
+    private func isUpToDate(_ other: Current) -> Bool {
+        other.session == account.session && other.vault === app.vault
+    }
+
+    // MARK: Looking at the outbox
+
+    /// Looks again at what is waiting on this Mac. Wait for the task to have the result.
+    @discardableResult
+    private func refresh() -> Task<Void, Never> {
+        asked += 1
+        if let reading { return reading }
+        let task = Task { [weak self] () -> Void in await self?.read() }
+        reading = task
+        return task
+    }
+
+    private func read() async {
+        var number: Int
+        repeat {
+            number = asked
+            var found: LettersReading?
+            // There is no vault for a moment while the notes move to another key. Opening them
+            // asks again.
+            if let current = currentLetters() {
+                let letters = current.letters
+                found = await Task.detached(priority: .userInitiated) { LettersReading(letters) }.value
+                // It says nothing about what has happened since, or about another account.
+                if number != asked || !isUpToDate(current) { found = nil }
+            }
+            // Together with the outbox, so that a letter that was sent doesn't show twice.
+            if hasNewLetters {
+                hasNewLetters = false
+                app.notes?.takeInLetters()
+            }
+            if let found { take(found, number: number) }
+        } while number != asked
+        reading = nil
+    }
+
+    private func take(_ found: LettersReading, number: Int) {
+        switch found.outbox {
+        case .success(let new):
+            outboxFailure = nil
+            outboxNumber = number
+            for letter in new.letters where wasWaiting[letter.id] == nil { wasWaiting[letter.id] = number }
+            show(new)
+        case .failure(let error): outboxFailure = error
+        }
+        if case .success(let new) = found.macs, new != macs { macs = new }
+        if case .success(let new) = found.keyChanges {
+            let wasAccepted = mayBeAccepted && new.count < keyChanges.count
+            mayBeAccepted = false
+            if !new.isEmpty || !keyChanges.isEmpty { keyChanges = new }
+            if wasAccepted { start() }
+        }
+        onRefresh()
+    }
+
+    private func show(_ new: Outbox?) {
+        if new != outbox { outbox = new }
         app.notes?.mailbox.waiting = waiting
         // One that is tried again and comes back is news.
         let seen = seenReturned.intersection(waiting.filter(Self.needsUser).map(\.id))
         if seen != seenReturned { seenReturned = seen }
-        onRefresh()
     }
+
+    // MARK: Deciding when
 
     private func canExchange(for trigger: RateLimit.Trigger?) -> Bool {
         guard let session = account.session, session != deadSession, app.vault != nil else { return false }
@@ -421,8 +535,13 @@ public final class LettersModel {
     }
 
     private func exchangeOnce() async {
+        // What the user has just done shows before the server's answer changes it.
+        await reading?.value
         guard let current = currentLetters() else { return }
-        let observer = VaultObserver { [weak self] in self?.app.notes?.takeInLetters() }
+        let observer = VaultObserver { [weak self] in
+            self?.hasNewLetters = true
+            self?.refresh()
+        }
         // Nil if it was abandoned.
         let report: LettersReport? = await withCheckedContinuation { continuation in
             var waiting: CheckedContinuation<LettersReport?, Never>? = continuation
@@ -439,14 +558,21 @@ public final class LettersModel {
         running = nil
         observer.takeIn()
         // If the account or the key has changed meanwhile, this says nothing about them.
-        guard let report, current.session == account.session, current.vault === app.vault else {
+        guard let report, isUpToDate(current) else {
             isNextWanted = true
             return
         }
-        take(report, session: current.session)
+        take(report)
+        await refresh().value
+        guard isUpToDate(current) else {
+            isNextWanted = true
+            return
+        }
+        // If the outbox can't be read, nobody knows when to try its letters again.
+        waitForNextTry(after: report.error ?? outboxFailure, session: current.session)
     }
 
-    private func take(_ report: LettersReport, session: AccountSession) {
+    private func take(_ report: LettersReport) {
         problem = report.error
         // One that stopped early may not have come to this.
         if report.error == nil || left == nil { left = report }
@@ -454,9 +580,11 @@ public final class LettersModel {
         if !report.addedMacs.isEmpty {
             keep(addedMacs: Array(Set(addedMacs + report.addedMacs.map(Int.init))).sorted())
         }
-        refresh()
+    }
+
+    private func waitForNextTry(after error: LettersError?, session: AccountSession) {
         var delay = nextTry()
-        switch report.error {
+        switch error {
         case .Offline, .Unavailable, .UnexpectedAnswer, .Stopped, .Vault:
             let wait = min(SyncModel.firstRetryDelay * pow(2, Double(failures)), SyncModel.longestRetryDelay)
             delay = min(delay ?? .infinity, wait * Double.random(in: jitter))
