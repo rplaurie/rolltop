@@ -66,6 +66,8 @@ public final class LettersModel {
 
     /// The account that everything here is about.
     @ObservationIgnored private var accountID: String?
+    /// Called when someone else is signed in, or nobody any more.
+    @ObservationIgnored var onAccountChange: () -> Void = {}
     @ObservationIgnored private var current: Current?
     @ObservationIgnored private var running: Running?
     @ObservationIgnored private var isNextWanted = false
@@ -343,6 +345,7 @@ public final class LettersModel {
         if deadSession != account.session { deadSession = nil }
         if account.session?.accountId != accountID {
             accountID = account.session?.accountId
+            onAccountChange()
             current = nil
             cancelRetry()
             failures = 0

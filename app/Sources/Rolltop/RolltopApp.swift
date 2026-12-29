@@ -40,15 +40,6 @@ struct RolltopApp: App {
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
         .commandsRemoved()
-        Window("Letter", id: ComposeWindow.id) {
-            ComposeScene(parts: appDelegate.letterParts, settings: appDelegate.settings)
-        }
-        .windowResizability(.contentMinSize)
-        .defaultSize(width: 680, height: 760)
-        .defaultPosition(.center)
-        .defaultLaunchBehavior(.suppressed)
-        .restorationBehavior(.disabled)
-        .commandsRemoved()
         Settings {
             SettingsView(settings: appDelegate.settings, account: appDelegate.account, export: appDelegate.export)
         }
@@ -63,19 +54,6 @@ private struct AccountScene: View {
 
     var body: some View {
         AccountWindow(flow: flow, settings: settings) { dismissWindow(id: AccountWindow.id) }
-    }
-}
-
-/// The letter window's contents, which close the window themselves.
-private struct ComposeScene: View {
-    let parts: LetterParts
-    let settings: AppearanceSettings
-    @Environment(\.dismissWindow) private var dismissWindow
-
-    var body: some View {
-        ComposeWindow(composer: parts.composer, account: parts.account, settings: settings) {
-            dismissWindow(id: ComposeWindow.id)
-        }
     }
 }
 
@@ -143,8 +121,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func lockNow() {
         if let question = account.stopQuestion, !askToStop(question, button: "Lock") { return }
         guard account.canStop, saveBeforeClosing(app.notes), saveBeforeClosing(letterParts.composer) else { return }
-        // Its window closes too.
-        letterParts.composer.stop { _ in true }
+        letterParts.composer.stop()
         account.stop()
         focusMode.leave()
         do {
@@ -209,8 +186,23 @@ func saveBeforeClosing(_ notes: NotesModel?) -> Bool {
     return notes.prepareToClose { askToDiscard($0, title: "This note has changes that couldn’t be saved") }
 }
 
-/// The same for what the user has typed in the letter window.
+/// The same for the letter that the user is writing.
 @MainActor
 func saveBeforeClosing(_ composer: LetterComposer) -> Bool {
-    composer.save() || askToDiscard(composer.saveFailure ?? "", title: "Your letter couldn’t be kept as a note")
+    if composer.save() { return true }
+    guard askToDiscard(composer.saveFailure ?? "", title: "This letter couldn’t be kept as a note") else { return false }
+    composer.discard()
+    return true
+}
+
+/// Asks whether to drop text that can't be saved.
+@MainActor
+func askToDiscard(_ reason: String, title: String) -> Bool {
+    let alert = NSAlert()
+    alert.alertStyle = .warning
+    alert.messageText = title
+    alert.informativeText = reason
+    alert.addButton(withTitle: "Keep Editing")
+    alert.addButton(withTitle: "Discard Changes").hasDestructiveAction = true
+    return alert.runModal() == .alertSecondButtonReturn
 }

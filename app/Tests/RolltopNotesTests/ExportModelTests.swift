@@ -51,6 +51,29 @@ import Testing
         #expect(try contents("Re- Hello.md") == "# Re: Hello\n\nDraft")
     }
 
+    /// The export has the note and the changed copy. The letter stays open, and what the user
+    /// types next goes into the same new note.
+    @Test func aChangedLetterThatIsOpen() async throws {
+        try mac.write("# Hello\n\nBen")
+        let id = try #require(notes.notes.first?.id)
+        mac.composer.start(.note(id))
+        await model.export(to: file)
+        #expect(model.state == .finished(ExportSummary(notes: 1), file))
+
+        mac.composer.edit("# Dear Ben\n\nBen, changed", generation: mac.composer.generation)
+        await model.export(to: file)
+        #expect(model.state == .finished(ExportSummary(notes: 2), file))
+        #expect(try contents("Hello.md") == "# Hello\n\nBen")
+        #expect(try contents("Dear Ben.md") == "# Dear Ben\n\nBen, changed")
+        #expect(mac.composer.source == .note(id) && mac.composer.text == "# Dear Ben\n\nBen, changed")
+
+        mac.composer.edit("# Dear Ben\n\nBen, changed again", generation: mac.composer.generation)
+        #expect(mac.composer.leave())
+        await model.export(to: file)
+        #expect(model.state == .finished(ExportSummary(notes: 2), file))
+        #expect(try contents("Dear Ben.md") == "# Dear Ben\n\nBen, changed again")
+    }
+
     /// They wait on this Mac, whoever is signed in now.
     @Test func unsentLettersOfAnAccountThatWasSignedOut() async throws {
         let vault = try #require(mac.app.vault)

@@ -19,7 +19,7 @@ struct SidebarView: View {
         .onLeavingSearchField(isFocused: focusedPane.wrappedValue == .search) {
             // On to the results. Otherwise the down arrow goes to the folders,
             // which ends the search.
-            guard !model.notes.isEmpty, model.openNoteID == nil else { return model.isSearching }
+            guard !model.notes.isEmpty, !model.isListCovered else { return model.isSearching }
             if model.listSelection == nil { model.moveSelection(by: 1) }
             focusedPane.wrappedValue = .noteList
             return true

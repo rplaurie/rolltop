@@ -9,13 +9,14 @@ struct LetterPane: View {
     let mailbox: MailboxModel
     let parts: LetterParts
     let style: EditorStyle
+    var controller: MarkdownEditorController?
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         VStack(spacing: 0) {
             header
             MarkdownEditor(
-                text: .constant(open.body), style: letterStyle, takesFocus: true, hasTitle: true, isEditable: false
+                text: .constant(open.body), style: letterStyle, controller: controller, takesFocus: true, hasTitle: true, isEditable: false
             )
             .id(open.row.id)
         }

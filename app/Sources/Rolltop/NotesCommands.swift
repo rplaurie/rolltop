@@ -13,8 +13,8 @@ struct FocusModeCommands: Commands {
                 focusMode.toggle()
             }
             .keyboardShortcut("f", modifiers: [.command, .shift])
-            // There has to be a text to focus on.
-            .disabled(app.notes?.openNoteID == nil)
+            // There has to be a text to focus on, and a letter needs more than that.
+            .disabled(app.notes?.openNoteID == nil || app.notes?.isWritingLetter == true)
             Divider()
         }
     }
@@ -41,7 +41,10 @@ struct NotesCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .shift])
                 .disabled(app.notes == nil)
             Divider()
-            if let notes = app.notes, notes.isLetterOpen {
+            if let notes = app.notes, notes.isWritingLetter {
+                Button("Close Letter") { _ = notes.leaveLetter?() }
+                    .keyboardShortcut("[")
+            } else if let notes = app.notes, notes.isLetterOpen {
                 Button("Close Letter") { notes.mailbox.closeLetter() }
                     .keyboardShortcut("[")
             } else {
@@ -55,7 +58,8 @@ struct NotesCommands: Commands {
                 Menu("Move to") {}.disabled(true)
             }
             Button(deletionTitle, action: delete)
-                .keyboardShortcut(.delete)
+                // A menu item keeps its keys from the text even while it's disabled.
+                .keyboardShortcut(app.notes?.isWritingLetter == true ? nil : KeyboardShortcut(.delete))
                 .disabled(app.notes?.letterTarget?.canDelete != true && app.notes?.deletionTarget == nil)
         }
         // There is no help book.

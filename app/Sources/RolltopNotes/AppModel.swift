@@ -23,6 +23,13 @@ public final class AppModel {
     private(set) var lock: LockedKey?
     /// Goes up each time the user locks the notes. Windows that show something then close.
     public private(set) var lockCount = 0
+    /// The `NotesModel.leaveLetter` of the notes, also of those that open after a move to
+    /// another key: the letter stays meanwhile.
+    @ObservationIgnored var leaveLetter: (() -> Bool)? {
+        didSet { notes?.leaveLetter = leaveLetter }
+    }
+    /// Called when the user has locked the notes.
+    @ObservationIgnored var onLock: () -> Void = {}
     /// Called when the vault has opened, also if it was open before.
     @ObservationIgnored var onOpen: () -> Void = {}
     /// What the notes and letters are read from. Tests put made-up letters in between.
@@ -119,7 +126,9 @@ public final class AppModel {
     private func show(_ opened: OpenedVault) {
         vault = opened.vault
         lock = opened.lock
-        state = .ready(NotesModel(vault: contents(opened.vault)))
+        let notes = NotesModel(vault: contents(opened.vault))
+        notes.leaveLetter = leaveLetter
+        state = .ready(notes)
         lockedKey = nil
         lockMayHaveChanged()
         onOpen()
@@ -226,6 +235,7 @@ public final class AppModel {
         lockedKey = lock.stored
         cancelTouchID()
         lockMayHaveChanged()
+        onLock()
         return true
     }
 

@@ -8,7 +8,7 @@ struct LetterParts {
     let account: AccountFlow
 }
 
-/// Opens the letter window or the account window from any view or menu.
+/// Starts a letter in the main window, or opens the account window, from any view or menu.
 @MainActor
 struct LetterActions {
     let parts: LetterParts
@@ -16,7 +16,8 @@ struct LetterActions {
 
     func compose(_ source: LetterComposer.Source) {
         parts.composer.start(source)
-        if parts.composer.source != nil { openWindow(id: ComposeWindow.id) }
+        // The menu works without it, too.
+        if parts.composer.source != nil { openWindow(id: "main") }
     }
 
     func openAccount(_ screen: AccountFlow.Screen) {

@@ -6,7 +6,7 @@ import RolltopCore
 import SwiftUI
 import Testing
 
-/// The main window's toolbar, which keeps a place for the open note's buttons.
+/// The main window's toolbar, which keeps a place for the buttons of an open note or a new letter.
 @MainActor
 @Suite(.serialized) struct ToolbarTests {
     @Test(arguments: [true, false])
@@ -38,5 +38,35 @@ import Testing
         model.openNote(note.id)
         for _ in 0..<5 { try await window.settle() }
         for label in ["Close Note", "Bold", "Enter Focus Mode", "New Note"] { #expect(isVisible(label), "\(label)") }
+    }
+
+    /// Adding or removing items takes longer than all the rest of opening the letter.
+    @Test func aLetterFromANoteKeepsTheItems() async throws {
+        let mac = try TestMac()
+        mac.store.session = session("token")
+        let parts = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
+        try mac.flow.account.restore()
+        try mac.write("# Note")
+        let model = try #require(mac.app.notes)
+        let window = try await KeyWindow.open(
+            MainWindow(
+                model: model, settings: AppearanceSettings(defaults: mac.defaults, setAppearance: { _ in }),
+                focusMode: FocusMode(), letters: parts
+            ),
+            width: 1000, height: 600
+        )
+        defer { window.close() }
+        let note = try #require(model.notes.first?.id)
+        model.openNote(note)
+        for _ in 0..<5 { try await window.settle() }
+        let items = try #require(window.toolbar?.items)
+        #expect(items.contains { $0.label == "Send…" })
+        mac.composer.start(.note(note))
+        for _ in 0..<5 { try await window.settle() }
+        #expect(window.toolbar?.items.elementsEqual(items, by: ===) == true)
+        #expect(items.contains { $0.label == "Close Letter" && $0.isVisible })
+        mac.composer.leave()
+        for _ in 0..<5 { try await window.settle() }
+        #expect(window.toolbar?.items.elementsEqual(items, by: ===) == true)
     }
 }

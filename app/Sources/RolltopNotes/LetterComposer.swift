@@ -1,11 +1,16 @@
 import Foundation
 import Observation
 import RolltopCore
+import RolltopEditor
 
-/// The letter window: whom a letter goes to, its text, and what became of it.
+/// Writing a letter: whom it goes to, its text, and what became of it.
 ///
-/// A letter is a snapshot of a note, which stays as it is. A reply has no note, so what the
-/// user types is kept as a note until it's sent. Closing the window never loses text.
+/// A letter starts as a copy of a note, which stays as it is, or as a reply. Once the user has
+/// changed the text, a note of its own keeps it until it's sent, so going elsewhere never
+/// loses it. Without a change there is nothing to keep.
+///
+/// Whom the letter was for is remembered with the note that has its text, until the notes are
+/// locked, the user signs out or the app quits. It is only in memory.
 @MainActor
 @Observable
 public final class LetterComposer {
@@ -38,16 +43,30 @@ public final class LetterComposer {
         case recipient, name, address, password, text
     }
 
-    /// Nil while the window is closed.
-    public private(set) var source: Source?
+    /// Whom a letter that wasn't sent was for.
+    private struct Addressee {
+        let recipient: Recipient
+        let name: String
+        let address: String
+    }
+
+    /// Nil while no letter is being written.
+    public private(set) var source: Source? {
+        didSet {
+            // Tells the main window, which shows the letter and asks before it goes elsewhere.
+            app.leaveLetter = source == nil ? nil : { [weak self] in self?.leave() ?? true }
+        }
+    }
     public private(set) var screen = Screen.writing
     public var recipient = Recipient.person
     public var name = ""
     public var address = ""
     /// Asked for only if letters aren't turned on on this Mac.
     public var password = ""
-    /// The letter's Markdown, with the title in its first line.
-    public private(set) var text = ""
+    /// The letter's Markdown, with the title in its first line. Views don't hear when it
+    /// changes: only the editor changes it while the user writes, and laying out the letter
+    /// again made each key take longer. `generation` says when there is another text.
+    @ObservationIgnored public private(set) var text = ""
     /// Changes when the editor must start over with another text.
     public private(set) var generation = 0
 
@@ -56,8 +75,10 @@ public final class LetterComposer {
     public private(set) var failedField: Field?
     /// Goes up with every failure, also if it's the same one again.
     public private(set) var failureCount = 0
-    /// Why the text of a reply couldn't be kept as a note.
+    /// Why the text couldn't be kept as a note.
     public private(set) var saveFailure: String?
+    /// True after the letter had to stay because its text couldn't be kept.
+    public var isLeavingBlocked = false
 
     /// The name on the letter that was sent last.
     public private(set) var sentTo = ""
@@ -65,11 +86,17 @@ public final class LetterComposer {
     private var task: Task<Void, Never>?
     /// A letter in the outbox that the next one takes the place of.
     @ObservationIgnored private var replaced: UUID?
-    /// The note that keeps the text of a reply.
+    /// The note that keeps the text.
     @ObservationIgnored private var draft: UUID?
-    /// The text that is in `draft`, or doesn't need one.
+    /// The text that is in `draft`, or in no note if there is none.
     @ObservationIgnored private var savedText = ""
+    /// The text that needs no note: what the letter began with, or what has been sent.
+    @ObservationIgnored private var keptText = ""
     @ObservationIgnored private var saveTimer: (any ScheduledAction)?
+    /// Whether the note list doesn't know yet what happened to `draft`.
+    @ObservationIgnored private var isListOutdated = false
+    /// By the note that has the letter's text.
+    @ObservationIgnored private var addressees: [UUID: Addressee] = [:]
 
     @ObservationIgnored private let app: AppModel
     public let letters: LettersModel
@@ -79,54 +106,46 @@ public final class LetterComposer {
         self.app = app
         self.letters = letters
         self.scheduler = scheduler
+        app.onLock = { [weak self] in self?.addressees = [:] }
+        letters.onAccountChange = { [weak self] in self?.forgetAddressees() }
     }
 
     public var isSending: Bool { task != nil }
-    /// Goes up each time the user locks the notes. The window closes then.
-    public var lockCount: Int { app.lockCount }
     public var title: String { NoteTitle.title(of: text) }
     public var contacts: [Contact] { app.notes?.mailbox.contacts ?? [] }
-    /// Whether the user writes the text here. Otherwise it's the note's.
-    public var isTextEditable: Bool {
-        if case .reply = source { return true }
-        return false
-    }
+    /// Whether the text is on screen and can be changed now.
+    public var canEdit: Bool { source != nil && screen == .writing && !isSending && letters.hasAccount }
 
     // MARK: Opening and closing
 
     /// Starts a letter. One that wasn't sent makes room for it, unless its text would be lost.
     public func start(_ source: Source) {
         if source == self.source, screen == .writing { return }
-        guard stop() else { return }
+        guard leave() else { return }
         do {
-            switch source {
-            case .note(let id):
-                text = try app.notes?.currentText(of: id) ?? ""
-            case .reply(let letter):
-                recipient = .sender
-                text = Self.openingLine(for: letter.title)
-            case .waiting(let letter):
-                name = letter.recipientName
-                text = try letters.body(of: letter.id)
-                replaced = letter.id
+            let body = switch source {
+            case .note(let id): try app.notes?.currentText(of: id) ?? ""
+            case .reply(let letter): Self.openingLine(for: letter.title)
+            case .waiting(let letter): try letters.body(of: letter.id)
             }
+            // As the editor shows it, so that this isn't taken for a change.
+            text = TitleLine.added(to: body)
         } catch {
             app.notes?.errorMessage = (error as? LettersError)?.message ?? NotesModel.describe(error)
             return
         }
+        switch source {
+        case .note(let id):
+            if let addressee = addressees.removeValue(forKey: id) { address(to: addressee) }
+        case .reply: recipient = .sender
+        case .waiting(let letter):
+            name = letter.recipientName
+            replaced = letter.id
+        }
         savedText = text
+        keptText = text
         generation += 1
         self.source = source
-    }
-
-    /// Goes back to the note's latest text. Call it when the user comes back to the window,
-    /// so that they see what they send.
-    public func refresh() {
-        guard case .note(let id) = source, screen == .writing,
-              let newText = try? app.notes?.currentText(of: id), !newText.isIdentical(to: text)
-        else { return }
-        text = newText
-        generation += 1
     }
 
     /// Forgets the letter. What was typed stays as a note. Returns false, and changes nothing,
@@ -134,9 +153,33 @@ public final class LetterComposer {
     /// stopped by this.
     @discardableResult
     public func stop(confirmDiscard: (_ reason: String) -> Bool = { _ in false }) -> Bool {
+        guard source != nil else { return true }
         if !save(), !confirmDiscard(saveFailure ?? "") { return false }
+        forget()
+        return true
+    }
+
+    /// Closes the letter as `stop` does. If the text can't be kept, the user is asked about it
+    /// in the main window.
+    @discardableResult
+    public func leave() -> Bool {
+        if stop() { return true }
+        isLeavingBlocked = true
+        return false
+    }
+
+    /// Closes the letter without what couldn't be kept as a note.
+    public func discard() { forget() }
+
+    private func forget() {
+        rememberAddressee()
         saveTimer?.cancel()
         saveTimer = nil
+        if isListOutdated {
+            isListOutdated = false
+            // After the letter has closed, because reading all notes takes a moment.
+            _ = scheduler.schedule(after: .zero) { [weak app] in app?.notes?.takeInWrittenNote() }
+        }
         task?.cancel()
         task = nil
         clearFailure()
@@ -149,13 +192,49 @@ public final class LetterComposer {
         sentTo = ""
         text = ""
         savedText = ""
+        keptText = ""
         saveFailure = nil
+        isLeavingBlocked = false
         draft = nil
         replaced = nil
-        return true
     }
 
-    /// Shows Sent in the main window.
+    // MARK: Whom it was for
+
+    /// Remembers whom the letter is for, unless it has been sent.
+    private func rememberAddressee() {
+        guard screen == .writing, letters.hasAccount else { return }
+        // Its text is in the note that keeps it, or else still in the one it was copied from.
+        let original: UUID? = if case .note(let id) = source { id } else { nil }
+        guard let note = draft ?? original else { return }
+        var recipient = recipient
+        if recipient == .sender {
+            guard case .reply(let letter) = source, let contact = letter.contact else { return }
+            recipient = .contact(contact)
+        }
+        guard recipient != .person || !name.isEmpty || !address.isEmpty else { return }
+        addressees[note] = Addressee(recipient: recipient, name: name, address: address)
+    }
+
+    private func address(to addressee: Addressee) {
+        name = addressee.name
+        address = addressee.address
+        if case .contact(let id) = addressee.recipient, contacts.contains(where: { $0.id == id }) {
+            recipient = addressee.recipient
+        }
+    }
+
+    /// Forgets everyone that a letter was for, also in the letter that is open now. They are
+    /// nobody else's business who uses this Mac with another account.
+    private func forgetAddressees() {
+        addressees = [:]
+        name = ""
+        address = ""
+        password = ""
+        if case .contact = recipient { recipient = .person }
+    }
+
+    /// Shows Sent, which closes the letter.
     public func showSent() { app.notes?.selectSidebar(.sent) }
 
     /// The title of an answer.
@@ -164,23 +243,31 @@ public final class LetterComposer {
         return "# " + (title.lowercased().hasPrefix("re: ") ? title : "Re: \(title)") + "\n\n"
     }
 
-    // MARK: Writing a reply
+    // MARK: Writing
 
     /// Takes a change from the editor that was made for `generation`.
     public func edit(_ newText: String, generation: Int) {
-        guard isTextEditable, screen == .writing, generation == self.generation, !newText.isIdentical(to: text) else { return }
+        guard source != nil, screen == .writing, generation == self.generation, !newText.isIdentical(to: text) else { return }
         text = newText
         if saveTimer == nil {
             saveTimer = scheduler.schedule(after: NotesModel.autosaveDeadline) { [weak self] in self?.save() }
         }
     }
 
-    /// Keeps what was typed as a note. Returns false if that failed.
+    /// Keeps what was typed as a note, if there is anything new. Returns false if that failed.
     @discardableResult
     public func save() -> Bool {
         saveTimer?.cancel()
         saveTimer = nil
-        guard isTextEditable, !text.isIdentical(to: savedText) else { return true }
+        if text.isIdentical(to: savedText) {
+            clearSaveFailure()
+            return true
+        }
+        if text.isIdentical(to: keptText) {
+            // The user has undone everything.
+            removeDraft()
+            return true
+        }
         do {
             guard let vault = app.vault else { throw VaultError.Closed }
             if let draft {
@@ -189,8 +276,8 @@ public final class LetterComposer {
                 draft = try vault.createNote(parentId: nil, title: title, body: text).id
             }
             savedText = text
-            saveFailure = nil
-            app.notes?.takeInWrittenNote()
+            clearSaveFailure()
+            draftChanged()
             return true
         } catch {
             saveFailure = NotesModel.describe(error)
@@ -198,18 +285,32 @@ public final class LetterComposer {
         }
     }
 
-    /// Deletes the note that kept the text, now that the letter does. Not if the user has gone
-    /// on with it in the main window.
+    /// Deletes the note that kept the text, now that it isn't needed. Not if it has been
+    /// changed on another Mac.
     private func removeDraft() {
+        let kept = savedText
         defer {
             draft = nil
             savedText = text
+            keptText = text
+            clearSaveFailure()
         }
-        guard let draft, let vault = app.vault, app.notes?.openNoteID != draft,
-              (try? vault.note(id: draft).body)?.isIdentical(to: text) == true
+        guard let draft, let vault = app.vault, (try? vault.note(id: draft).body)?.isIdentical(to: kept) == true
         else { return }
         try? vault.delete(id: draft)
-        app.notes?.takeInWrittenNote()
+        draftChanged()
+    }
+
+    /// Lets the note sync. The list, which the letter covers, has it once the letter closes:
+    /// reading all notes again would hold up the typing.
+    private func draftChanged() {
+        isListOutdated = true
+        app.notes?.onChange()
+    }
+
+    /// Setting it to nil again would draw the letter again.
+    private func clearSaveFailure() {
+        if saveFailure != nil { saveFailure = nil }
     }
 
     // MARK: Sending
@@ -230,7 +331,7 @@ public final class LetterComposer {
             } catch {
                 if !Task.isCancelled { show(error) }
             }
-            // The window may be open again with another letter.
+            // There may be another letter by now.
             if !Task.isCancelled { task = nil }
         }
     }
@@ -238,7 +339,7 @@ public final class LetterComposer {
     private func deliver() async throws(LettersError) {
         if letters.needsPassword {
             try await letters.unlock(password: password)
-            // The window was closed before anything was written.
+            // The letter was closed before anything was written.
             if Task.isCancelled { return }
             password = ""
         }
@@ -309,7 +410,7 @@ public final class LetterComposer {
     }
 
     private func clearFailure() {
-        failure = nil
-        failedField = nil
+        if failure != nil { failure = nil }
+        if failedField != nil { failedField = nil }
     }
 }

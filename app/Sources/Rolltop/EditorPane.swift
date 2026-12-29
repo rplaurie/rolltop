@@ -31,14 +31,17 @@ struct EditorPane: View {
                 }),
                 style: style,
                 controller: controller,
-                takesFocus: true,
+                takesFocus: !model.isWritingLetter,
                 hasTitle: true,
+                isEditable: !model.isWritingLetter,
                 placement: placement
             )
                 // A new editor for each note, so undo can't bring back another
                 // note's text.
                 .id(model.editorGeneration)
         }
+        // Under a letter it's only transparent, and could still take a drop.
+        .onChange(of: model.isWritingLetter) { controller.textView?.isEditable = !model.isWritingLetter }
     }
 }
 

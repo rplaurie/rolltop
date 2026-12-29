@@ -200,7 +200,7 @@ The open note takes in a synced text as one step for undo, with the cursor and t
 
 ## Letters
 
-"Send…" on a note opens it in the letter window, addressed to a name and an address or to someone you've written to before. The Mailbox in the sidebar has the Inbox and Sent, where a letter that is still waiting shows why.
+"Send…" on a note copies its text into a new letter, addressed to a name and an address or to someone you've written to before. The letter is written in the main window, and changing it never changes the note. Whoever goes elsewhere with a changed letter finds its text in a new note. Whom it was for is remembered with that note, only in memory, until the notes are locked, the user signs out or Rolltop quits. The Mailbox in the sidebar has the Inbox and Sent, where a letter that is still waiting shows why.
 
 The Rust core sends and receives letters. [`LettersModel`](app/Sources/RolltopNotes/LettersModel.swift) decides when the app exchanges them with the server, and has the number of unread letters. While someone is signed in and the notes are unlocked, [`DockBadge`](app/Sources/Rolltop/DockBadge.swift) shows that number on the Dock icon. The Inbox, Sent and the contacts are records of the vault, so they sync like notes. Letters can't be edited. Reading or deleting one shows on the user's other Macs, and the other person isn't told.
 

@@ -111,7 +111,7 @@ public final class NotesModel {
         didSet {
             guard searchText != oldValue else { return }
             if isRevertingSearch { return }
-            if isSearching, openNoteID != nil {
+            if isSearching, isListCovered {
                 guard canLeaveNote() else {
                     // As a separate change, or the search field doesn't notice it.
                     _ = scheduler.schedule(after: .zero) { [weak self] in self?.revertSearch(to: oldValue) }
@@ -218,7 +218,16 @@ public final class NotesModel {
     public var isMailboxShown: Bool { mailbox.shown != nil && !isSearching }
 
     /// Whether the main pane shows a letter.
-    public var isLetterOpen: Bool { isMailboxShown && openNoteID == nil && mailbox.openLetter != nil }
+    public var isLetterOpen: Bool { isMailboxShown && !isListCovered && mailbox.openLetter != nil }
+
+    /// Set while the user writes a letter, which covers the main pane. Closes the letter and
+    /// keeps what was typed. Returns false, with the letter still there, if that failed.
+    public internal(set) var leaveLetter: (() -> Bool)?
+    public var isWritingLetter: Bool { leaveLetter != nil }
+    /// Whether the open note is what the main pane shows.
+    public var isNoteShown: Bool { openNoteID != nil && !isWritingLetter }
+    /// Whether an open note or a new letter is above the list.
+    public var isListCovered: Bool { openNoteID != nil || isWritingLetter }
 
     /// Whether there is any note at all.
     var hasNotes: Bool { tree.hasNotes }
@@ -437,6 +446,7 @@ public final class NotesModel {
     }
 
     private func canLeaveNote() -> Bool {
+        if let leaveLetter, !leaveLetter() { return false }
         if save() { return true }
         isLeavingBlocked = true
         return false
@@ -666,7 +676,7 @@ public final class NotesModel {
     }
 
     /// The note that the Move to command applies to.
-    public var moveTarget: UUID? { openNoteID ?? listSelection }
+    public var moveTarget: UUID? { isWritingLetter ? nil : openNoteID ?? listSelection }
 
     /// Where the note `id` can go, and where it is now.
     public func moveDestinations(for id: UUID) -> [MoveDestination] {
@@ -696,14 +706,14 @@ public final class NotesModel {
     /// What the Delete command applies to: the selected folder when the sidebar
     /// has the focus, otherwise the open note or the one highlighted in the list.
     public var deletionTarget: UUID? {
-        focusedPane == .sidebar ? selectedFolder : openNoteID ?? listSelection
+        focusedPane == .sidebar ? selectedFolder : moveTarget
     }
 
     public var isDeletionTargetFolder: Bool { focusedPane == .sidebar }
 
     /// The letter that commands apply to, if the Inbox or Sent is in the main pane.
     public var letterTarget: MailboxModel.Row? {
-        isMailboxShown && openNoteID == nil && focusedPane != .sidebar ? mailbox.target : nil
+        isMailboxShown && !isListCovered && focusedPane != .sidebar ? mailbox.target : nil
     }
 
     /// Asks the user to confirm deleting `id`.

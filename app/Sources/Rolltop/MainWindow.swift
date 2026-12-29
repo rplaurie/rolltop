@@ -4,7 +4,7 @@ import RolltopNotes
 import SwiftUI
 
 /// The two panes: navigation, and the main pane with the note list or the open
-/// note.
+/// note, or the letter that the user is writing.
 struct MainWindow: View {
     @Bindable var model: NotesModel
     let settings: AppearanceSettings
@@ -15,6 +15,10 @@ struct MainWindow: View {
     @State private var pane = CGRect.zero
     @State private var windowWidth: CGFloat = 0
     @State private var controller = MarkdownEditorController()
+    /// For the letter that the user is writing.
+    @State private var letterController = MarkdownEditorController()
+    /// For the open letter.
+    @State private var readingController = MarkdownEditorController()
     @FocusState private var focusedPane: Pane?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
@@ -47,16 +51,28 @@ struct MainWindow: View {
                 // Writing is what's left to do, so put the cursor there.
                 if focusMode.isOn { controller.focus() }
             }
+            .onChange(of: model.isWritingLetter) {
+                if model.isWritingLetter {
+                    focusMode.leave()
+                    return
+                }
+                // What the letter covered goes on, unless the user went somewhere else. SwiftUI
+                // can have put the focus into the empty search field by itself.
+                DispatchQueue.main.async {
+                    let isElsewhere = focusedPane == .search ? model.isSearching : focusedPane != nil
+                    if !isElsewhere, model.renamingID == nil { focusMainPane() }
+                }
+            }
             .onChange(of: model.openNoteID) {
                 guard model.openNoteID == nil else { return }
                 focusMode.leave()
                 // Unless the user closed the note from the sidebar or by searching. The
                 // focus is still moving there now.
-                DispatchQueue.main.async { if focusedPane == nil { focusedPane = .noteList } }
+                DispatchQueue.main.async { if focusedPane == nil, !model.isWritingLetter { focusedPane = .noteList } }
             }
             .onChange(of: model.mailbox.openLetter == nil) {
                 guard model.mailbox.openLetter == nil else { return }
-                DispatchQueue.main.async { if focusedPane == nil, model.openNoteID == nil { focusedPane = .noteList } }
+                DispatchQueue.main.async { if focusedPane == nil, !model.isListCovered { focusedPane = .noteList } }
             }
             .onChange(of: model.renamingID) { old, new in
                 // Folders are named in the sidebar, which may be hidden.
@@ -65,9 +81,7 @@ struct MainWindow: View {
                 // Return and Escape go back to the notes after moving one to a new folder.
                 // A click somewhere else has already moved the focus.
                 if new == nil, model.isNamingForMove, NSApp.currentEvent?.type == .keyDown {
-                    DispatchQueue.main.async {
-                        if model.openNoteID == nil { focusedPane = .noteList } else { controller.focus() }
-                    }
+                    DispatchQueue.main.async { focusMainPane() }
                 }
             }
             .onChange(of: focusedPane) { model.focusedPane = focusedPane }
@@ -83,21 +97,35 @@ struct MainWindow: View {
             .modifier(MailboxAlerts(mailbox: model.mailbox, letters: letters?.letters, settings: settings))
     }
 
+    /// Puts the keyboard focus in what the main pane shows.
+    private func focusMainPane() {
+        if model.isWritingLetter {
+            letterController.focus()
+        } else if model.openNoteID != nil {
+            controller.focus()
+        } else if model.isLetterOpen {
+            readingController.focus()
+        } else {
+            focusedPane = .noteList
+        }
+    }
+
     /// Both panes with everything around and above them.
     private var content: some View {
         panes
             .onChange(of: model.sidebar.isShown) {
                 // The keyboard focus can't stay in a hidden sidebar.
                 guard !model.sidebar.isShown, focusedPane != .noteList else { return }
-                if model.openNoteID == nil { focusedPane = .noteList } else if focusedPane != nil { controller.focus() }
+                if focusedPane != nil || !model.isListCovered { focusMainPane() }
             }
             .toolbar { toolbar }
             .navigationTitle("Rolltop")
             .toolbar(removing: .title)
-            .background(WindowCloseGuard { saveBeforeClosing(model) })
+            .background(WindowCloseGuard { saveBeforeClosing(model) && letters.map { saveBeforeClosing($0.composer) } ?? true })
             .toolbarBackground(.hidden, for: .windowToolbar)
             .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
             .overlay { openNote }
+            .overlay(alignment: .trailing) { letter }
             .onExitCommand { focusMode.leave() }
             .onAppear {
                 model.editor = controller
@@ -121,11 +149,11 @@ struct MainWindow: View {
                 }
                 .safeAreaInset(edge: .bottom, spacing: 0) { syncStatus }
             }
-            // Stays in place under the open note, so it keeps its scroll position.
+            // Stays in place under the open note or a new letter, so it keeps its scroll position.
             list
-                .opacity(model.openNoteID == nil ? 1 : 0)
-                .disabled(model.openNoteID != nil)
-                .accessibilityHidden(model.openNoteID != nil)
+                .opacity(model.isListCovered ? 0 : 1)
+                .disabled(model.isListCovered)
+                .accessibilityHidden(model.isListCovered)
                 .frame(minWidth: Self.leastPaneWidth, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
                 .background(Color(nsColor: Palette.paper))
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pane = $0 }
@@ -151,7 +179,9 @@ struct MainWindow: View {
                 .accessibilityHidden(mailbox.openLetter != nil)
                 .overlay {
                     if let open = mailbox.openLetter {
-                        LetterPane(open: open, mailbox: mailbox, parts: letters, style: settings.editorStyle)
+                        LetterPane(
+                            open: open, mailbox: mailbox, parts: letters, style: settings.editorStyle, controller: readingController
+                        )
                     }
                 }
         } else {
@@ -187,9 +217,22 @@ struct MainWindow: View {
                     )
                     .frame(width: placement.width, height: pane.height)
                     .offset(x: placement.x, y: pane.minY)
+                    .opacity(model.isWritingLetter ? 0 : 1)
+                    .disabled(model.isWritingLetter)
+                    .accessibilityHidden(model.isWritingLetter)
                 }
             }
             .ignoresSafeArea()
+    }
+
+    /// The letter that the user is writing, above everything in the main pane.
+    @ViewBuilder private var letter: some View {
+        if let letters, model.isWritingLetter, pane.width > 0 {
+            ComposePane(
+                composer: letters.composer, account: letters.account, settings: settings, controller: letterController
+            )
+            .frame(width: pane.width)
+        }
     }
 
     private var sidebarToggle: some ToolbarContent {
@@ -214,6 +257,17 @@ struct MainWindow: View {
         if let letter = received(model.mailbox.openLetter) { letterActions?.compose(.reply(letter)) }
     }
 
+    /// Closes what is on top in the main pane.
+    private func goBack() {
+        if let leaveLetter = model.leaveLetter {
+            _ = leaveLetter()
+        } else if model.openNoteID != nil {
+            model.closeNote()
+        } else {
+            model.mailbox.closeLetter()
+        }
+    }
+
     /// Whether an open note's buttons fit above the main pane, with New Note next to them.
     private var hasRoomForButtons: Bool { pane.width == 0 || pane.width >= 680 }
 
@@ -232,23 +286,24 @@ struct MainWindow: View {
         } else {
             sidebarToggle
         }
-        let hasNote = model.openNoteID != nil
+        let hasNote = model.isNoteShown, isWriting = model.isWritingLetter
+        let hasText = hasNote || (isWriting && letters?.composer.canEdit == true)
         let letter = model.isLetterOpen && letterActions != nil ? model.mailbox.openLetter : nil
         ToolbarItem(placement: .navigation) {
-            Button { if hasNote { model.closeNote() } else { model.mailbox.closeLetter() } } label: {
+            Button { goBack() } label: {
                 Label(hasNote ? "Close Note" : "Close Letter", systemImage: "chevron.left")
             }
-            .help("Back to the list (⌘[)")
-            .invisible(!hasNote && letter == nil)
+            .help(isWriting ? "Close the letter (⌘[)" : "Back to the list (⌘[)")
+            .invisible(!hasNote && !isWriting && letter == nil)
         }
-        .glass(hasNote || letter != nil)
-        .hidden(!hasNote && letter == nil && !hasRoomForButtons)
+        .glass(hasNote || isWriting || letter != nil)
+        .hidden(!hasNote && !isWriting && letter == nil && !hasRoomForButtons)
         ToolbarItemGroup {
-            MarkdownToolbar(controller: controller).invisible(!hasNote)
+            MarkdownToolbar(controller: isWriting ? letterController : controller).invisible(!hasText)
         }
-        .glass(hasNote)
-        // A letter's own buttons need the room.
-        .hidden(letter != nil || (!hasNote && !hasRoomForButtons))
+        .glass(hasText)
+        // An open letter's own buttons need the room.
+        .hidden(letter != nil || (!hasText && !hasRoomForButtons))
         ToolbarItem {
             Button { reply() } label: {
                 Label("Reply", systemImage: "arrowshape.turn.up.left")
@@ -269,8 +324,10 @@ struct MainWindow: View {
                 Label("Send…", systemImage: "paperplane")
             }
             .help("Send as a letter (⌘⇧D)")
+            .disabled(isWriting)
         }
-        .hidden(!hasNote || letterActions == nil)
+        // A letter that covers a note only turns off the note's buttons.
+        .hidden(model.openNoteID == nil || letterActions == nil)
         ToolbarItem {
             Button { focusMode.toggle() } label: {
                 Label(
@@ -279,8 +336,9 @@ struct MainWindow: View {
                 )
             }
             .help("Focus mode (⌘⇧F)")
+            .disabled(isWriting)
         }
-        .hidden(!hasNote)
+        .hidden(model.openNoteID == nil)
         ToolbarItem {
             Button { model.createNote(in: model.selectedFolder) } label: {
                 Label("New Note", systemImage: "square.and.pencil")

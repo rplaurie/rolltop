@@ -3,6 +3,7 @@ import RolltopCore
 @testable import Rolltop
 @testable import RolltopEditor
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import SwiftUI
 import Testing
 
@@ -117,6 +118,51 @@ struct PerformanceTests {
         _ = await exports.result
     }
 
+    // MARK: Letters
+
+    @Test func writingLetters() async throws {
+        let app = try await TestApp(hasAccount: true)
+        defer { app.close() }
+        let model = app.model, notes = app.sample.notes
+        let composer = try #require(app.mac?.composer)
+        func start() { composer.start(.note(model.openNoteID!)) }
+        try await app.measure("open a letter from a note", limit: 45, before: {
+            composer.stop()
+            model.openNote(notes[$0 * 100])
+        }) { _ in start() }
+        try await app.measure("close a letter", limit: 35, before: { _ in start() }) { _ in composer.leave() }
+        try await app.measure("close a changed letter", limit: 35, before: { _ in
+            start()
+            composer.edit(composer.text + "x", generation: composer.generation)
+        }) { _ in composer.leave() }
+
+        for (name, note, typing, saving) in [
+            ("a letter", notes[1], 12.0, 20.0), ("a very long letter", app.sample.longNote, 25, 40),
+        ] {
+            composer.stop()
+            model.openNote(note)
+            try await app.settle()
+            start()
+            try await app.settle()
+            try app.focusLetter()
+            try await app.measureWriting(name, typing: typing, saving: saving) { composer.save() }
+        }
+    }
+
+    /// The copy must be there as fast as the note itself.
+    @Test func openingAVeryLongLetter() async throws {
+        let app = try await TestApp(hasAccount: true)
+        defer { app.close() }
+        let model = app.model, note = app.sample.longNote
+        let composer = try #require(app.mac?.composer)
+        try await app.measure("open a very long note", limit: 150, runs: 6, before: { _ in model.closeNote() }) { _ in
+            model.openNote(note)
+        }
+        try await app.measure("open a very long letter", limit: 140, runs: 6, before: { _ in composer.stop() }) { _ in
+            composer.start(.note(note))
+        }
+    }
+
     // MARK: Moving parts
 
     @Test func animations() async throws {
@@ -178,17 +224,32 @@ private final class TestApp {
     let vault: Vault
     let model: NotesModel
     let settings: AppearanceSettings
+    /// Has the account and the letters, if they were asked for.
+    let mac: TestMac?
     private let window: KeyWindow
     private let watch = MainThreadWatch()
 
-    init() async throws {
+    init(hasAccount: Bool = false) async throws {
         sample = try SampleVault()
         let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
-        vault = try Vault.open(path: sample.path, key: SampleVault.key)
-        model = NotesModel(vault: vault, defaults: defaults)
+        var letters: LetterParts?
+        if hasAccount {
+            let mac = try TestMac(copying: sample.path, key: SampleVault.key)
+            mac.store.session = session("token")
+            letters = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
+            try mac.flow.account.restore()
+            try await mac.wait { !mac.letters.isExchanging }
+            model = try #require(mac.app.notes)
+            vault = try #require(mac.app.vault)
+            self.mac = mac
+        } else {
+            vault = try Vault.open(path: sample.path, key: SampleVault.key)
+            model = NotesModel(vault: vault, defaults: defaults)
+            mac = nil
+        }
         settings = AppearanceSettings(defaults: defaults, setAppearance: { _ in })
         window = try await KeyWindow.open(
-            MainWindow(model: model, settings: settings, focusMode: FocusMode()), width: 1100, height: 720
+            MainWindow(model: model, settings: settings, focusMode: FocusMode(), letters: letters), width: 1100, height: 720
         )
         window.styleMask.insert([.fullSizeContentView, .resizable])
         resize(width: 1100)
@@ -252,8 +313,19 @@ private final class TestApp {
         editor.scrollRangeToVisible(editor.selectedRange())
     }
 
-    /// Checks typing and saving near the start and at the end of the open note.
-    func measureWriting(_ name: String, typing: Double, saving: Double, location: SourceLocation = #_sourceLocation) async throws {
+    /// Puts the cursor in the letter. The note below it can't be edited.
+    func focusLetter() throws {
+        func editors(in view: NSView) -> [MarkdownTextView] {
+            (view as? MarkdownTextView).map { [$0] } ?? view.subviews.flatMap(editors)
+        }
+        let letter = editors(in: window.contentView!).first { $0.isEditable }
+        window.makeFirstResponder(try #require(letter))
+    }
+
+    /// Checks typing and saving near the start and at the end of the open note or letter.
+    func measureWriting(
+        _ name: String, typing: Double, saving: Double, location: SourceLocation = #_sourceLocation, save: (() -> Bool)? = nil
+    ) async throws {
         try await settle()
         let editor = try #require(window.firstResponder as? MarkdownTextView)
         for (place, character) in [("start", 50), ("end", editor.nativeText.utf16.count - 10)] {
@@ -263,7 +335,7 @@ private final class TestApp {
             try await measure("type in \(name), \(place)", limit: typing, runs: 24, location: location) { _ in type() }
             try await measure("save \(name), \(place)", limit: saving, runs: 8, location: location) { _ in
                 type()
-                #expect(model.save())
+                #expect(save?() ?? model.save())
             }
         }
     }

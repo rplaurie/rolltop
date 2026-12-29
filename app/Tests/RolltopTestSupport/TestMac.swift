@@ -51,6 +51,17 @@ final class TestMac {
         )
     }
 
+    /// A Mac with a copy of the vault at `path`.
+    convenience init(copying path: String, key: Data) throws {
+        let directory = try TemporaryDirectory()
+        try FileManager.default.copyItem(atPath: path, toPath: directory.url.appending(path: "vault.sqlite").path)
+        try self.init(
+            directory: directory, settings: SettingsDomain(), keys: MemoryKeyStore(key: key),
+            store: MemoryAccountStore(), enclave: FakeEnclave(), touchIDStore: MemoryTouchIDStore(), fake: FakeClient(), client: nil,
+            wrapper: QuickWrapper()
+        )
+    }
+
     /// The same Mac after the app has quit or crashed, and has been opened again.
     func relaunched() throws -> TestMac {
         app.vault?.close()
