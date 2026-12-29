@@ -155,6 +155,24 @@ import Testing
         }
     }
 
+    /// In a letter only a heading is a title, and nothing else goes away with it.
+    @Test func aLetterIsPrintedAsItWasWritten() throws {
+        func lines(_ markdown: String, title: String, _ option: PrintOptions.Title) -> [(text: String, isHeading: Bool)] {
+            let text = PrintedText(title: title, facts: ["From: Ben"], markdown: markdown, hasTitle: false, style: .standard)
+            let pages = PrintLayout(text).pages(on: Self.paper, options: PrintOptions(title: option))
+            return pages.lines.map { pages.rows[$0.row] }.filter { $0.text.length > 0 }.map { ($0.text.string, $0.kind == .heading) }
+        }
+        for option in PrintOptions.Title.allCases {
+            for start in ["", "\n\n"] {
+                let untitled = lines(start + "Dear Ada\n\n# Later", title: "", option)
+                #expect(untitled.map(\.text) == ["From: Ben", "Dear Ada", "Later"])
+                #expect(untitled.map(\.isHeading) == [false, false, true])
+                let titled = lines(start + "## Hello\n\nDear Ada", title: "Hello", option)
+                #expect(titled.map(\.text) == ["From: Ben"] + (option == .firstPage ? ["Hello"] : []) + ["Dear Ada"])
+            }
+        }
+    }
+
     @Test func anEmptyTextIsAPage() {
         for text in ["", "# ", "\n\n\n"] {
             for title in PrintOptions.Title.allCases { #expect(pages(text, title: "", options: PrintOptions(title: title)).count == 1) }

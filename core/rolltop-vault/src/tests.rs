@@ -1158,13 +1158,24 @@ fn a_v2_vault_can_hold_letters() {
     assert_eq!(vault.letters(Mailbox::Inbox).len(), 1);
 }
 
-/// Stands in for the app: the first line without asterisks, and with `\*` as one.
-fn title_reader() -> TitleReader {
-    Arc::new(|start| {
+/// Stands in for the app: text without asterisks, and with `\*` as one.
+struct Plain;
+
+impl TitleReader for Plain {
+    /// The first line.
+    fn title(&self, start: &str) -> String {
         let line = start.lines().next().unwrap_or_default();
         let line = line.trim_start_matches("# ").replace("\\*", "\0");
         line.replace('*', "").replace('\0', "*")
-    })
+    }
+
+    fn preview(&self, start: &str) -> String {
+        start.replace('*', "").replace('\n', " ")
+    }
+}
+
+fn title_reader() -> Arc<dyn TitleReader> {
+    Arc::new(Plain)
 }
 
 #[test]
@@ -1237,4 +1248,30 @@ fn old_titles_of_letters_are_shown_without_marks() {
     assert_eq!(vault.letters(Mailbox::Inbox)[0].title, "Hello 2 * 3");
     assert_eq!(vault.letter(id).unwrap().entry.title, "Hello 2 * 3");
     assert_eq!(vault.stored_payload(id).unwrap().title, "**Hello** 2 \\* 3");
+}
+
+#[test]
+fn a_letter_without_a_title_shows_how_it_starts() {
+    let (_dir, path, vault) = new_vault();
+    drop(vault);
+    let previews = |vault: &Vault| -> Vec<_> {
+        let letters = vault.letters(Mailbox::Inbox).into_iter();
+        letters.map(|l| (l.title, l.preview)).collect()
+    };
+    let mut vault = Vault::open_reading_titles(&path, key(), title_reader()).unwrap();
+    let mut untitled = letter("a");
+    untitled.title = String::new();
+    untitled.body = format!("Dear *Ben*,\nhello\n{}", "x".repeat(MAX_NOTE_BYTES / 2));
+    let id = save(&mut vault, untitled).unwrap();
+    let expected = [(String::new(), "Dear Ben, hello".to_owned())];
+    assert_eq!(previews(&vault), expected);
+    vault.mark_letter_read(id).unwrap();
+    assert_eq!(previews(&vault), expected);
+    drop(vault);
+
+    // It isn't stored, and a list needs nothing from the database.
+    let mut vault = Vault::open_reading_titles(&path, key(), title_reader()).unwrap();
+    vault.conn.execute("DELETE FROM records", []).unwrap();
+    assert_eq!(previews(&vault), expected);
+    assert!(vault.letter(id).is_err());
 }

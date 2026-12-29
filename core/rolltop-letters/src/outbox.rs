@@ -56,6 +56,8 @@ pub struct Waiting {
     /// The recipient's name, as the user or the contact has it.
     pub name: String,
     pub title: String,
+    /// See [`LetterEntry`](rolltop_vault::mail::LetterEntry).
+    pub preview: String,
     pub written_at: SystemTime,
     pub status: Status,
     /// The server may have accepted it already, although its answer got lost. The next
@@ -289,6 +291,7 @@ pub(crate) fn waiting(vault: &Vault, me: &AccountId) -> Result<Vec<Waiting>> {
         Ok(Waiting {
             id,
             title: vault.shown_title(&contents.title, &contents.body),
+            preview: vault.letter_preview(&contents.title, &contents.body),
             name: entry.name,
             written_at: UNIX_EPOCH + Duration::from_millis(entry.written_at),
             status: entry.status,

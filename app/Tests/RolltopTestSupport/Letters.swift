@@ -1,24 +1,31 @@
 import Foundation
 import RolltopCore
+@testable import RolltopNotes
 import Synchronization
 
 func waitingLetter(
-    _ title: String = "Hello", to name: String = "Ben", status: LetterStatus = .waiting, mayBeSent: Bool = false,
+    _ title: String = "Hello", to name: String = "Ben", body: String = "", status: LetterStatus = .waiting, mayBeSent: Bool = false,
     writtenAt: Date = .now
 ) -> WaitingLetter {
-    WaitingLetter(id: UUID(), recipientName: name, title: title, writtenAt: writtenAt, status: status, mayBeSent: mayBeSent)
+    WaitingLetter(
+        id: UUID(), recipientName: name, title: title, preview: preview(title, body), writtenAt: writtenAt, status: status, mayBeSent: mayBeSent
+    )
 }
+
+/// As the core has it made.
+private func preview(_ title: String, _ body: String) -> String { title.isEmpty ? NoteTitleReader().preview(start: body) : "" }
 
 func letter(
     _ title: String, from name: String = "Ben", in mailbox: LetterMailbox = .inbox, body: String? = nil, isRead: Bool = false,
     isNameConfirmed: Bool = true, fromRemovedMac: Bool = false, date: Date = .now
 ) -> Letter {
-    Letter(
+    let body = body ?? "# \(title)\n\nText"
+    return Letter(
         entry: LetterEntry(
             id: UUID(), mailbox: mailbox, name: name, isNameConfirmed: isNameConfirmed, contact: UUID(), title: title,
-            date: date, isRead: isRead || mailbox == .sent, fromRemovedMac: fromRemovedMac
+            preview: preview(title, body), date: date, isRead: isRead || mailbox == .sent, fromRemovedMac: fromRemovedMac
         ),
-        body: body ?? "# \(title)\n\nText"
+        body: body
     )
 }
 
@@ -75,7 +82,7 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
         if let writeError { throw writeError }
         written.append(Written(recipient: recipient, title: title, body: body))
         let name = if case .person(let name, _) = recipient { name } else { "Ben" }
-        let letter = waitingLetter(title, to: name)
+        let letter = waitingLetter(title, to: name, body: body)
         waiting.append(letter)
         bodies[letter.id] = body
         return letter.id

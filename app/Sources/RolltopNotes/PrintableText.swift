@@ -12,6 +12,8 @@ public struct PrintableText: Equatable, Sendable {
     public let facts: [String]
     /// Markdown.
     public let body: String
+    /// As in `PrintedText`.
+    public let hasTitle: Bool
 
     /// Whether there is something to print. Doesn't read the text, which changes with every key.
     @MainActor
@@ -34,7 +36,7 @@ public struct PrintableText: Equatable, Sendable {
             self.init(letter: composer.text, facts: facts)
         } else if notes.openNoteID != nil {
             let title = NoteTitle.title(of: notes.text)
-            self.init(title: title, name: ExportNames.safeName(displayTitle(title)), facts: [], body: notes.text)
+            self.init(title: title, name: ExportNames.safeName(displayTitle(title)), facts: [], body: notes.text, hasTitle: true)
         } else if let letter = notes.mailbox.openLetter {
             let facts = switch letter.row {
             case .letter(let entry): LetterFacts.facts(of: entry, ownName: ownName, date: date)
@@ -50,11 +52,14 @@ public struct PrintableText: Equatable, Sendable {
     }
 
     private init(letter body: String, facts: [String]) {
-        let title = NoteTitle.title(of: body)
-        self.init(title: title, name: ExportNames.safeName(title.isEmpty ? "Letter without a title" : title), facts: facts, body: body)
+        let title = LetterTitle.title(of: body)
+        self.init(
+            title: title, name: ExportNames.safeName(title.isEmpty ? "Letter without a title" : title), facts: facts, body: body,
+            hasTitle: false
+        )
     }
 
-    private init(title: String, name: String, facts: [String], body: String) {
-        (self.title, self.name, self.facts, self.body) = (title, name, facts, body)
+    private init(title: String, name: String, facts: [String], body: String, hasTitle: Bool) {
+        (self.title, self.name, self.facts, self.body, self.hasTitle) = (title, name, facts, body, hasTitle)
     }
 }

@@ -12,10 +12,15 @@ public enum NoteTitle {
 
     /// The title for `body`, or an empty string if its title line has no text.
     public static func title(of body: String) -> String {
-        var title = start(of: MarkdownText.firstLine(of: TitleLine.added(to: body)))
+        shortened(MarkdownText.firstLine(of: TitleLine.added(to: body)))
+    }
+
+    /// The start of `text` on one line, with no more than `maxLength` characters.
+    static func shortened(_ text: String) -> String {
+        var start = start(of: text)
         // A character can be many bytes long, so bound the bytes as well.
-        while title.utf8.count > maxLength * 8 { title.removeLast() }
-        return title
+        while start.utf8.count > maxLength * 8 { start.removeLast() }
+        return start
     }
 
     /// `body` with its title replaced by `title`, as a level 1 heading. Characters in `title`
@@ -52,10 +57,14 @@ public enum NoteTitle {
 }
 
 /// Reads titles for the vault, which shows those that an older version stored with marks as
-/// they are made now. The vault asks from several threads.
+/// they are made now, and the start of letters without one. The vault asks from several threads.
 final class NoteTitleReader: TitleReader {
     func title(start: String) -> String {
         // The vault can ask for thousands in one call.
         autoreleasepool { NoteTitle.title(of: start) }
+    }
+
+    func preview(start: String) -> String {
+        autoreleasepool { LetterTitle.preview(of: start) }
     }
 }

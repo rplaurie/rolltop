@@ -29,6 +29,7 @@ use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::num::NonZero;
 use std::path::Path;
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -43,6 +44,7 @@ pub use uuid;
 use crate::history::History;
 use crate::mail::{ContactPart, LetterPart, Mail};
 use crate::search::{SearchIndex, Words};
+use crate::titles::Reader;
 pub use crate::titles::TitleReader;
 
 /// Most bytes of UTF-8 text a note may hold, title and body together (1 MiB).
@@ -297,7 +299,7 @@ pub struct Vault {
     /// when read later.
     unreadable: HashSet<Uuid>,
     index: SearchIndex,
-    titles: Option<TitleReader>,
+    titles: Reader,
     /// The current time. Tests replace it.
     clock: Box<dyn Fn() -> SystemTime + Send>,
     /// Makes the ids of new records. Tests replace it.
@@ -344,16 +346,12 @@ impl Vault {
     pub fn open_reading_titles(
         path: impl AsRef<Path>,
         key: RecordKey,
-        titles: TitleReader,
+        titles: Arc<dyn TitleReader>,
     ) -> Result<Self> {
         Self::from_connection(Connection::open(path)?, key, Some(titles))
     }
 
-    fn from_connection(
-        mut conn: Connection,
-        key: RecordKey,
-        titles: Option<TitleReader>,
-    ) -> Result<Self> {
+    fn from_connection(mut conn: Connection, key: RecordKey, titles: Reader) -> Result<Self> {
         conn.pragma_update(None, "journal_mode", "WAL")?;
         Self::migrate(&mut conn)?;
         Self::check_key(&conn, &key)?;
@@ -540,7 +538,6 @@ impl Vault {
             .conn
             .prepare("SELECT id, kind, version, ciphertext FROM records")?;
         let mut rows = stmt.query([])?;
-        let mut loaded = Vec::new();
         loop {
             // Not all at once, or a big vault would be in memory twice.
             let mut batch = Vec::new();
@@ -563,15 +560,15 @@ impl Vault {
             if batch.is_empty() {
                 break;
             }
-            for (id, record) in read_records(&self.key, self.titles.as_ref(), &batch) {
+            for (id, record) in read_records(&self.key, &self.titles, &batch) {
                 match record {
-                    // A borrow of `self.conn` is still in use, so not `Vault::show`.
+                    // A borrow of `self.conn` is still in use, so neither uses `Vault::show`.
                     Some(ReadRecord::InTree(node, words)) => {
                         self.index.insert_words(id, words);
                         self.nodes.insert(id, node);
                     }
-                    Some(ReadRecord::Mail(payload, version)) => {
-                        loaded.push((id, payload, version));
+                    Some(ReadRecord::Mail(payload, title, preview, version)) => {
+                        self.mail.show(id, &payload, title, preview, version);
                     }
                     None => {
                         self.unreadable.insert(id);
@@ -581,9 +578,6 @@ impl Vault {
         }
         drop(rows);
         drop(stmt);
-        for (id, payload, version) in loaded {
-            self.show(id, &payload, version);
-        }
         self.repair_tree();
         Ok(())
     }
@@ -695,14 +689,17 @@ impl Vault {
     /// folder that may be in a new place, [`Vault::repair_tree`] has to follow.
     fn show(&mut self, id: Uuid, payload: &Payload, version: u64) {
         self.unreadable.remove(&id);
-        let title = payload.shown_title(self.titles.as_ref());
+        let title = payload.shown_title(&self.titles);
         match payload.kind.in_tree() {
             Some(kind) => {
                 self.index.insert(id, &title, &payload.body);
                 self.nodes
                     .insert(id, Node::new(kind, payload, title, version));
             }
-            None => self.mail.show(id, payload, title, version),
+            None => {
+                let preview = payload.preview(&self.titles);
+                self.mail.show(id, payload, title, preview, version);
+            }
         }
     }
 
@@ -1072,28 +1069,36 @@ struct StoredRecord {
 /// What [`Vault::load`] needs of a record. The text of a note isn't kept.
 enum ReadRecord {
     InTree(Node, Words),
-    Mail(Payload, u64),
+    /// With its title and preview.
+    Mail(Payload, String, String, u64),
 }
 
 /// Decrypts records on several threads. `None` stands for a damaged one.
 fn read_records(
     key: &RecordKey,
-    titles: Option<&TitleReader>,
+    titles: &Reader,
     records: &[StoredRecord],
 ) -> Vec<(Uuid, Option<ReadRecord>)> {
     let read = |record: &StoredRecord| {
         let decrypted =
             decrypt_payload(key, record.id, &record.kind, record.version, &record.sealed);
-        let record_read = decrypted
-            .ok()
-            .map(|(payload, version)| match payload.kind.in_tree() {
-                Some(kind) => {
-                    let title = payload.shown_title(titles);
-                    let words = Words::of(&title, &payload.body);
-                    ReadRecord::InTree(Node::new(kind, &payload, title, version), words)
-                }
-                None => ReadRecord::Mail(payload, version),
-            });
+        let record_read =
+            decrypted
+                .ok()
+                .map(|(mut payload, version)| match payload.kind.in_tree() {
+                    Some(kind) => {
+                        let title = payload.shown_title(titles);
+                        let words = Words::of(&title, &payload.body);
+                        ReadRecord::InTree(Node::new(kind, &payload, title, version), words)
+                    }
+                    None => {
+                        let (title, preview) =
+                            (payload.shown_title(titles), payload.preview(titles));
+                        // Only an open letter needs its text.
+                        payload.body = String::new();
+                        ReadRecord::Mail(payload, title, preview, version)
+                    }
+                });
         (record.id, record_read)
     };
     let threads = thread::available_parallelism()

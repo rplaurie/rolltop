@@ -40,7 +40,9 @@ final class Printer {
     func print() async {
         guard canPrint, let text = PrintableText(openIn: app.notes, composer: composer, ownName: account.signedInName) else { return }
         isPrinting = true
-        let printed = PrintedText(title: text.title, facts: text.facts, markdown: text.body, style: appearance.editorStyle)
+        let printed = PrintedText(
+            title: text.title, facts: text.facts, markdown: text.body, hasTitle: text.hasTitle, style: appearance.editorStyle
+        )
         let info = NSPrintInfo.shared.copy() as! NSPrintInfo
         let paper = PrintPaper(info), locks = app.lockCount
         let notice = Task {

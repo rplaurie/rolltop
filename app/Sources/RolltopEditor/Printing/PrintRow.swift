@@ -37,9 +37,9 @@ struct PrintRow: @unchecked Sendable {
 
     var quoteDepth: Int { decoration?.quoteDepth ?? 0 }
 
-    /// The rows of `markdown`, whose first line is a title.
-    static func rows(of markdown: String, style: EditorStyle) -> [PrintRow] {
-        let document = MarkdownDocument(TitleLine.added(to: markdown), hasTitle: true)
+    /// The rows of `markdown`. With `hasTitle`, its first line is a title.
+    static func rows(of markdown: String, hasTitle: Bool, style: EditorStyle) -> [PrintRow] {
+        let document = MarkdownDocument(hasTitle ? TitleLine.added(to: markdown) : markdown, hasTitle: hasTitle)
         let shown = document.shownText
         let looks = Looks(style)
         var rows: [PrintRow] = []

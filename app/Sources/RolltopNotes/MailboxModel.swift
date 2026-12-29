@@ -30,6 +30,14 @@ public final class MailboxModel {
             }
         }
 
+        /// How the text starts, without marks. Empty if there is a title.
+        public var preview: String {
+            switch self {
+            case .letter(let letter): letter.preview
+            case .waiting(let letter): letter.preview
+            }
+        }
+
         /// The other person's name. Can be empty.
         public var name: String {
             switch self {

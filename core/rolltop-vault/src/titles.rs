@@ -9,18 +9,32 @@
 //! A mark can't be told from a character that is meant, as in "2 * 3", by the title alone. The
 //! text can tell, so the title is made from it again. That happens where a record gets into
 //! memory, and only if there could be a mark in its title.
+//!
+//! A letter can be without a title. Lists then show how its text starts, which is kept in
+//! memory in the same way, so that a list never has to read a letter.
 
 use std::sync::Arc;
 
 use crate::{Payload, RecordKind, Vault};
 
-/// Finds the title in the Markdown of a note or letter. It gets only the lines that a title can
-/// depend on. It is called on any thread, with the vault locked, so it must not use the vault.
-pub type TitleReader = Arc<dyn Fn(&str) -> String + Send + Sync>;
+/// Reads the Markdown of notes and letters for lists. It is called on any thread, with the vault
+/// locked, so it must not use the vault.
+pub trait TitleReader: Send + Sync {
+    /// The title. `start` has only the lines that a title can depend on.
+    fn title(&self, start: &str) -> String;
+    /// How a letter without a title starts, short and without marks. `start` has its first lines.
+    fn preview(&self, start: &str) -> String;
+}
+
+/// The reader of a vault, if it has one.
+pub(crate) type Reader = Option<Arc<dyn TitleReader>>;
 
 /// How much of a first line the reader gets. In a line of more than 8,000 characters the app
 /// takes marks for text, so it has to see that a line is that long.
 const LONGEST_LINE: usize = 32 * 1024;
+
+/// A preview is made of the lines that begin in this many bytes. Anyone can send a megabyte.
+const PREVIEW_BYTES: usize = 512;
 
 /// Without one of these, a title has no marks: older versions knew lists and headings.
 fn may_have_marks(title: &str) -> bool {
@@ -54,11 +68,24 @@ fn title_lines(body: &str) -> &str {
     }]
 }
 
-pub(crate) fn shown_title(reader: Option<&TitleReader>, title: &str, body: &str) -> String {
-    let Some(reader) = reader.filter(|_| may_have_marks(title)) else {
+/// Whole lines from the start of the text, because half a link would show its marks.
+fn preview_lines(body: &str) -> &str {
+    let body = body.trim_start();
+    let long = &body[..body.floor_char_boundary(LONGEST_LINE)];
+    let enough = long.floor_char_boundary(PREVIEW_BYTES);
+    match long[enough..].find(['\n', '\r']) {
+        Some(length) => &long[..enough + length],
+        None if long.len() == body.len() => body,
+        // The last line is too long, so do without it, unless it is the only one.
+        None => &long[..long[..enough].rfind(['\n', '\r']).unwrap_or(long.len())],
+    }
+}
+
+pub(crate) fn shown_title(reader: &Reader, title: &str, body: &str) -> String {
+    let Some(reader) = reader.as_ref().filter(|_| may_have_marks(title)) else {
         return title.to_owned();
     };
-    let shown = reader(title_lines(body));
+    let shown = reader.title(title_lines(body));
     // The text has no title, so it can't say what this one means.
     if shown.is_empty() {
         title.to_owned()
@@ -67,12 +94,28 @@ pub(crate) fn shown_title(reader: Option<&TitleReader>, title: &str, body: &str)
     }
 }
 
+/// Empty if the letter has a title, which lists show instead.
+fn preview(reader: &Reader, title: &str, body: &str) -> String {
+    match reader {
+        Some(reader) if title.is_empty() => reader.preview(preview_lines(body)),
+        _ => String::new(),
+    }
+}
+
 impl Payload {
     /// The names of folders and contacts were never Markdown.
-    pub(crate) fn shown_title(&self, reader: Option<&TitleReader>) -> String {
+    pub(crate) fn shown_title(&self, reader: &Reader) -> String {
         match self.kind {
             RecordKind::Note | RecordKind::Letter => shown_title(reader, &self.title, &self.body),
             RecordKind::Folder | RecordKind::Contact => self.title.clone(),
+        }
+    }
+
+    /// See [`LetterEntry::preview`](crate::mail::LetterEntry::preview). Only letters have one.
+    pub(crate) fn preview(&self, reader: &Reader) -> String {
+        match self.kind {
+            RecordKind::Letter => preview(reader, &self.title, &self.body),
+            _ => String::new(),
         }
     }
 }
@@ -80,7 +123,13 @@ impl Payload {
 impl Vault {
     /// How to show the title that was stored with the Markdown `body`.
     pub fn shown_title(&self, title: &str, body: &str) -> String {
-        shown_title(self.titles.as_ref(), title, body)
+        shown_title(&self.titles, title, body)
+    }
+
+    /// The [`LetterEntry::preview`](crate::mail::LetterEntry::preview) of a letter that isn't in
+    /// a mailbox yet.
+    pub fn letter_preview(&self, title: &str, body: &str) -> String {
+        preview(&self.titles, title, body)
     }
 }
 
@@ -107,12 +156,48 @@ mod tests {
     }
 
     #[test]
+    fn a_preview_has_whole_lines_and_a_bounded_length() {
+        for (body, lines) in [("", ""), (" \n\n a\n\nb\n", "a\n\nb\n"), ("é", "é")] {
+            assert_eq!(preview_lines(body), lines, "{body:?}");
+        }
+        let line = "é".repeat(PREVIEW_BYTES);
+        assert_eq!(
+            preview_lines(&format!("a\n{line}\nb")),
+            format!("a\n{line}")
+        );
+        let long = "é".repeat(LONGEST_LINE);
+        assert_eq!(preview_lines(&format!("a\nb\n{long}")), "a\nb");
+        assert_eq!(preview_lines(&format!("a{long}")).len(), LONGEST_LINE - 1);
+        assert!(preview_lines(&"a\n".repeat(LONGEST_LINE)).len() <= PREVIEW_BYTES + 1);
+    }
+
+    /// Takes away asterisks.
+    struct Plain;
+
+    impl TitleReader for Plain {
+        fn title(&self, start: &str) -> String {
+            start.replace('*', "")
+        }
+        fn preview(&self, start: &str) -> String {
+            start.replace('*', "").replace('\n', " ")
+        }
+    }
+
+    #[test]
+    fn only_a_letter_without_a_title_has_a_preview() {
+        let reader: Reader = Some(Arc::new(Plain));
+        assert_eq!(preview(&reader, "", "*a*\nb"), "a b");
+        assert_eq!(preview(&reader, "Title", "*a*\nb"), "");
+        assert_eq!(preview(&None, "", "a"), "");
+    }
+
+    #[test]
     fn only_titles_that_may_have_marks_are_read_again() {
-        let reader: TitleReader = Arc::new(|text| text.replace('*', ""));
-        let shown = |title, body| shown_title(Some(&reader), title, body);
+        let reader: Reader = Some(Arc::new(Plain));
+        let shown = |title, body| shown_title(&reader, title, body);
         assert_eq!(shown("Plain", "*Other*"), "Plain");
         assert_eq!(shown("*a*", "*a*"), "a");
         assert_eq!(shown("a*", "*"), "a*");
-        assert_eq!(shown_title(None, "*a*", "*a*"), "*a*");
+        assert_eq!(shown_title(&None, "*a*", "*a*"), "*a*");
     }
 }

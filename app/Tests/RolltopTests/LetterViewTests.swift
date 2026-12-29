@@ -146,6 +146,23 @@ import Testing
         #expect(text.registeredDraggedTypes.isEmpty)
     }
 
+    @Test func aLetterWithoutATitleIsShownAsItWasWritten() async throws {
+        try await signIn()
+        let untitled = letter("", body: "Dear *Ada*,\n\nhello")
+        vault.mail = [untitled]
+        notes.takeInSyncedChanges()
+        let window = try await openMailbox()
+        defer { window.close() }
+        #expect(notes.mailbox.rows.map(\.preview) == ["Dear Ada, hello"])
+        notes.mailbox.open(untitled.entry.id)
+        try await mac.wait { window.firstResponder is MarkdownTextView }
+        let text = try #require(window.firstResponder as? MarkdownTextView)
+        #expect(text.markdown == "Dear *Ada*,\n\nhello")
+        #expect(text.string == "Dear Ada,\n\nhello")
+        let font = text.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
+        #expect(font?.pointSize == EditorStyle.standard.textSize)
+    }
+
     @Test func aClickOpensALetter() async throws {
         try await signIn()
         let window = try await openMailbox()
@@ -234,6 +251,54 @@ import Testing
         #expect(editor.undoManager?.canUndo == true)
         #expect(mac.app.notes?.text == "# Hello\n\nBen")
         #expect(try mac.app.vault?.note(id: note).body == "# Hello\n\nBen")
+    }
+
+    @Test(arguments: ["Backspace", "Body Text", "all of it"]) func theHeadingCanBeTakenAwayAndComesBack(way: String) async throws {
+        try await signIn()
+        let note = try composeNote()
+        let window = try await openMainWindow()
+        defer { window.close() }
+        let editor = try await editLetter(in: window)
+        func selectStart(_ length: Int = 0) { editor.setSelectedRange(NSRange(location: 0, length: length)) }
+        func event(_ body: () -> Void) async throws {
+            body()
+            // Undo takes back what was done in one turn of the run loop.
+            try await window.settle()
+        }
+        switch way {
+        case "Backspace":
+            selectStart()
+            try await event { editor.deleteBackward(nil) }
+            #expect(mac.composer.text == "Hello\n\nBen")
+        case "Body Text":
+            selectStart()
+            try await event { editor.perform(.heading(0)) }
+            #expect(mac.composer.text == "Hello\n\nBen")
+        default:
+            // With the empty line below it.
+            selectStart(7)
+            try await event { editor.deleteBackward(nil) }
+            #expect(mac.composer.text == "Ben" && editor.string == "Ben")
+        }
+        #expect(mac.composer.title == "")
+        try await event { editor.undoManager?.undo() }
+        #expect(mac.composer.text == "# Hello\n\nBen" && mac.composer.title == "Hello")
+        try await event { editor.undoManager?.redo() }
+        #expect(mac.composer.title == "")
+        // The note keeps its title line.
+        #expect(mac.app.notes?.text == "# Hello\n\nBen")
+        #expect(try mac.app.vault?.note(id: note).body == "# Hello\n\nBen")
+    }
+
+    @Test func anAnswerToALetterWithoutATitleStartsEmpty() async throws {
+        try await signIn()
+        mac.composer.start(.reply(letter("", body: "Dear Ada").entry))
+        let window = try await openMainWindow()
+        defer { window.close() }
+        let editor = try await editLetter(in: window)
+        #expect(editor.string.isEmpty)
+        try await type("Hi", in: window) { mac.composer.text == "Hi" }
+        #expect(editor.string == "Hi")
     }
 
     @Test func escapeClosesTheLetterButTheEmojiListFirst() async throws {

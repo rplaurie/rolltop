@@ -65,8 +65,10 @@ public struct PrintedText: Equatable, Sendable {
     public var title: String
     /// What is above a letter's text, such as "From: Ben".
     public var facts: [String]
-    /// Its first line is the title.
     public var markdown: String
+    /// Whether the first line is a title whatever it is, as in a note. A letter has a title only
+    /// if it starts with a heading.
+    public var hasTitle: Bool
     public var typeface: EditorFont
     /// The size on paper.
     public var textSize: CGFloat
@@ -75,10 +77,11 @@ public struct PrintedText: Equatable, Sendable {
 
     /// The text as it looks with `style` on screen. The size follows the one on screen, within
     /// what suits paper.
-    public init(title: String, facts: [String] = [], markdown: String, style: EditorStyle) {
+    public init(title: String, facts: [String] = [], markdown: String, hasTitle: Bool = true, style: EditorStyle) {
         self.title = title
         self.facts = facts
         self.markdown = markdown
+        self.hasTitle = hasTitle
         typeface = style.typeface
         textSize = Self.textSize(for: style.textSize)
         paragraphSpacing = style.paragraphSpacing

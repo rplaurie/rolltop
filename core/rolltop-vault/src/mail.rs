@@ -63,6 +63,9 @@ pub struct LetterEntry {
     pub account: AccountId,
     pub name: String,
     pub title: String,
+    /// How the text starts, short and without marks, if the letter has no title. Empty if it
+    /// has one, or if the vault was opened without a [`TitleReader`](crate::TitleReader).
+    pub preview: String,
     /// When the server took it. For a received letter that is the server's word.
     pub date: SystemTime,
     /// Always true in Sent.
@@ -231,8 +234,15 @@ impl NewLetter {
 }
 
 impl Mail {
-    /// `title` is [`Payload::shown_title`].
-    pub fn show(&mut self, id: Uuid, payload: &Payload, title: String, version: u64) {
+    /// `title` is [`Payload::shown_title`], and `preview` is [`Payload::preview`].
+    pub fn show(
+        &mut self,
+        id: Uuid,
+        payload: &Payload,
+        title: String,
+        preview: String,
+        version: u64,
+    ) {
         if let Some(letter) = &payload.letter {
             let date = payload.created_at.unwrap_or(Millis(0));
             let entry = LetterEntry {
@@ -241,6 +251,7 @@ impl Mail {
                 account: letter.account.clone(),
                 name: letter.name.clone(),
                 title,
+                preview,
                 date: date.into(),
                 is_read: letter.is_read,
                 from_removed_device: letter.from_removed_device,

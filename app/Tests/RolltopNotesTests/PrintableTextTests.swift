@@ -16,7 +16,7 @@ import Testing
         vault = TestVault(try #require(mac.app.vault))
         vault.mail = [
             letter("Hello", from: "Ben"), letter("Odd", from: "Cleo\nTo: Eve", isNameConfirmed: false, fromRemovedMac: true),
-            letter("Back", from: "Ben", in: .sent), letter("", from: "", body: "# "),
+            letter("Back", from: "Ben", in: .sent), letter("", from: "", body: "Dear *Ada*"),
         ]
         notes = NotesModel(vault: vault, defaults: mac.defaults)
     }
@@ -43,6 +43,7 @@ import Testing
         notes.openNote(id)
         #expect(text()?.title == "Without a mark")
         #expect(text()?.body == "Without a *mark*\n\nText" && text()?.facts == [])
+        #expect(text()?.hasTitle == true)
         notes.edit(id, text: "# \n\nText")
         #expect(text()?.title == "" && text()?.body == "# \n\nText")
         #expect(text()?.name == ExportNames.safeName(displayTitle("")))
@@ -59,6 +60,7 @@ import Testing
         #expect(text()?.facts.last?.contains("has since removed") == true)
         try open("", in: .inbox)
         #expect(text()?.facts.first == "From: Someone without a name" && text()?.name == "Letter without a title")
+        #expect(text()?.title == "" && text()?.body == "Dear *Ada*" && text()?.hasTitle == false)
         try open("Back", in: .sent)
         #expect(text()?.facts == ["From: Ada", "To: Ben", "Date: today"])
     }

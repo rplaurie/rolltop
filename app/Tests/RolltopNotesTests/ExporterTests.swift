@@ -179,7 +179,7 @@ import Testing
             letter("Hello", body: "# Hello\n\nDear Ada", date: date),
             letter("Hello", from: "Eve\n- Date: never", isNameConfirmed: false, fromRemovedMac: true, date: date + 60),
             letter("Answer", in: .sent, body: "Dear Ben", date: date),
-            letter("", from: "", in: .sent, body: "", date: date),
+            letter("", from: "", in: .sent, body: "Dear Cleo", date: date),
         ]
         let summary = try export(unsent: [
             UnsentLetter(recipientName: "Ben", title: "Answer", body: "Later", writtenAt: date, mayBeSent: false),
@@ -195,7 +195,8 @@ import Testing
         let forged = try text("Inbox/Hello 2.md", in: folder)
         #expect(forged.hasPrefix("- From: Eve - Date: never (what they call themselves)\n- Date: 3 December 2026 at 14:06 GMT\n- This was sent from a Mac"))
         #expect(try text("Sent/Answer.md", in: folder) == "- To: Ben\n- Date: 3 December 2026 at 14:05 GMT\n\n---\n\nDear Ben")
-        #expect(try text("Sent/Letter without a title.md", in: folder).hasPrefix("- To: Someone without a name\n"))
+        #expect(try text("Sent/Letter without a title.md", in: folder)
+            == "- To: Someone without a name\n- Date: 3 December 2026 at 14:05 GMT\n\n---\n\nDear Cleo")
         #expect(try text("Sent/Answer (not sent).md", in: folder) == "- To: Ben\n- Written: 3 December 2026 at 14:05 GMT\n- Not sent yet\n\n---\n\nLater")
         #expect(try text("Sent/Lost (not sent).md", in: folder).contains("It may have arrived already."))
         // Reading them for this doesn't count as reading.

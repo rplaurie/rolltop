@@ -12,7 +12,7 @@ public final class PrintLayout: @unchecked Sendable {
     let style: EditorStyle
     private let title: String
     private let rows: [PrintRow]
-    /// The title in `rows`, with the empty rows after it.
+    /// The title in `rows`, with the empty rows around it. Empty if there is none.
     private let titleRows: Range<Int>
     /// The lines for the width that was asked for last.
     private let lines = Mutex<(width: CGFloat, lines: [PrintLine])>((-1, []))
@@ -21,8 +21,16 @@ public final class PrintLayout: @unchecked Sendable {
         style = text.style
         title = text.title
         let facts = PrintRow.rows(ofFacts: text.facts, style: style)
-        rows = facts + PrintRow.rows(of: text.markdown, style: style)
-        var end = min(facts.count + 1, rows.count)
+        rows = facts + PrintRow.rows(of: text.markdown, hasTitle: text.hasTitle, style: style)
+        var end = facts.count
+        if !text.hasTitle {
+            while end < rows.count, rows[end].isSpace { end += 1 }
+            guard end < rows.count, rows[end].kind == .heading, !text.title.isEmpty else {
+                titleRows = 0..<0
+                return
+            }
+        }
+        end = min(end + 1, rows.count)
         while end < rows.count, rows[end].isSpace { end += 1 }
         titleRows = facts.count..<end
     }

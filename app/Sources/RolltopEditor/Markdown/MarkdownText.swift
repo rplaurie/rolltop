@@ -80,6 +80,35 @@ public enum MarkdownText {
         return NSString(units: line.units) as String
     }
 
+    /// The heading that `markdown` starts with, without marks. Nil if its first line that isn't
+    /// blank is something else.
+    public static func openingHeading(of markdown: String) -> String? {
+        let text = markdown as NSString
+        var start = 0
+        while start < text.length, Char.isWhitespace(text.character(at: start)) { start += 1 }
+        guard start < text.length else { return nil }
+        let line = MarkdownParser.line(in: text, at: start)
+        guard line.quoteDepth == 0 else { return nil }
+        if case .heading = line.block {} else {
+            guard MarkdownParser.canBeUnderlined(text, line.range), TitleLine.endOfUnderline(below: line, in: text) != nil else { return nil }
+        }
+        return NSString(units: MarkdownDocument.line(line, in: text).text.units) as String
+    }
+
+    /// The text of `markdown` with spaces for line breaks, and without bullets and numbers.
+    public static func summary(of markdown: String) -> String {
+        let document = MarkdownDocument(markdown)
+        let shown = document.shownText
+        var texts: [String] = [], row = 0
+        document.forEachRow(in: NSRange(location: 0, length: shown.length)) { range, _, _ in
+            defer { row += 1 }
+            // It would show its marks.
+            if document.rows[row].isLooseFence { return }
+            texts.append(shown.substring(with: NSRange(range.location..<min(NSMaxRange(range), document.shownLength))))
+        }
+        return texts.joined(separator: " ")
+    }
+
     /// `markdown` with other text in its first line, shown as `text` is. The line stays a heading.
     public static func replacingFirstLine(of markdown: String, with text: String) -> String {
         let source = markdown as NSString

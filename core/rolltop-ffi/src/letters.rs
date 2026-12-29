@@ -41,7 +41,10 @@ pub struct LetterEntry {
     pub is_name_confirmed: bool,
     /// The other person's contact. Nil if it is damaged.
     pub contact: Option<Uuid>,
+    /// Empty if the letter has none.
     pub title: String,
+    /// How the text starts, on one line and without marks, if there is no title.
+    pub preview: String,
     /// When the server accepted it.
     pub date: SystemTime,
     /// Always true in Sent. The sender isn't told.
@@ -96,6 +99,7 @@ fn entry(vault: &vault::Vault, letter: mail::LetterEntry) -> LetterEntry {
         is_name_confirmed,
         contact: contact_id,
         title: letter.title,
+        preview: letter.preview,
         date: letter.date,
         is_read: letter.is_read,
         from_removed_mac: letter.from_removed_device,
@@ -292,6 +296,8 @@ pub struct WaitingLetter {
     pub id: Uuid,
     pub recipient_name: String,
     pub title: String,
+    /// See `LetterEntry`.
+    pub preview: String,
     pub written_at: SystemTime,
     pub status: LetterStatus,
     /// The server may have it already. Then it can't be discarded.
@@ -304,6 +310,7 @@ impl From<core::Waiting> for WaitingLetter {
             id: Uuid::from_bytes(*letter.id.as_bytes()),
             recipient_name: letter.name,
             title: letter.title,
+            preview: letter.preview,
             written_at: letter.written_at,
             status: letter.status.into(),
             may_be_sent: letter.may_be_sent,

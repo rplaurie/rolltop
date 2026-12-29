@@ -67,6 +67,35 @@ import Testing
         #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nBen")
     }
 
+    @Test(arguments: [
+        ("Hello\n\nBen", "# Hello\n\nBen"), ("- Hello\nBen", "# Hello\nBen"), ("Hello\n---\nBen", "# Hello\nBen"),
+        ("# Hello\n\nBen", "# Hello\n\nBen"), ("", ""), ("# \n\nBen", "# \n\nBen"),
+    ])
+    func aLetterStartsWithTheTitleOfItsNote(note: String, text: String) throws {
+        let id = try composeNote(note)
+        #expect(composer.text == text)
+        #expect(composer.leave())
+        #expect(try mac.app.vault?.note(id: id).body == note)
+    }
+
+    @Test(arguments: ["Dear Ben", "\n\nDear Ben", "# \n\nDear Ben"])
+    func theTitleCanBeDeleted(text: String) async throws {
+        let id = try composeNote("# Hello\n\nDear Ben")
+        composer.edit(text, generation: composer.generation)
+        #expect(composer.title == "")
+        // The note that keeps it has one, as every note does.
+        composer.save()
+        let kept = try #require(mac.app.vault?.recentNotes(limit: 9).first { $0.id != id })
+        #expect(kept.title == NoteTitle.title(of: text))
+        address()
+        try await send()
+        #expect(composer.screen == .sent)
+        #expect(mail.written.map(\.title) == [""] && mail.written.map(\.body) == [text])
+        #expect(leave())
+        #expect(titles == ["Hello"])
+        #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nDear Ben")
+    }
+
     @Test func anUnsavedNoteIsCopiedAsItIsOnScreen() throws {
         let id = try composeNote()
         composer.stop()
@@ -340,7 +369,8 @@ import Testing
 
     @Test func answersToAnswersHaveOneRe() {
         #expect(LetterComposer.openingLine(for: "Re: Hello") == "# Re: Hello\n\n")
-        #expect(LetterComposer.openingLine(for: "") == "# ")
+        // Neither has a title.
+        #expect(LetterComposer.openingLine(for: "") == "")
         // The title of the answer is the same text, not formatted.
         for title in ["*a* `b`", "~~a~~", "[a](b)", "2 * 3 # 4"] {
             #expect(NoteTitle.title(of: LetterComposer.openingLine(for: title)) == "Re: \(title)")
@@ -409,8 +439,20 @@ import Testing
         #expect(composer.screen == .unknown)
     }
 
-    @Test func anEmptyLetterIsNotSent() async throws {
+    @Test func aWaitingLetterWithoutATitleStaysWithoutOne() throws {
+        let id = try mail.write(to: .person(name: "Bne", address: "221B Baker Street"), title: "", body: "Dear Ben")
+        mail.waiting[0].status = .noSuchPerson
+        composer.start(.waiting(mail.waiting[0]))
+        #expect(mail.waiting[0].id == id && composer.text == "Dear Ben" && composer.title == "")
+        // Nothing has changed.
+        #expect(composer.leave())
+        #expect(bodies.isEmpty)
+    }
+
+    @Test(arguments: ["", "# ", "#", "\n\n", "# \n\n"]) func anEmptyLetterIsNotSent(text: String) async throws {
         composer.start(.reply(letter("").entry))
+        #expect(composer.text.isEmpty)
+        composer.edit(text, generation: composer.generation)
         try await send()
         #expect(composer.failedField == .text)
         #expect(mail.written.isEmpty)

@@ -37,6 +37,23 @@ macro_rules! set_up {
 }
 
 #[test]
+fn a_letter_without_a_title_arrives_as_it_was_written() {
+    set_up!(mail, time, ada, ben, a, b1, b2);
+    let body = "Dear *Ben*,\n\nhello";
+    a.letters
+        .write(&a.mac, &ben.by_address(), "", body)
+        .unwrap();
+    assert_eq!(a.outbox()[0].title, "");
+    let unsent = rolltop_letters::unsent_letters(&a.mac).unwrap();
+    assert_eq!((&*unsent[0].title, &*unsent[0].body), ("", body));
+    a.exchange();
+    b1.exchange();
+    for letter in [&a.all(Mailbox::Sent)[0], &b1.all(Mailbox::Inbox)[0]] {
+        assert_eq!((&*letter.entry.title, &*letter.body), ("", body));
+    }
+}
+
+#[test]
 fn a_letter_and_a_reply() {
     set_up!(mail, time, ada, ben, a, b1, b2);
     a.write(&ben.by_address(), "Hello");

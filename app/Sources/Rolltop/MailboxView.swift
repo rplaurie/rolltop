@@ -108,7 +108,7 @@ struct MailboxView: View {
     }
 }
 
-/// A letter's title, with whom it's from or to and its date below it.
+/// A letter's title, or how it starts if it has none, with whom it's from or to and its date below it.
 private struct LetterRow: View {
     let row: MailboxModel.Row
     let mailbox: MailboxModel
@@ -139,7 +139,7 @@ private struct LetterRow: View {
                         .alignmentGuide(.firstTextBaseline) { $0[.bottom] + 2 }
                         .accessibilityLabel("Unread")
                 }
-                Text(letterTitle(row.title))
+                Text(row.preview.isEmpty ? letterTitle(row.title) : row.preview)
                     .font(Font(font.font(row.isUnread ? .bold : .regular, size: 17)))
                     .foregroundStyle(Color(nsColor: row.title.isEmpty ? Palette.secondaryText : Palette.text))
                     .lineLimit(1)

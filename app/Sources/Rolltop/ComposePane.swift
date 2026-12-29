@@ -326,7 +326,6 @@ private struct LetterEditor: View {
             }),
             style: style,
             controller: controller,
-            hasTitle: true,
             isEditable: !composer.isSending
         )
         .id(composer.generation)

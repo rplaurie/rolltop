@@ -63,9 +63,9 @@ public final class LetterComposer {
     public var address = ""
     /// Asked for only if letters aren't turned on on this Mac.
     public var password = ""
-    /// The letter's Markdown, with the title in its first line. Views don't hear when it
-    /// changes: only the editor changes it while the user writes, and laying out the letter
-    /// again made each key take longer. `generation` says when there is another text.
+    /// The letter's Markdown. If it starts with a heading, that is the title. Views don't hear
+    /// when it changes: only the editor changes it while the user writes, and laying out the
+    /// letter again made each key take longer. `generation` says when there is another text.
     @ObservationIgnored public private(set) var text = ""
     /// Changes when the editor must start over with another text.
     public private(set) var generation = 0
@@ -111,7 +111,8 @@ public final class LetterComposer {
     }
 
     public var isSending: Bool { task != nil }
-    public var title: String { NoteTitle.title(of: text) }
+    /// Empty if the letter has none.
+    public var title: String { LetterTitle.title(of: text) }
     public var contacts: [Contact] { app.notes?.mailbox.contacts ?? [] }
     /// Whether the text is on screen and can be changed now.
     public var canEdit: Bool { source != nil && screen == .writing && !isSending && letters.hasAccount }
@@ -126,13 +127,11 @@ public final class LetterComposer {
         if source == self.source, screen == .writing { return }
         guard leave() else { return }
         do {
-            let body = switch source {
-            case .note(let id): try app.notes?.currentText(of: id) ?? ""
+            text = switch source {
+            case .note(let id): Self.copy(of: try app.notes?.currentText(of: id) ?? "")
             case .reply(let letter): Self.openingLine(for: letter.title)
             case .waiting(let letter): try letters.body(of: letter.id)
             }
-            // As the editor shows it, so that this isn't taken for a change.
-            text = TitleLine.added(to: body)
         } catch {
             app.notes?.errorMessage = (error as? LettersError)?.message ?? NotesModel.describe(error)
             return
@@ -240,9 +239,15 @@ public final class LetterComposer {
     /// Shows Sent, which closes the letter.
     public func showSent() { app.notes?.selectSidebar(.sent) }
 
-    /// The title of an answer.
+    /// A note's text, with its title as a heading, as the note shows it. In the letter, that is a
+    /// heading like any other.
+    private static func copy(of note: String) -> String {
+        NoteTitle.title(of: note).isEmpty ? note : TitleLine.added(to: note)
+    }
+
+    /// The heading of an answer. A letter without a title gets an answer without one.
     static func openingLine(for title: String) -> String {
-        if title.isEmpty { return "# " }
+        if title.isEmpty { return "" }
         // The title is what shows, so none of it is a mark.
         return NoteTitle.replacingTitle(of: "# ", with: title.lowercased().hasPrefix("re: ") ? title : "Re: \(title)") + "\n\n"
     }
@@ -274,6 +279,8 @@ public final class LetterComposer {
         }
         do {
             guard let vault = app.vault else { throw VaultError.Closed }
+            // A note always has one, in its first line.
+            let title = NoteTitle.title(of: text)
             if let draft {
                 _ = try vault.saveNote(id: draft, loadedBody: savedText, title: title, body: text)
             } else {

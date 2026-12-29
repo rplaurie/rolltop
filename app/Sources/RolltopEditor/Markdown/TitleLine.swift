@@ -42,7 +42,7 @@ public enum TitleLine {
     }
 
     /// Where the text goes on after the line that makes a heading of the one above it.
-    private static func endOfUnderline(below line: MarkdownLine, in text: NSString) -> Int? {
+    static func endOfUnderline(below line: MarkdownLine, in text: NSString) -> Int? {
         let next = MarkdownParser.lineRange(in: text, at: line.range.location).end
         guard next > NSMaxRange(line.range), next < text.length else { return nil }
         let underline = MarkdownParser.lineRange(in: text, at: next)

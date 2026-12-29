@@ -42,6 +42,17 @@ struct PerformanceTests {
         }
     }
 
+    /// The vault makes them when it opens, which is off the main thread.
+    @Test func previewsOfLetters() {
+        let reader = NoteTitleReader()
+        for (name, line) in [("1,000 letters", "Dear **Ben**, how are [you](https://example.com)?\n\n"), ("1,000 hostile letters", "[*a](b")] {
+            let start = String(repeating: line, count: (name.contains("hostile") ? 7900 : 512) / line.utf8.count)
+            measure("previews of \(name) without a title", limit: name.contains("hostile") ? 1500 : 250, runs: 4) { _ in
+                for _ in 0..<1000 { _ = reader.preview(start: start) }
+            }
+        }
+    }
+
     // MARK: The list
 
     @Test func theList() async throws {

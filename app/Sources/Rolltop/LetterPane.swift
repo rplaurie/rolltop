@@ -16,7 +16,7 @@ struct LetterPane: View {
         VStack(spacing: 0) {
             header
             MarkdownEditor(
-                text: .constant(open.body), style: letterStyle, controller: controller, takesFocus: true, hasTitle: true, isEditable: false
+                text: .constant(open.body), style: letterStyle, controller: controller, takesFocus: true, isEditable: false
             )
             .id(open.row.id)
         }

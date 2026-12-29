@@ -166,12 +166,26 @@ fn entries(list: Vec<core::Entry>) -> Vec<Entry> {
     list.into_iter().map(Entry::from).collect()
 }
 
-/// Finds the title in the Markdown of a note or letter.
+/// Reads the Markdown of notes and letters for lists. Can be called on any thread, and with the
+/// vault locked, so don't use the vault here.
 #[uniffi::export(with_foreign)]
 pub trait TitleReader: Send + Sync {
-    /// The title that this text is stored with now. Gets only its first lines. Can be called on
-    /// any thread, and with the vault locked, so don't use the vault here.
+    /// The title that this text is stored with now. Gets only its first lines.
     fn title(&self, start: String) -> String;
+    /// `LetterEntry.preview` for a letter that starts with these lines.
+    fn preview(&self, start: String) -> String;
+}
+
+/// The app's reader, for the core.
+struct ForeignReader(Arc<dyn TitleReader>);
+
+impl core::TitleReader for ForeignReader {
+    fn title(&self, start: &str) -> String {
+        self.0.title(start.to_owned())
+    }
+    fn preview(&self, start: &str) -> String {
+        self.0.preview(start.to_owned())
+    }
 }
 
 /// An open, unlocked vault. Safe to share between threads; calls are serialized.
@@ -235,14 +249,15 @@ impl Vault {
     }
 
     /// Does the same, and shows titles that an older version of the app stored with Markdown
-    /// marks as `titles` reads them from the text. What is stored stays as it is.
+    /// marks as `titles` reads them from the text. What is stored stays as it is. Letters without
+    /// a title get a preview.
     #[uniffi::constructor]
     pub fn open_reading_titles(
         path: String,
         key: Vec<u8>,
         titles: Arc<dyn TitleReader>,
     ) -> Result<Arc<Self>, VaultError> {
-        let titles = Arc::new(move |start: &str| titles.title(start.to_owned()));
+        let titles = Arc::new(ForeignReader(titles));
         let vault = core::Vault::open_reading_titles(path, vault_key(key)?, titles)?;
         Ok(Arc::new(Self {
             inner: Mutex::new(Some(vault)),
