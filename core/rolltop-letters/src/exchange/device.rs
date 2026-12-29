@@ -4,9 +4,8 @@ use rolltop_client as client;
 use rolltop_protocol::{
     AccountIdentity, LetterSessions, ListedDevice, ProtocolError, SignalSessions, SignedDeviceList,
 };
-use rolltop_sync::SharedVault;
-use rolltop_vault::Vault;
 use rolltop_vault::local::{Area, Change};
+use rolltop_vault::{SharedVault, Vault};
 use rolltop_wire::ApiError;
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::*;

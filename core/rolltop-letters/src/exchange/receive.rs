@@ -11,8 +11,7 @@ use std::ops::AddAssign;
 use std::time::SystemTime;
 
 use rolltop_protocol::{LetterSessions, ProtocolError, SignalSessions};
-use rolltop_sync::SharedVault;
-use rolltop_vault::VaultError;
+use rolltop_vault::{SharedVault, VaultError};
 use rolltop_wire::letters::*;
 
 use super::{CHECK_EVERY, Run, is_over};

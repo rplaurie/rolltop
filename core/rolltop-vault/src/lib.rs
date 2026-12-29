@@ -318,6 +318,13 @@ pub struct Vault {
     commits_left: Option<u32>,
 }
 
+/// The vault on this Mac, for syncing and letters. They never hold it while they wait for
+/// the server, so the user can go on writing.
+pub trait SharedVault {
+    /// Runs `work` on the vault while nothing else uses it. `None` if it is closed.
+    fn with<T>(&self, work: impl FnOnce(&mut Vault) -> T) -> Option<T>;
+}
+
 impl std::fmt::Debug for Vault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Vault")

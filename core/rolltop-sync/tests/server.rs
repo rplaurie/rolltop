@@ -6,8 +6,8 @@ use std::net::TcpStream;
 use std::time::Instant;
 
 use common::*;
-use rolltop_client::{Client, NewPassword, Password};
-use rolltop_sync::{Error, Server, SignedInServer, sync};
+use rolltop_client::{Client, NewPassword, Password, SignedInServer};
+use rolltop_sync::{Error, Server, sync};
 use rolltop_vault::{VaultKey, uuid::Uuid};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::{Address, Identity, Name};

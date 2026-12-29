@@ -105,9 +105,8 @@ use std::sync::{Mutex, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rolltop_crypto::AccountMasterKey;
-use rolltop_sync::SharedVault;
 use rolltop_vault::uuid::Uuid;
-use rolltop_vault::{Vault, VaultError};
+use rolltop_vault::{SharedVault, Vault, VaultError};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::LetterId;
 use rolltop_wire::{ApiError, Identity, RuleError};
@@ -116,8 +115,8 @@ use crate::exchange::{Run, State};
 use crate::outbox::Writer;
 
 pub use crate::outbox::{Outbox, Status, To, Unsent, Waiting};
-pub use crate::server::Server;
 pub use crate::trust::KeyChange;
+pub use rolltop_client::letters::Server;
 
 pub type Result<T, E = Error> = std::result::Result<T, E>;
 

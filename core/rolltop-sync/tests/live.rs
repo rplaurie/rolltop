@@ -17,8 +17,10 @@ use std::time::{Duration, Instant};
 
 use common::*;
 use futures_executor::block_on;
-use rolltop_client::{Client, Live, LiveUpdate, NewPassword, News, Password, SignedIn};
-use rolltop_sync::{SignedInServer, sync};
+use rolltop_client::{
+    Client, Live, LiveUpdate, NewPassword, News, Password, SignedIn, SignedInServer,
+};
+use rolltop_sync::sync;
 use rolltop_vault::VaultKey;
 use rolltop_vault::uuid::Uuid;
 use rolltop_wire::account::Session;

@@ -7,11 +7,10 @@ use std::collections::HashSet;
 use std::sync::RwLock;
 
 use common::{Fault, Mac, Time, syncing};
-use rolltop_client::{Client, Error as ClientError, NewPassword, Password, Result};
+use rolltop_client::{Client, Error as ClientError, NewPassword, Password, Result, SignedInServer};
 use rolltop_crypto::AccountMasterKey;
 use rolltop_crypto::letter::{LetterContext, LetterKey, body_hash, open_letter};
 use rolltop_letters::{Letters, Report, Server, To};
-use rolltop_sync::SignedInServer;
 use rolltop_vault::VaultKey;
 use rolltop_vault::mail::Mailbox;
 use rolltop_wire::account::{AccountId, Session};

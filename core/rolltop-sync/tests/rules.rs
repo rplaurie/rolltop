@@ -7,9 +7,9 @@ use std::cell::{Cell, RefCell};
 use common::*;
 use rolltop_client::Error as ClientError;
 use rolltop_crypto::{RecordKey, open_record, seal_record};
-use rolltop_sync::{Changes, Conflict, Error, LostName, Server, SharedVault, sync};
+use rolltop_sync::{Changes, Conflict, Error, LostName, Server, sync};
 use rolltop_vault::uuid::Uuid;
-use rolltop_vault::{Vault, VaultError, VaultKey};
+use rolltop_vault::{SharedVault, Vault, VaultError, VaultKey};
 use rolltop_wire::ApiError;
 use rolltop_wire::vault::{Ciphertext, PushRequest, Record, RecordId};
 
@@ -465,7 +465,11 @@ fn edits_during_a_sync_are_kept_and_sent() {
     let is_first = Cell::new(true);
     let link = Link {
         server: &s.server,
-        pull: |server: &Online, cursor| server.borrow_mut().pull(cursor),
+        pull: |server: &Online, cursor| {
+            // Fails if the sync holds the vault meanwhile.
+            assert_eq!(s.a.notes().len(), 1);
+            server.borrow_mut().pull(cursor)
+        },
         push: |server: &Online, request: &PushRequest| {
             let answer = server.borrow_mut().push(request);
             if is_first.replace(false) {

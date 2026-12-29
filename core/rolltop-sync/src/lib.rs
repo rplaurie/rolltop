@@ -102,14 +102,12 @@
 
 use std::collections::HashSet;
 
-use rolltop_client::Client;
-use rolltop_vault::{Vault, VaultError};
+use rolltop_vault::{SharedVault, Vault, VaultError};
 use rolltop_wire::ApiError;
-use rolltop_wire::account::{AccountId, Session};
-use rolltop_wire::vault::{
-    MAX_VERSION, PullResponse, PushRequest, PushResponse, PushResult, Storage,
-};
+use rolltop_wire::account::AccountId;
+use rolltop_wire::vault::{MAX_VERSION, PushRequest, PushResult, Storage};
 
+pub use rolltop_client::sync::Server;
 pub use rolltop_vault::sync::{Changes, Conflict, LostName};
 
 /// How often to pull and push again because another Mac was faster. After that, the rest
@@ -179,35 +177,6 @@ pub struct Report {
     /// The server had lost something that it had before. This Mac has put back what it
     /// could.
     pub server_went_back: bool,
-}
-
-/// The server, for one account.
-pub trait Server {
-    fn pull(&self, cursor: u64) -> rolltop_client::Result<PullResponse>;
-    fn push(&self, request: &PushRequest) -> rolltop_client::Result<PushResponse>;
-}
-
-/// The real server, with the session of a signed-in account.
-pub struct SignedInServer<'a> {
-    pub client: &'a Client,
-    pub session: &'a Session,
-}
-
-impl Server for SignedInServer<'_> {
-    fn pull(&self, cursor: u64) -> rolltop_client::Result<PullResponse> {
-        self.client.pull(&self.session.token, cursor)
-    }
-
-    fn push(&self, request: &PushRequest) -> rolltop_client::Result<PushResponse> {
-        self.client.push(&self.session.token, request)
-    }
-}
-
-/// The vault on this Mac. A sync never holds it while it waits for the server, so the
-/// user can go on writing.
-pub trait SharedVault {
-    /// Runs `work` on the vault while nothing else uses it. `None` if it is closed.
-    fn with<T>(&self, work: impl FnOnce(&mut Vault) -> T) -> Option<T>;
 }
 
 /// Syncs once. Only one sync of a vault may run at a time.

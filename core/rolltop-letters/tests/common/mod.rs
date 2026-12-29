@@ -11,8 +11,8 @@ use std::ops::Deref;
 use rolltop_client::{Error as ClientError, Result as ClientResult};
 use rolltop_crypto::AccountMasterKey;
 use rolltop_letters::{Error, Letters, Report, Server, To, Waiting};
-use rolltop_vault::Vault;
 use rolltop_vault::mail::{Letter, Mailbox};
+use rolltop_vault::{SharedVault, Vault};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::*;
 use rolltop_wire::{Address, ApiError, Identity, Name};
@@ -201,6 +201,8 @@ pub struct FakeMail {
     world: RefCell<World>,
     /// Counts down with each request, of any Mac.
     fault: Cell<Option<(u32, Fault)>>,
+    /// Whether a [`Watched`] vault is in use.
+    is_vault_held: Cell<bool>,
 }
 
 impl Deref for FakeMail {
@@ -241,6 +243,10 @@ impl Session<'_> {
         name: &'static str,
         work: impl FnOnce(&mut World) -> ClientResult<T>,
     ) -> ClientResult<T> {
+        assert!(
+            !self.mail.is_vault_held.get(),
+            "{name} was sent while the vault was held"
+        );
         let lost = || ClientError::Connection("the test cut the connection".into());
         let fault = match self.mail.fault.take() {
             Some((0, fault)) => Some(fault),
@@ -552,6 +558,23 @@ impl Person {
     }
 }
 
+/// A Mac's vault. A request while it is in use fails the test: the user couldn't write then.
+pub struct Watched<'a> {
+    mac: &'a Mac,
+    mail: &'a FakeMail,
+}
+
+impl SharedVault for Watched<'_> {
+    fn with<T>(&self, work: impl FnOnce(&mut Vault) -> T) -> Option<T> {
+        self.mac.with(|vault| {
+            self.mail.is_vault_held.set(true);
+            let result = work(vault);
+            self.mail.is_vault_held.set(false);
+            result
+        })
+    }
+}
+
 /// A Mac that somebody is signed in on.
 pub struct Desk<'a> {
     pub mac: Mac,
@@ -586,10 +609,17 @@ impl<'a> Desk<'a> {
         self.letters = letters(self.owner, &self.time);
     }
 
+    pub fn vault(&self) -> Watched<'_> {
+        Watched {
+            mac: &self.mac,
+            mail: self.session.mail,
+        }
+    }
+
     /// With the password at hand.
     pub fn try_exchange(&self) -> (Report, Result<(), Error>) {
         let key = Some(&self.owner.master_key);
-        self.letters.exchange(&self.mac, &self.session, key)
+        self.letters.exchange(&self.vault(), &self.session, key)
     }
 
     #[track_caller]

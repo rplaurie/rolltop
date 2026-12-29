@@ -118,7 +118,7 @@ pub(crate) struct ObservedVault {
     pub observer: Arc<dyn SyncObserver>,
 }
 
-impl core::SharedVault for ObservedVault {
+impl vault::SharedVault for ObservedVault {
     fn with<T>(&self, work: impl FnOnce(&mut vault::Vault) -> T) -> Option<T> {
         let mut vault = self.vault.lock_any();
         // Asked while the vault is locked: once the observer wants to stop and somebody
@@ -159,7 +159,7 @@ fn run(
         account_id: AccountId::from_text(&session.account_id).ok_or(SyncError::SignedOut)?,
         token: token_of(session).map_err(|_| SyncError::SignedOut)?,
     };
-    let server = core::SignedInServer {
+    let server = client::SignedInServer {
         client,
         session: &session,
     };

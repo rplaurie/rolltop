@@ -304,7 +304,7 @@ fn a_mac_can_be_taken_off_the_list() {
     let macs = b1.letters.macs(&b1.mac).unwrap();
     assert_eq!(macs.len(), 1, "it hasn't looked again");
     b1.letters
-        .remove_mac(&b1.mac, &b1.session, &ben.master_key, 2)
+        .remove_mac(&b1.vault(), &b1.session, &ben.master_key, 2)
         .unwrap();
     assert_eq!(b1.letters.macs(&b1.mac).unwrap().len(), 1);
 
@@ -348,7 +348,7 @@ fn a_mac_can_take_itself_off_the_list() {
     b2.exchange();
     b2.write(&b2.contact(&ada), "Unsent");
     b2.letters
-        .remove_mac(&b2.mac, &b2.session, &ben.master_key, 2)
+        .remove_mac(&b2.vault(), &b2.session, &ben.master_key, 2)
         .unwrap();
     let keys = b2.mac.app(|v| v.local_items(Area::Sessions, ""));
     let is_key = |name: &str| name.contains("prekey") || name.contains("identity-key-pair");

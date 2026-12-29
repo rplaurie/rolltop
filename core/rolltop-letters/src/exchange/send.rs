@@ -4,7 +4,7 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use rolltop_protocol::{LetterSessions, ProtocolError, SignalSessions};
-use rolltop_sync::SharedVault;
+use rolltop_vault::SharedVault;
 use rolltop_vault::local::Commit;
 use rolltop_vault::mail::{Mailbox, NewContact, NewLetter};
 use rolltop_wire::account::AccountId;

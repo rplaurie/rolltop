@@ -18,9 +18,9 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use common::*;
 use rolltop_client::Error as ClientError;
-use rolltop_sync::{Changes, Error, Server, SharedVault, sync};
+use rolltop_sync::{Changes, Error, Server, sync};
 use rolltop_vault::uuid::Uuid;
-use rolltop_vault::{Entry, Kind, VaultError};
+use rolltop_vault::{Entry, Kind, SharedVault, VaultError};
 use rolltop_wire::vault::{PullResponse, PushRequest, PushResponse};
 
 const SECONDS: u64 = 3;

@@ -6,11 +6,10 @@
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rolltop_client as client;
+use rolltop_client::{self as client, SignedInServer};
 use rolltop_letters as core;
-use rolltop_sync::{SharedVault, SignedInServer};
 use rolltop_vault::uuid::Uuid;
-use rolltop_vault::{self as vault, drafts, mail};
+use rolltop_vault::{self as vault, SharedVault, drafts, mail};
 use rolltop_wire::account::{AccountId, Session};
 use rolltop_wire::letters::LetterId;
 use rolltop_wire::{ApiError, Identity};

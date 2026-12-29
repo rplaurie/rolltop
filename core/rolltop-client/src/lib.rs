@@ -1,6 +1,7 @@
 //! The app's side of accounts, and the requests for syncing and letters. [`Client`] has a
-//! method for each flow that the `rolltop_wire` documentation describes. [`Live`] hears from
-//! the server when there is something to sync or to receive.
+//! method for each account flow that the `rolltop_wire` documentation describes, and
+//! [`SignedInServer`] makes the requests of [`sync`] and [`letters`]. [`Live`] hears from the
+//! server when there is something to sync or to receive.
 //!
 //! Every other method blocks: it waits for the network, and one that takes a password also
 //! runs Argon2id, about half a second and 256 MiB each time. `rolltop-ffi` runs them on
@@ -20,11 +21,11 @@
 //! called again. The server has no way to replace a recovery key, so the user must have
 //! it before the account exists. That is why sign-up has two steps.
 
-mod letters;
+pub mod letters;
 mod live;
 pub mod lock;
 mod password;
-mod sync;
+pub mod sync;
 mod tls;
 mod transport;
 
@@ -350,6 +351,18 @@ impl Client {
         body: &impl serde::Serialize,
     ) -> Result<A> {
         self.0.post(path, None, body)
+    }
+}
+
+/// The real server, with the session of a signed-in account.
+pub struct SignedInServer<'a> {
+    pub client: &'a Client,
+    pub session: &'a Session,
+}
+
+impl SignedInServer<'_> {
+    fn token(&self) -> Option<&SessionToken> {
+        Some(&self.session.token)
     }
 }
 

@@ -11,9 +11,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rolltop_client::Error as ClientError;
-use rolltop_sync::{Changes, Error, Report, Server, SharedVault, sync};
+use rolltop_sync::{Changes, Error, Report, Server, sync};
 use rolltop_vault::uuid::{Builder, Uuid};
-use rolltop_vault::{Entry, Kind, Note, Vault, VaultKey};
+use rolltop_vault::{Entry, Kind, Note, SharedVault, Vault, VaultKey};
 use rolltop_wire::ApiError;
 use rolltop_wire::account::AccountId;
 use rolltop_wire::vault::{
