@@ -2320,7 +2320,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-client"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "futures-executor",
  "rand 0.10.5",
@@ -2341,7 +2341,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-crypto"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "bip39",
  "chacha20poly1305",
@@ -2353,7 +2353,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-ffi"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "futures-channel",
  "futures-executor",
@@ -2373,7 +2373,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-letters"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "rolltop-client",
  "rolltop-crypto",
@@ -2390,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-protocol"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "async-trait",
  "base64",
@@ -2405,7 +2405,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-sync"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "futures-executor",
  "rolltop-client",
@@ -2418,7 +2418,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-vault"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "base64",
  "rolltop-crypto",
@@ -2435,7 +2435,7 @@ dependencies = [
 
 [[package]]
 name = "rolltop-wire"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "argon2",
  "base64",
@@ -3183,7 +3183,7 @@ dependencies = [
 
 [[package]]
 name = "uniffi-bindgen"
-version = "0.1.0"
+version = "0.1.2"
 dependencies = [
  "uniffi",
 ]
