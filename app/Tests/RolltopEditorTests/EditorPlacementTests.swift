@@ -97,4 +97,56 @@ import Testing
         let edges = try column(of: view)
         #expect(abs((edges.left + edges.right) / 2 - 650) <= 1)
     }
+
+    /// While the sidebar slides, only `movingX` changes. The text and its scroll bar follow it.
+    @Test(arguments: [1200, 700] as [CGFloat])
+    func followsTheSidebarWithoutLayingOutAgain(width: CGFloat) throws {
+        let view = try show(placement(sidebar: 200, window: width, centered: false))
+        let shown = try column(of: view)
+        view.scroll(NSPoint(x: 0, y: 150))
+
+        var hidden = placement(sidebar: 0, window: width, centered: false)
+        hidden.hasSidebar = false
+        hidden.movingX = 200
+        _ = try show(hidden)
+        // The lines are as they will be, but begin where they were.
+        #expect(try column(of: view).left == shown.left)
+        let container = try #require(view.textContainer), columnWidth = container.size.width, inset = view.textContainerInset
+        let scrollView = try #require(view.enclosingScrollView)
+        #expect(columnWidth <= width - 48)
+        var last = shown.left
+        for x in stride(from: 150, through: 0, by: -50) as StrideThrough<CGFloat> {
+            hidden.movingX = x
+            _ = try show(hidden)
+            let left = try column(of: view).left
+            #expect(left < last)
+            #expect(left >= x + 24)
+            last = left
+            #expect(container.size.width == columnWidth)
+            #expect(view.textContainerInset == inset)
+            if let scroller = scrollView.verticalScroller, !scroller.isHidden {
+                #expect(abs(scroller.convert(scroller.bounds, to: nil).maxX - width) <= 1)
+            }
+        }
+        #expect(try show(placement(sidebar: 0, window: width, centered: false)) === view)
+        #expect(try column(of: view).left == last)
+    }
+
+    /// When the lines get longer or shorter, the line with the cursor stays at its height.
+    @Test func theCursorsLineStaysWhenTheTextWrapsAnew() throws {
+        let view = try show(placement(sidebar: 200, window: 700, centered: false))
+        view.setSelectedRange(NSRange(location: 2000, length: 5))
+        view.scrollRangeToVisible(view.selectedRange())
+        window.contentView?.layoutSubtreeIfNeeded()
+        func height() throws -> CGFloat { try #require(view.lineFrame(at: 2000)).minY - view.visibleRect.minY }
+        let before = try height(), lines = try lineLengths(of: view)
+        for hasSidebar in [false, true] {
+            var new = placement(sidebar: hasSidebar ? 200 : 0, window: 700, centered: false)
+            new.hasSidebar = hasSidebar
+            _ = try show(new)
+            #expect(abs(try height() - before) <= 1)
+            #expect(try lineLengths(of: view) == lines || !hasSidebar)
+            #expect(view.selectedRange() == NSRange(location: 2000, length: 5))
+        }
+    }
 }

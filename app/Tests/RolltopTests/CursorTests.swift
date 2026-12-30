@@ -9,7 +9,7 @@ import Testing
     private func open(_ text: String, _ style: EditorStyle) async throws -> (KeyWindow, MarkdownTextView) {
         let textView = MarkdownTextView(usingTextLayoutManager: true)
         textView.configure(style: style)
-        let scrollView = NSScrollView()
+        let scrollView = EditorScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.documentView = textView
         textView.markdown = text

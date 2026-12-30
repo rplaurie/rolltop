@@ -108,6 +108,8 @@ private struct EdgeHandle: NSViewRepresentable {
 struct SidebarToggle: View {
     let isShown: Bool
     let sidebarWidth: CGFloat
+    /// How long the sidebar takes to slide, or 0.
+    let duration: TimeInterval
     let toggle: () -> Void
     /// Where this begins in the window: after the window's buttons, which aren't there in
     /// full screen.
@@ -119,22 +121,46 @@ struct SidebarToggle: View {
         }
         .help(isShown ? "Hide the sidebar (⌃⌘S)" : "Show the sidebar (⌃⌘S)")
         .frame(minWidth: isShown ? max(sidebarWidth - start, 0) : nil, alignment: .trailing)
-        .background(WindowPosition { start = $0 })
+        .background(ToolbarPlace(isSidebarShown: isShown, duration: duration) { start = $0 })
     }
 }
 
-/// Reports how far a view is from the window's left edge.
-private struct WindowPosition: NSViewRepresentable {
+/// Reports how far a button in the toolbar is from the window's left edge. When the sidebar shows
+/// or hides, it fades the toolbar to its new state.
+private struct ToolbarPlace: NSViewRepresentable {
+    let isSidebarShown: Bool
+    let duration: TimeInterval
     let report: (CGFloat) -> Void
 
-    func makeNSView(context: Context) -> PositionView { PositionView() }
+    func makeNSView(context: Context) -> PlaceView { PlaceView(isSidebarShown: isSidebarShown) }
 
-    func updateNSView(_ view: PositionView, context: Context) { view.report = report }
+    func updateNSView(_ view: PlaceView, context: Context) {
+        view.report = report
+        guard view.isSidebarShown != isSidebarShown else { return }
+        view.isSidebarShown = isSidebarShown
+        view.fadeToolbar(duration: duration)
+    }
 
-    final class PositionView: NSView {
+    final class PlaceView: NSView {
+        var isSidebarShown: Bool
         var report: (CGFloat) -> Void = { _ in }
         private var reported: CGFloat?
         private var observers: [any NSObjectProtocol] = []
+
+        init(isSidebarShown: Bool) {
+            self.isSidebarShown = isSidebarShown
+            super.init(frame: .zero)
+        }
+
+        @available(*, unavailable)
+        required init?(coder: NSCoder) { fatalError("Not used") }
+
+        /// The toolbar gives its items their new places at once, soon after this. They fade over
+        /// to there, because the glass behind them wouldn't slide along.
+        func fadeToolbar(duration: TimeInterval) {
+            let toolbar = sequence(first: self, next: \.superview).first { $0.className == "NSToolbarView" }
+            toolbar?.fadeToChanges(duration: duration)
+        }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()

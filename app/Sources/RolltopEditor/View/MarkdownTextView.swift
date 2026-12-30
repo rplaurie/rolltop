@@ -354,24 +354,25 @@ open class MarkdownTextView: NSTextView {
         super.layout()
     }
 
-    /// The width of the text column: about `columnWidth` characters, if they fit.
-    private func columnWidth(in width: CGFloat) -> CGFloat {
+    /// The width of the text column: about `columnWidth` characters, if they fit in `wrappingWidth`
+    /// or else in `width`.
+    func columnWidth(in width: CGFloat, wrappingIn wrappingWidth: CGFloat?) -> CGFloat {
         let style = editorStyle
         let column = style.textWidth + 2 * (textContainer?.lineFragmentPadding ?? 0)
         return max(0, min(column, (wrappingWidth ?? width) - 2 * style.minimumHorizontalInset)).rounded(.down)
     }
 
     /// The space left of the text column when it's centred in `width`.
-    func columnInset(in width: CGFloat) -> CGFloat {
-        max(0, ((width - columnWidth(in: width)) / 2).rounded(.down))
+    func columnInset(in width: CGFloat, wrappingIn wrappingWidth: CGFloat?) -> CGFloat {
+        max(0, ((width - columnWidth(in: width, wrappingIn: wrappingWidth)) / 2).rounded(.down))
     }
 
     /// Centres the text column. A scroll bar that takes up space doesn't move it.
     private func updateColumn() {
         let width = enclosingScrollView?.frame.width ?? bounds.width
-        let column = columnWidth(in: width)
+        let column = columnWidth(in: width, wrappingIn: wrappingWidth)
         if let textContainer, textContainer.size.width != column { textContainer.size.width = column }
-        let inset = NSSize(width: columnInset(in: width), height: editorStyle.verticalInset)
+        let inset = NSSize(width: columnInset(in: width, wrappingIn: wrappingWidth), height: editorStyle.verticalInset)
         if textContainerInset != inset { textContainerInset = inset }
     }
 

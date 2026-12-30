@@ -523,6 +523,33 @@ struct PerformanceTests {
             try await app.measure("resize the window, \(place)", limit: 45) { app.resize(width: 1000 - CGFloat($0) * 20) }
         }
     }
+
+    /// In a narrow window, the lines get longer when the sidebar hides, and all text wraps anew.
+    @Test func hidingTheSidebarNextToALongNote() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let sidebar = app.model.sidebar
+        app.model.openNote(app.sample.longNote)
+        try await app.settle()
+        let editor = try app.editor(), end = editor.string.utf16.count - 10
+        for (width, window) in [(1100, "wide"), (760, "narrow")] {
+            app.resize(width: CGFloat(width))
+            for (place, character) in [("start", 50), ("end", end)] {
+                try app.moveCursor(to: character)
+                try await app.settle()
+                for (name, isShown) in [("hide", false), ("show", true)] {
+                    try await app.measure("\(name) the sidebar, \(window), \(place)", limit: 150, runs: 6, before: { _ in
+                        sidebar.isShown = !isShown
+                    }) { _ in sidebar.isShown = isShown }
+                }
+                try await app.measureFrames("slide the sidebar, \(window), \(place)", limit: 150) { frames in
+                    for isShown in [false, true] {
+                        try await frames.step(lasting: .milliseconds(500)) { sidebar.isShown = isShown }
+                    }
+                }
+            }
+        }
+    }
 }
 
 // MARK: Measuring

@@ -11,8 +11,8 @@ struct MainWindow: View {
     let focusMode: FocusMode
     var syncStatus: SyncStatusView?
     var letters: LetterParts?
-    /// Where the main pane is in the window.
-    @State private var pane = CGRect.zero
+    /// Where both panes are in the window.
+    @State private var panesFrame = CGRect.zero
     @State private var windowWidth: CGFloat = 0
     @State private var controller = MarkdownEditorController()
     /// For the letter that the user is writing.
@@ -27,6 +27,11 @@ struct MainWindow: View {
 
     /// How long focus mode takes to start and end.
     private var focusDuration: TimeInterval { reduceMotion ? 0 : 0.3 }
+
+    /// How long the sidebar takes to slide, and the main pane to fade to something else.
+    private var transitionDuration: TimeInterval { reduceMotion ? 0 : 0.2 }
+
+    private var sidebarAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: transitionDuration) }
 
     private static let leastPaneWidth: CGFloat = 380
 
@@ -44,6 +49,16 @@ struct MainWindow: View {
     }
 
     private var sidebarWidth: CGFloat { min(model.sidebar.width, sidebarLimit) }
+
+    /// Where the main pane is in the window, or on its way to while the sidebar slides. It
+    /// isn't measured, because that would come after the change that starts the slide.
+    private var pane: CGRect {
+        guard panesFrame.width > 0 else { return .zero }
+        var pane = panesFrame
+        if model.sidebar.isShown { pane.origin.x += sidebarWidth + SidebarColumn<EmptyView>.lineWidth }
+        pane.size.width = max(panesFrame.maxX - pane.minX, Self.leastPaneWidth)
+        return pane
+    }
 
     var body: some View {
         content
@@ -125,6 +140,7 @@ struct MainWindow: View {
             .toolbar(removing: .title)
             .background(WindowCloseGuard { saveBeforeClosing(model) && letters.map { saveBeforeClosing($0.composer) } ?? true })
             .toolbarBackground(.hidden, for: .windowToolbar)
+            .background(PaneFade(content: PaneContent(model), duration: transitionDuration))
             .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
             .overlay { openNote }
             .overlay(alignment: .trailing) { letter }
@@ -163,12 +179,12 @@ struct MainWindow: View {
                 .accessibilityHidden(model.isListCovered)
                 .frame(minWidth: Self.leastPaneWidth, maxWidth: .infinity, minHeight: 360, maxHeight: .infinity)
                 .background(Color(nsColor: Palette.paper))
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { pane = $0 }
         }
         // The window can be narrower than what the sidebar's width would leave room for.
         // The sidebar gives way then.
         .frame(minWidth: leastWidth, maxWidth: .infinity, alignment: .leading)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.sidebar.isShown)
+        .animation(sidebarAnimation, value: model.sidebar.isShown)
+        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { panesFrame = $0 }
         .overlay(alignment: .leading) {
             SidebarEdge(
                 sidebar: model.sidebar, width: sidebarWidth, limit: sidebarLimit,
@@ -213,17 +229,19 @@ struct MainWindow: View {
                         isCentered: focusMode.isOn,
                         // While the sidebar shows in focus mode, it goes over the text.
                         coversWindow: focusMode.hidesChrome,
+                        hasSidebar: model.sidebar.isShown,
                         duration: focusDuration
                     )
-                    EditorPane(
-                        model: model,
-                        noteID: noteID,
-                        controller: controller,
-                        style: settings.editorStyle,
-                        placement: placement
-                    )
-                    .frame(width: placement.width, height: pane.height)
-                    .offset(x: placement.x, y: pane.minY)
+                    PlacedEditor(placement: placement, y: pane.minY, height: pane.height) {
+                        EditorPane(
+                            model: model,
+                            noteID: noteID,
+                            controller: controller,
+                            style: settings.editorStyle,
+                            placement: $0
+                        )
+                    }
+                    .animation(sidebarAnimation, value: model.sidebar.isShown)
                     .opacity(model.isWritingLetter ? 0 : 1)
                     .disabled(model.isWritingLetter)
                     .accessibilityHidden(model.isWritingLetter)
@@ -256,7 +274,9 @@ struct MainWindow: View {
 
     private var sidebarToggle: some ToolbarContent {
         ToolbarItem(placement: .navigation) {
-            SidebarToggle(isShown: model.sidebar.isShown, sidebarWidth: sidebarWidth) { model.sidebar.isShown.toggle() }
+            SidebarToggle(isShown: model.sidebar.isShown, sidebarWidth: sidebarWidth, duration: transitionDuration) {
+                model.sidebar.isShown.toggle()
+            }
         }
     }
 
@@ -364,6 +384,26 @@ struct MainWindow: View {
             }
             .help("New note (⌘N)")
         }
+    }
+}
+
+/// Puts the editor where its placement says. SwiftUI calls this for each frame while the sidebar
+/// slides, with `movingX` on its way, so that the text moves with the sidebar.
+private struct PlacedEditor<Content: View>: View, Animatable {
+    var placement: EditorPlacement
+    let y: CGFloat
+    let height: CGFloat
+    let content: (EditorPlacement) -> Content
+
+    nonisolated var animatableData: CGFloat {
+        get { placement.movingX }
+        set { placement.movingX = newValue }
+    }
+
+    var body: some View {
+        content(placement)
+            .frame(width: placement.width, height: height)
+            .offset(x: placement.x, y: y)
     }
 }
 

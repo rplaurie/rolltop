@@ -102,7 +102,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         textView.hasTitle = hasTitle
         textView.isEditable = isEditable
         textView.spellingChecks.spelling = context.environment.spelling
-        let scrollView = NSScrollView()
+        let scrollView = EditorScrollView()
         scrollView.hasVerticalScroller = true
         scrollView.autohidesScrollers = true
         scrollView.drawsBackground = false
