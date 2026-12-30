@@ -3,6 +3,27 @@ import RolltopCore
 @testable import RolltopNotes
 import Synchronization
 
+/// `MAX_NOTE_BYTES` in rolltop-vault.
+let maxNoteBytes = 1 << 20
+
+/// Who wrote or got all letters of a `TestVault`.
+let lettersContact = UUID()
+
+extension Vault {
+    func entry(id: UUID) throws -> Entry {
+        guard let entry = try entries().first(where: { $0.id == id }) else { throw VaultError.NotFound(id: id) }
+        return entry
+    }
+
+    /// The notes and folders that aren't in a folder.
+    func topLevel() throws -> [Entry] { try entries().filter { $0.parentId == nil } }
+
+    /// Replaces a note's text with what another Mac has written.
+    func replace(_ id: UUID, with body: String) throws {
+        _ = try saveNote(id: id, loadedBody: note(id: id).body, title: NoteTitle.title(of: body), body: body)
+    }
+}
+
 /// A real vault that counts note updates and can be told to fail. Its letters and contacts are
 /// made up, because only an exchange can put real ones into a vault.
 final class TestVault: VaultProtocol, @unchecked Sendable {
@@ -39,13 +60,6 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
 
     private func didRead(_ part: String) { reads.withLock { $0.append(part) } }
 
-    func updateNote(id: UUID, title: String, body: String) throws -> Note {
-        if let updateError { throw updateError }
-        updates += 1
-        editedAt[id] = nil
-        return try vault.updateNote(id: id, title: title, body: body)
-    }
-
     func saveNote(id: UUID, loadedBody: String, title: String, body: String) throws -> SavedNote {
         if let updateError { throw updateError }
         updates += 1
@@ -64,11 +78,9 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         didRead("entries")
         return try vault.entries().map(dated)
     }
-    func children(parentId: UUID?) throws -> [Entry] { try vault.children(parentId: parentId).map(dated) }
     func createFolder(parentId: UUID?, title: String) throws -> Entry { try vault.createFolder(parentId: parentId, title: title) }
     func createNote(parentId: UUID?, title: String, body: String) throws -> Note { try vault.createNote(parentId: parentId, title: title, body: body) }
     func entry(id: UUID) throws -> Entry { try vault.entry(id: id) }
-    func maxNoteBytes() -> UInt64 { vault.maxNoteBytes() }
     func moveEntry(id: UUID, parentId: UUID?) throws -> Entry {
         if let moveError { throw moveError }
         return try vault.moveEntry(id: id, parentId: parentId)
@@ -128,9 +140,9 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     }
     func answerTo(letter: UUID) throws -> LetterAnswer {
         let entry = try self.letter(id: letter).entry
-        return LetterAnswer(letter: letter, contact: entry.contact, name: entry.name, accountId: "AAAAAAAAAAAAAAAAAAAAAA")
+        return LetterAnswer(letter: letter, contact: lettersContact, name: entry.name, accountId: "AAAAAAAAAAAAAAAAAAAAAA")
     }
-    func saveDraft(id: UUID?, loadedBody: String, title: String, body: String, answers: LetterAnswer?) throws -> SavedDraft {
+    func saveDraft(id: UUID?, loadedBody: String, title: String, body: String, answers: LetterAnswer?) throws -> Draft {
         if let updateError { throw updateError }
         updates += 1
         return try vault.saveDraft(id: id, loadedBody: loadedBody, title: title, body: body, answers: answers)

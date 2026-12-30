@@ -274,7 +274,7 @@ import Testing
         client.error = .WrongPassword
         await submit()
         #expect(flow.failure == "The current password is wrong.")
-        client.error = .PasswordTooShort(min: 10, actual: 3)
+        client.error = .PasswordTooShort(min: 10)
         await submit()
         #expect(flow.failedField == .newPassword)
         #expect(flow.failure == "The new password needs at least 10 characters.")

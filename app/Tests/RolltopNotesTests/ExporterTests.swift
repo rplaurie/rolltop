@@ -206,7 +206,7 @@ import Testing
     @Test func drafts() throws {
         let answer = LetterAnswer(letter: UUID(), contact: nil, name: "Ben", accountId: "AAAAAAAAAAAAAAAAAAAAAA")
         _ = try vault.vault.saveDraft(id: nil, loadedBody: "", title: "Re: Hello", body: "# Re: Hello", answers: answer)
-        let moved = try vault.vault.saveDraft(id: nil, loadedBody: "", title: "", body: "Ben", answers: nil).draft.entry.id
+        let moved = try vault.vault.saveDraft(id: nil, loadedBody: "", title: "", body: "Ben", answers: nil).entry.id
         #expect(try export() == ExportSummary(letters: 2))
         var folder = try unpack()
         #expect(try paths(in: folder) == ["Notes/", "Drafts/", "Drafts/Letter without a title.md", "Drafts/Re- Hello.md"])

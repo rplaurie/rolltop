@@ -74,13 +74,13 @@ public enum AccountFailure: Error, Equatable {
 
     private static func message(for error: AccountError) -> String {
         switch error {
-        case .TooShort(let field, let min, _):
+        case .TooShort(let field, let min):
             "The \(name(of: field)) needs at least \(min) characters, not counting spaces."
-        case .TooLong(let field, let max, _):
+        case .TooLong(let field, let max):
             "The \(name(of: field)) can have at most \(max) characters, not counting spaces."
-        case .UnsupportedCharacter(let field, _):
+        case .UnsupportedCharacter(let field):
             "The \(name(of: field)) has a character that can’t be used."
-        case .PasswordTooShort(let min, _):
+        case .PasswordTooShort(let min):
             "The new password needs at least \(min) characters."
         case .RecoveryKeyWordCount(let count):
             "A recovery key has 24 words. This has \(count)."

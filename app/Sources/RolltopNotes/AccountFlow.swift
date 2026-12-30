@@ -402,7 +402,7 @@ public final class AccountFlow {
     private func field(of failure: AccountFailure) -> Field? {
         guard case .account(let error) = failure else { return nil }
         switch error {
-        case .TooShort(let field, _, _), .TooLong(let field, _, _), .UnsupportedCharacter(let field, _):
+        case .TooShort(let field, _), .TooLong(let field, _), .UnsupportedCharacter(let field):
             return field == .name ? .name : .address
         case .PasswordTooShort: return .newPassword
         case .RecoveryKeyWordCount, .RecoveryKeyUnknownWord, .RecoveryKeyMistyped, .WrongRecoveryKey: return .recoveryKey

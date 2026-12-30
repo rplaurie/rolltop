@@ -153,7 +153,7 @@ impl Mac {
     fn new(client: Arc<AccountClient>, session: AccountSession, key: Vec<u8>) -> Self {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("vault").to_string_lossy().into_owned();
-        let vault = Vault::open(path, key).unwrap();
+        let vault = Vault::open(path, key, None).unwrap();
         let letters = Letters::new(client.clone(), vault.clone(), session.clone()).unwrap();
         Self {
             client,
@@ -211,6 +211,12 @@ impl Mac {
     fn note(&self, title: &str, body: &str) -> Uuid {
         let note = self.vault.create_note(None, title.into(), body.into());
         note.unwrap().id
+    }
+
+    /// Replaces a note's text, whatever it is.
+    fn edit(&self, note: Uuid, title: &str, body: &str) {
+        let saved = (self.vault).save_note(note, self.body(note), title.into(), body.into());
+        assert_eq!(saved.unwrap().conflict_copy, None);
     }
 
     fn body(&self, note: Uuid) -> String {
@@ -381,7 +387,7 @@ fn nothing_written_can_be_read_outside_the_macs() {
     ada2.exchange();
     ada2.sync();
     assert_eq!(ada2.body(note.id), "body-marker-hollyhock");
-    let place = ada2.vault.entry(note.id).unwrap().parent_id;
+    let place = ada2.vault.note(note.id).unwrap().parent_id;
     assert_eq!(place, Some(inner.id));
     let entries = |mac: &Mac| {
         let mut entries = mac.vault.entries().unwrap();
@@ -444,9 +450,7 @@ fn a_record_that_the_server_changed_is_not_accepted() {
     ada.sync();
     ada2.sync();
     ada.note("two", "another text");
-    ada.vault
-        .update_note(note, "one".into(), "a new text".into())
-        .unwrap();
+    ada.edit(note, "one", "a new text");
     ada.sync();
 
     // One bit of the last byte, which is part of the tag.
@@ -520,10 +524,7 @@ fn a_full_vault_is_only_its_owners_problem() {
     assert_eq!(ada2.notes().len(), 6);
     let stored = ada2.vault.recent_notes(u32::MAX);
     let (short, deleted) = (stored[0].id, &stored[1..4]);
-    let title = stored[0].title.clone();
-    ada2.vault
-        .update_note(short, title, "short".into())
-        .unwrap();
+    ada2.edit(short, &stored[0].title, "short");
     for note in deleted {
         ada2.vault.delete(note.id).unwrap();
     }
@@ -557,9 +558,7 @@ fn racing_macs_agree() {
             for (mac, name, network) in [(&a, "a", &networks[0]), (&b, "b", &networks[1])] {
                 let barrier = &barrier;
                 scope.spawn(move || {
-                    let text = format!("{round} {name}");
-                    let changed = mac.vault.update_note(note, "note".into(), text);
-                    changed.unwrap();
+                    mac.edit(note, "note", &format!("{round} {name}"));
                     network.answers_to_lose.store(round % 3, Ordering::SeqCst);
                     barrier.wait();
                     while let Err(error) = mac.try_sync() {
@@ -620,17 +619,25 @@ fn a_new_server_vault_gets_everything_from_two_macs() {
     // Not only what was there: each Mac also has something that no server knew.
     let new_a = a.note("new a", "x");
     let new_b = b.note("new b", "x");
-    let report = a.sync();
-    assert!(report.server_went_back);
-    assert!(b.sync().server_went_back);
+    let number = |query: &str| a.server_vault(query)[0][0].as_u64().unwrap();
+    // The first Mac puts back all that it has, and the second one adds what it had alone.
+    a.sync();
+    let put_back = number("SELECT count(*) FROM records WHERE deleted = 0");
+    assert_eq!(put_back, a.vault.entries().unwrap().len() as u64);
+    b.sync();
+    let all = number("SELECT count(*) FROM records WHERE deleted = 0");
+    assert_eq!(all, put_back + 1);
+    // They do that only once.
+    let last = number("SELECT last_seq FROM vault");
     for mac in [&a, &b] {
-        assert!(!mac.sync().server_went_back);
+        mac.sync();
     }
+    assert_eq!(number("SELECT last_seq FROM vault"), last);
     assert_eq!(a.notes(), b.notes());
     assert_eq!(a.notes().len(), before.len() + 2);
     assert!(before.iter().all(|note| a.notes().contains(note)));
     assert_eq!((a.body(new_b), b.body(new_a)), ("x".into(), "x".into()));
-    assert_eq!(b.vault.entry(inner).unwrap().parent_id, Some(folder));
+    assert_eq!(b.vault.note(inner).unwrap().parent_id, Some(folder));
     assert!(b.vault.note(deleted).is_err());
     // A new Mac gets the same.
     let c = Mac::signed_in("Vaults Lost", url.clone());

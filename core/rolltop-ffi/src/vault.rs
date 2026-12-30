@@ -7,8 +7,8 @@ use std::ops::{Deref, DerefMut};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::SystemTime;
 
-use rolltop_vault as core;
 use rolltop_vault::uuid::Uuid;
+use rolltop_vault::{self as core, Entry, Kind as EntryKind, Note, SavedNote};
 use zeroize::Zeroize;
 
 uniffi::custom_type!(Uuid, String, {
@@ -21,8 +21,8 @@ uniffi::custom_type!(Uuid, String, {
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum VaultError {
     /// The key passed to `open` isn't 32 bytes.
-    #[error("the vault key must be 32 bytes, got {length}")]
-    InvalidKey { length: u32 },
+    #[error("the vault key must be 32 bytes")]
+    InvalidKey,
     /// The key doesn't open this vault.
     #[error("the key doesn't open this vault")]
     WrongKey,
@@ -76,14 +76,17 @@ impl From<core::VaultError> for VaultError {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+// `uniffi::remote` exports a type of another crate as it is, and drops the copy of its definition
+// here. The build fails if a field is missing or has another type.
+
+#[uniffi::remote(Enum)]
 pub enum EntryKind {
     Note,
     Folder,
 }
 
 /// A note or folder without the note body: a sidebar row or search hit.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct Entry {
     pub id: Uuid,
     pub kind: EntryKind,
@@ -105,7 +108,7 @@ pub struct Entry {
 }
 
 /// A note with its Markdown body.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct Note {
     pub id: Uuid,
     pub parent_id: Option<Uuid>,
@@ -122,48 +125,11 @@ pub struct Note {
 }
 
 /// What `save_note` did.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct SavedNote {
     pub note: Note,
     /// The conflict copy that keeps the text a sync had put into the note meanwhile.
     pub conflict_copy: Option<Uuid>,
-}
-
-impl From<core::Entry> for Entry {
-    fn from(e: core::Entry) -> Self {
-        Self {
-            id: e.id,
-            kind: match e.kind {
-                core::Kind::Note => EntryKind::Note,
-                core::Kind::Folder => EntryKind::Folder,
-            },
-            parent_id: e.parent_id,
-            title: e.title,
-            version: e.version,
-            created_at: e.created_at,
-            edited_at: e.edited_at,
-            conflict_of: e.conflict_of,
-        }
-    }
-}
-
-impl From<core::Note> for Note {
-    fn from(n: core::Note) -> Self {
-        Self {
-            id: n.id,
-            parent_id: n.parent_id,
-            title: n.title,
-            body: n.body,
-            version: n.version,
-            created_at: n.created_at,
-            edited_at: n.edited_at,
-            conflict_of: n.conflict_of,
-        }
-    }
-}
-
-fn entries(list: Vec<core::Entry>) -> Vec<Entry> {
-    list.into_iter().map(Entry::from).collect()
 }
 
 /// Reads the Markdown of notes and letters for lists. Can be called on any thread, and with the
@@ -235,35 +201,32 @@ impl Vault {
 
 /// Reads a vault key from Swift and wipes the copy.
 pub(crate) fn vault_key(mut key: Vec<u8>) -> Result<core::VaultKey, VaultError> {
-    let length = u32::try_from(key.len()).unwrap_or(u32::MAX);
     let parsed = core::VaultKey::from_slice(&key);
     key.zeroize();
-    parsed.map_err(|_| VaultError::InvalidKey { length })
+    parsed.map_err(|_| VaultError::InvalidKey)
 }
 
 #[uniffi::export]
 impl Vault {
     /// Opens the vault file at `path`, creating it if it doesn't exist. `key` is
     /// the 32-byte vault key; this function wipes its copy after use.
-    #[uniffi::constructor]
-    pub fn open(path: String, key: Vec<u8>) -> Result<Arc<Self>, VaultError> {
-        let vault = core::Vault::open(path, vault_key(key)?)?;
-        Ok(Arc::new(Self {
-            inner: Mutex::new(Some(vault)),
-        }))
-    }
-
-    /// Does the same, and shows titles that an older version of the app stored with Markdown
-    /// marks as `titles` reads them from the text. What is stored stays as it is. Letters without
-    /// a title get a preview.
-    #[uniffi::constructor]
-    pub fn open_reading_titles(
+    ///
+    /// Titles that an older version of the app stored with Markdown marks show as `titles` reads
+    /// them from the text. What is stored stays as it is. Letters without a title get a preview.
+    /// Only tests leave out `titles`: then titles show as they are stored, without previews.
+    #[uniffi::constructor(default(titles = None))]
+    pub fn open(
         path: String,
         key: Vec<u8>,
-        titles: Arc<dyn TitleReader>,
+        titles: Option<Arc<dyn TitleReader>>,
     ) -> Result<Arc<Self>, VaultError> {
-        let titles = Arc::new(ForeignReader(titles));
-        let vault = core::Vault::open_reading_titles(path, vault_key(key)?, titles)?;
+        let key = vault_key(key)?;
+        let vault = match titles {
+            Some(titles) => {
+                core::Vault::open_reading_titles(path, key, Arc::new(ForeignReader(titles)))?
+            }
+            None => core::Vault::open(path, key)?,
+        };
         Ok(Arc::new(Self {
             inner: Mutex::new(Some(vault)),
         }))
@@ -286,18 +249,13 @@ impl Vault {
         *self.lock_any() = None;
     }
 
-    /// Most bytes of UTF-8 a note's title and body may hold together (1 MiB).
-    pub fn max_note_bytes(&self) -> u64 {
-        core::MAX_NOTE_BYTES as u64
-    }
-
     /// Creates a folder inside `parent_id`, or at the top level if nil.
     pub fn create_folder(
         &self,
         parent_id: Option<Uuid>,
         title: String,
     ) -> Result<Entry, VaultError> {
-        Ok(self.lock()?.create_folder(parent_id, &title)?.into())
+        Ok(self.lock()?.create_folder(parent_id, &title)?)
     }
 
     /// Creates a note inside `parent_id`, or at the top level if nil.
@@ -307,17 +265,12 @@ impl Vault {
         title: String,
         body: String,
     ) -> Result<Note, VaultError> {
-        Ok(self.lock()?.create_note(parent_id, &title, &body)?.into())
-    }
-
-    /// Returns a note or folder without the note body.
-    pub fn entry(&self, id: Uuid) -> Result<Entry, VaultError> {
-        Ok(self.lock()?.get_entry(id)?.into())
+        Ok(self.lock()?.create_note(parent_id, &title, &body)?)
     }
 
     /// Reads a note with its body.
     pub fn note(&self, id: Uuid) -> Result<Note, VaultError> {
-        Ok(self.lock()?.get_note(id)?.into())
+        Ok(self.lock()?.get_note(id)?)
     }
 
     /// Saves what the user typed into a note, whose body was `loaded_body` when the
@@ -331,27 +284,17 @@ impl Vault {
         title: String,
         body: String,
     ) -> Result<SavedNote, VaultError> {
-        let saved = (self.lock()?).save_note(id, &loaded_body, &title, &body)?;
-        Ok(SavedNote {
-            note: saved.note.into(),
-            conflict_copy: saved.conflict_copy,
-        })
-    }
-
-    /// Replaces a note's title and body, whatever they are by now. An editor uses
-    /// `save_note`. The edited date changes only if one of them does.
-    pub fn update_note(&self, id: Uuid, title: String, body: String) -> Result<Note, VaultError> {
-        Ok(self.lock()?.update_note(id, &title, &body)?.into())
+        Ok((self.lock()?).save_note(id, &loaded_body, &title, &body)?)
     }
 
     pub fn rename_folder(&self, id: Uuid, title: String) -> Result<Entry, VaultError> {
-        Ok(self.lock()?.rename_folder(id, &title)?.into())
+        Ok(self.lock()?.rename_folder(id, &title)?)
     }
 
     /// Moves a note or folder into `parent_id`, or to the top level if nil.
     /// Throws `Cycle` if a folder would end up inside itself.
     pub fn move_entry(&self, id: Uuid, parent_id: Option<Uuid>) -> Result<Entry, VaultError> {
-        Ok(self.lock()?.move_entry(id, parent_id)?.into())
+        Ok(self.lock()?.move_entry(id, parent_id)?)
     }
 
     /// Deletes a note, or a folder with everything inside it.
@@ -359,31 +302,23 @@ impl Vault {
         Ok(self.lock()?.delete(id)?)
     }
 
-    /// The notes and folders directly inside `parent_id`, or at the top level if
-    /// nil: folders first, then by title.
-    pub fn children(&self, parent_id: Option<Uuid>) -> Result<Vec<Entry>, VaultError> {
-        Ok(entries(self.lock()?.list_children(parent_id)?))
-    }
-
-    /// Every note and folder, in no particular order. Unlike several calls of `children`,
-    /// this can't mix the states before and after a sync's changes.
+    /// Every note and folder, in no particular order. All in one call, so this can't mix the
+    /// states before and after a sync's changes.
     pub fn entries(&self) -> Result<Vec<Entry>, VaultError> {
-        Ok(entries(self.lock()?.entries()))
+        Ok(self.lock()?.entries())
     }
 
     /// The `limit` most recently edited notes across all folders, newest first.
     /// Notes without an edited date come last, by title.
     pub fn recent_notes(&self, limit: u32) -> Vec<Entry> {
-        self.lock().map_or(Vec::new(), |vault| {
-            entries(vault.recent_notes(limit as usize))
-        })
+        self.lock()
+            .map_or(Vec::new(), |vault| vault.recent_notes(limit as usize))
     }
 
     /// Full-text search over titles and bodies. Every query word must match the
     /// start of a word; best title matches first.
     pub fn search(&self, query: String) -> Vec<Entry> {
-        self.lock()
-            .map_or(Vec::new(), |vault| entries(vault.search(&query)))
+        self.lock().map_or(Vec::new(), |vault| vault.search(&query))
     }
 
     /// The words that the user taught the spelling checker, sorted. They stay on this Mac.
@@ -414,20 +349,23 @@ mod tests {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("v.sqlite").to_string_lossy().into_owned();
         assert!(matches!(
-            Vault::open(path.clone(), vec![0; 16]),
-            Err(VaultError::InvalidKey { length: 16 })
+            Vault::open(path.clone(), vec![0; 16], None),
+            Err(VaultError::InvalidKey)
         ));
-        let vault = Vault::open(path.clone(), vec![7; 32]).unwrap();
+        let vault = Vault::open(path.clone(), vec![7; 32], None).unwrap();
         let folder = vault.create_folder(None, "Folder".into()).unwrap();
         let note = vault
             .create_note(Some(folder.id), "Title".into(), "Body".into())
             .unwrap();
+        let entries = vault.entries().unwrap().into_iter();
+        let all: HashSet<_> = entries.map(|e| (e.id, e.kind, e.parent_id)).collect();
         assert_eq!(
-            vault.children(Some(folder.id)).unwrap()[0].kind,
-            EntryKind::Note
+            all,
+            HashSet::from([
+                (folder.id, EntryKind::Folder, None),
+                (note.id, EntryKind::Note, Some(folder.id)),
+            ])
         );
-        let all: HashSet<_> = vault.entries().unwrap().iter().map(|e| e.id).collect();
-        assert_eq!(all, HashSet::from([folder.id, note.id]));
         assert!(matches!(
             vault.move_entry(folder.id, Some(folder.id)),
             Err(VaultError::Cycle { .. })
@@ -435,16 +373,16 @@ mod tests {
         drop(vault);
 
         assert!(matches!(
-            Vault::open(path.clone(), vec![8; 32]),
+            Vault::open(path.clone(), vec![8; 32], None),
             Err(VaultError::WrongKey)
         ));
-        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        let vault = Vault::open(path, vec![7; 32], None).unwrap();
         assert_eq!(vault.note(note.id).unwrap(), note);
         assert_eq!(vault.search("body".into())[0].id, note.id);
         assert!(note.created_at.is_some());
         assert_eq!(note.edited_at, note.created_at);
         let recent = vault.recent_notes(20);
-        assert_eq!(recent, [vault.entry(note.id).unwrap()]);
+        assert_eq!((recent.len(), recent[0].id), (1, note.id));
         assert_eq!(recent[0].edited_at, note.edited_at);
     }
 
@@ -452,11 +390,11 @@ mod tests {
     fn a_changed_key_and_a_closed_vault() {
         let dir = tempfile::TempDir::new().unwrap();
         let path = dir.path().join("v.sqlite").to_string_lossy().into_owned();
-        let vault = Vault::open(path.clone(), vec![7; 32]).unwrap();
+        let vault = Vault::open(path.clone(), vec![7; 32], None).unwrap();
         let note = vault.create_note(None, "T".into(), "B".into()).unwrap();
         assert!(matches!(
             vault.change_key(vec![8; 31]),
-            Err(VaultError::InvalidKey { length: 31 })
+            Err(VaultError::InvalidKey)
         ));
         vault.change_key(vec![8; 32]).unwrap();
         assert_eq!(vault.note(note.id).unwrap(), note);
@@ -473,10 +411,10 @@ mod tests {
         assert!(!dir.path().join("v.sqlite-wal").exists());
 
         assert!(matches!(
-            Vault::open(path.clone(), vec![7; 32]),
+            Vault::open(path.clone(), vec![7; 32], None),
             Err(VaultError::WrongKey)
         ));
-        let vault = Vault::open(path, vec![8; 32]).unwrap();
+        let vault = Vault::open(path, vec![8; 32], None).unwrap();
         assert_eq!(vault.note(note.id).unwrap(), note);
     }
 }

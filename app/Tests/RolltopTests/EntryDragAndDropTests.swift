@@ -2,6 +2,7 @@ import AppKit
 import RolltopCore
 @testable import Rolltop
 @testable import RolltopNotes
+@testable import RolltopTestSupport
 import SwiftUI
 import Testing
 
@@ -117,7 +118,7 @@ import Testing
 
     @Test func movesADraftToAFolderAndToAllNotes() async throws {
         let ids = try (0..<2).map { _ in
-            try vault.saveDraft(id: nil, loadedBody: "", title: "", body: "# \n\nBen", answers: nil).draft.entry.id
+            try vault.saveDraft(id: nil, loadedBody: "", title: "", body: "# \n\nBen", answers: nil).entry.id
         }
         model.mailbox.reloadDrafts()
         model.selectSidebar(.drafts)

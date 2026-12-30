@@ -178,7 +178,7 @@ import Testing
         let id = try vault.add("a")
         let model = makeModel()
         model.openNote(id)
-        let large = String(repeating: "x", count: Int(vault.maxNoteBytes()) + 1)
+        let large = String(repeating: "x", count: maxNoteBytes + 1)
         model.edit(id, text: large)
         #expect(model.move(id, to: folder))
         #expect(model.text == large)
@@ -259,7 +259,7 @@ import Testing
         model.moveToNewFolder(ids[0])
         #expect(model.errorMessage?.contains("disk full") == true)
         #expect(model.folders.map(\.id) == [folder])
-        #expect(try vault.children(parentId: nil).map(\.id) == [folder])
+        #expect(try vault.vault.topLevel().map(\.id) == [folder])
         #expect(model.renamingID == nil)
 
         #expect(try vault.entry(id: ids[0]).parentId == folder)

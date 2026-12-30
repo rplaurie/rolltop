@@ -324,7 +324,7 @@ public struct VaultOpener: Sendable {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            return try Vault.openReadingTitles(path: vaultURL.path, key: key, titles: NoteTitleReader())
+            return try Vault.open(path: vaultURL.path, key: key, titles: NoteTitleReader())
         } catch {
             throw Self.openError(error)
         }

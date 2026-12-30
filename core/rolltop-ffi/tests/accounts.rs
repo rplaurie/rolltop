@@ -215,7 +215,7 @@ fn an_account_carries_the_notes_to_another_mac() {
     let (app, name) = (App::new(), new_name());
 
     // The first Mac has notes before the account, and they stay as they are.
-    let first = Vault::open(path_of("first"), VAULT_KEY.to_vec()).unwrap();
+    let first = Vault::open(path_of("first"), VAULT_KEY.to_vec(), None).unwrap();
     first.create_note(None, "First".into(), "".into()).unwrap();
     first.close();
     let before = std::fs::read(path_of("first")).unwrap();
@@ -224,7 +224,7 @@ fn an_account_carries_the_notes_to_another_mac() {
     assert_eq!(std::fs::read(path_of("first")).unwrap(), before);
 
     // The second has notes of its own. The name and address may be typed differently.
-    let second = Vault::open(path_of("second"), vec![9; 32]).unwrap();
+    let second = Vault::open(path_of("second"), vec![9; 32], None).unwrap();
     second
         .create_note(None, "Second".into(), "".into())
         .unwrap();
@@ -239,8 +239,8 @@ fn an_account_carries_the_notes_to_another_mac() {
     assert_ne!(signed_in.session.token, session.token);
     second.change_key(signed_in.vault_key).unwrap();
     second.close();
-    let second = Vault::open(path_of("second"), VAULT_KEY.to_vec()).unwrap();
-    assert_eq!(second.children(None).unwrap()[0].title, "Second");
+    let second = Vault::open(path_of("second"), VAULT_KEY.to_vec(), None).unwrap();
+    assert_eq!(second.entries().unwrap()[0].title, "Second");
 
     // Signing out ends that session only, and doing it twice is fine.
     app.sign_out(&signed_in.session).unwrap();

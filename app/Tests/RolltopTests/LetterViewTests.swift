@@ -197,7 +197,7 @@ import Testing
 
     /// Without an account too.
     @Test func theKeyboardOpensADraftForWriting() async throws {
-        let id = try #require(mac.app.vault).saveDraft(id: nil, loadedBody: "", title: "", body: "# \n\nBen", answers: nil).draft.entry.id
+        let id = try #require(mac.app.vault).saveDraft(id: nil, loadedBody: "", title: "", body: "# \n\nBen", answers: nil).entry.id
         let drafts = try #require(mac.app.notes)
         drafts.mailbox.reloadDrafts()
         drafts.selectSidebar(.drafts)

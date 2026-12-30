@@ -17,8 +17,7 @@ func report(
     SyncReport(
         status: SyncStatus(waiting: waiting, tooLarge: tooLarge, unreadable: unreadable),
         isStorageFull: isStorageFull,
-        storage: limit.map { AccountStorage(used: $0, limit: $0, limitGrowsInSeconds: seconds, serverIsFull: serverIsFull) },
-        serverWentBack: false
+        storage: limit.map { AccountStorage(used: $0, limit: $0, limitGrowsInSeconds: seconds, serverIsFull: serverIsFull) }
     )
 }
 

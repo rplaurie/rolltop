@@ -349,7 +349,7 @@ public final class LetterComposer {
             guard let vault = app.notes?.vault else { throw VaultError.Closed }
             draft = try vault.saveDraft(
                 id: draft, loadedBody: savedText, title: title, body: text, answers: answers
-            ).draft.entry.id
+            ).entry.id
             savedText = text
             if isDraftGone { isDraftGone = false }
             clearSaveFailure()
@@ -527,8 +527,8 @@ public final class LetterComposer {
 
     private func show(_ error: LettersError) {
         let field: Field? = switch error {
-        case .Recipient(.TooShort(let field, _, _)), .Recipient(.TooLong(let field, _, _)),
-             .Recipient(.UnsupportedCharacter(let field, _)):
+        case .Recipient(.TooShort(let field, _)), .Recipient(.TooLong(let field, _)),
+             .Recipient(.UnsupportedCharacter(let field)):
             field == .name ? .name : .address
         case .ToYourself: recipient == .person ? .name : .recipient
         case .WrongPassword: .password

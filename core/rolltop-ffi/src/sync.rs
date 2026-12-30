@@ -8,8 +8,12 @@ use std::sync::Arc;
 use rolltop_client as client;
 use rolltop_sync as core;
 use rolltop_vault::uuid::Uuid;
-use rolltop_vault::{self as vault, sync::Changes};
+use rolltop_vault::{
+    self as vault,
+    sync::{Changes, SyncStatus},
+};
 use rolltop_wire::account::{AccountId, Session};
+use rolltop_wire::vault::Storage as AccountStorage;
 
 use crate::account::{AccountClient, AccountSession, in_background, token_of};
 use crate::vault::{Vault, VaultError};
@@ -75,12 +79,10 @@ pub struct SyncReport {
     pub is_storage_full: bool,
     /// How many bytes the account stores and may store. Nil if an older server didn't say.
     pub storage: Option<AccountStorage>,
-    /// The server had lost something, and this Mac has put back what it could.
-    pub server_went_back: bool,
 }
 
 /// What a vault and its account's server don't share yet.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct SyncStatus {
     /// How many of this Mac's changes the server doesn't have, whatever the reason.
     pub waiting: u32,
@@ -91,7 +93,7 @@ pub struct SyncStatus {
     pub unreadable: u32,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
+#[uniffi::remote(Record)]
 pub struct AccountStorage {
     pub used: u64,
     pub limit: u64,
@@ -216,13 +218,7 @@ fn run(
             unreadable: report.unreadable,
         },
         is_storage_full: report.is_storage_full,
-        storage: report.storage.map(|storage| AccountStorage {
-            used: storage.used,
-            limit: storage.limit,
-            limit_grows_in_seconds: storage.limit_grows_in_seconds,
-            server_is_full: storage.server_is_full,
-        }),
-        server_went_back: report.server_went_back,
+        storage: report.storage,
     })
 }
 
@@ -235,11 +231,7 @@ impl Vault {
             return Ok(None);
         };
         match self.lock()?.sync_status(&account) {
-            Ok(status) => Ok(Some(SyncStatus {
-                waiting: status.waiting,
-                too_large: status.too_large,
-                unreadable: status.unreadable,
-            })),
+            Ok(status) => Ok(Some(status)),
             Err(vault::VaultError::NotSyncing) => Ok(None),
             Err(error) => Err(error.into()),
         }
@@ -266,7 +258,6 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
-    use crate::letters::LetterMailbox;
 
     /// Wants to stop after this many steps.
     struct Observer {
@@ -349,7 +340,7 @@ mod tests {
     fn failures_and_stopping() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("vault").to_string_lossy().into_owned();
-        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        let vault = Vault::open(path, vec![7; 32], None).unwrap();
         vault.create_note(None, "T".into(), "B".into()).unwrap();
         let account = AccountId::from_bytes([1; 16]).to_text();
         let status = || vault.sync_status(account.clone()).unwrap();
@@ -390,7 +381,7 @@ mod tests {
     fn a_late_answer_does_not_reach_the_vault() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("vault").to_string_lossy().into_owned();
-        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        let vault = Vault::open(path, vec![7; 32], None).unwrap();
         let page = PullResponse {
             vault_id: VaultId::from_bytes([3; 16]),
             at_cursor: None,
@@ -501,7 +492,7 @@ mod tests {
         let dir = TempDir::new().unwrap();
         let open = |name: &str| {
             let path = dir.path().join(name).to_string_lossy().into_owned();
-            Vault::open(path, vec![7; 32]).unwrap()
+            Vault::open(path, vec![7; 32], None).unwrap()
         };
         let here = open("here");
         let mut other = OtherMac {
@@ -530,7 +521,7 @@ mod tests {
         expect(&mut other, NOTES);
         let draft = |body: &str| {
             let saved = there.save_draft(None, String::new(), String::new(), body.into(), None);
-            saved.unwrap().draft.entry.id
+            saved.unwrap().entry.id
         };
         let moved = draft("Moved");
         expect(&mut other, DRAFTS);
@@ -565,8 +556,8 @@ mod tests {
         });
         expect(&mut other, CONTACTS);
         // The name is on the letter too.
-        let shown = &here.letters(LetterMailbox::Inbox).unwrap()[0];
-        assert!(shown.is_name_confirmed && shown.contact.is_some());
+        let shown = &here.letters(Mailbox::Inbox).unwrap()[0];
+        assert!(shown.is_name_confirmed);
 
         // Only the key that the user trusts, which no list shows.
         let contact = there.contacts().unwrap()[0].id;

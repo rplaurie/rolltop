@@ -103,7 +103,7 @@ import Testing
         let letters = try Letters(client: AccountClient(), vault: vault, session: session)
         _ = try letters.write(to: .person(name: "Benjamin", address: "12 St James’s Square"), title: "Waiting", body: "# Waiting")
         let answer = LetterAnswer(letter: UUID(), contact: UUID(), name: "Cleo", accountId: answered)
-        let draft = try vault.saveDraft(id: nil, loadedBody: "", title: "Draft", body: "# Draft", answers: answer).draft.entry.id
+        let draft = try vault.saveDraft(id: nil, loadedBody: "", title: "Draft", body: "# Draft", answers: answer).entry.id
         try mac.write("Note")
         try await mac.flow.account.turnOnLock(password: password)
         await model.export(to: file)

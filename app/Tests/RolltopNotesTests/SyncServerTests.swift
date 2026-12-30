@@ -160,7 +160,7 @@ struct SyncServerTests {
         try await account.finishSignUp()
         try await first.wait { first.sync.state == .synced }
         let saved = try first.app.vault?.saveDraft(id: nil, loadedBody: "", title: "One", body: "# One", answers: nil)
-        let id = try #require(saved).draft.entry.id
+        let id = try #require(saved).entry.id
         try await sync(first)
         for mac in [second, third] {
             _ = mac.sync

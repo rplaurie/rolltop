@@ -27,7 +27,7 @@ import Testing
     /// Adds a draft and opens the list.
     @discardableResult
     private func add(_ body: String) throws -> UUID {
-        let id = try vault.vault.saveDraft(id: nil, loadedBody: "", title: LetterTitle.title(of: body), body: body, answers: nil).draft.entry.id
+        let id = try vault.vault.saveDraft(id: nil, loadedBody: "", title: LetterTitle.title(of: body), body: body, answers: nil).entry.id
         mailbox.reload()
         if notes.sidebarSelection != .drafts { notes.selectSidebar(.drafts) }
         return id

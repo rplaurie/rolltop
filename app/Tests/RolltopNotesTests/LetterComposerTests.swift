@@ -166,7 +166,7 @@ import Testing
         let id = try composeNote()
         notes.openNote(id)
         composer.start(.note(id))
-        let tooLong = "# Hello\n\n" + String(repeating: "x", count: Int(mac.app.vault!.maxNoteBytes()))
+        let tooLong = "# Hello\n\n" + String(repeating: "x", count: maxNoteBytes)
         composer.edit(tooLong, generation: composer.generation)
         try go(place)
         #expect(composer.source == .note(id) && composer.text == tooLong)
@@ -181,7 +181,7 @@ import Testing
         let id = try composeNote()
         composer.stop()
         notes.openNote(id)
-        notes.edit(id, text: String(repeating: "x", count: Int(mac.app.vault!.maxNoteBytes()) + 1))
+        notes.edit(id, text: String(repeating: "x", count: maxNoteBytes + 1))
         composer.start(.note(id))
         #expect(composer.leave())
         #expect(notes.openNoteID == id && notes.text.count > 9)
@@ -241,10 +241,10 @@ import Testing
         composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
         #expect(composer.leave())
         try await lockAndUnlock(letters: [])
-        try #require(notes.vault as? TestVault).answeredContact = answered.entry.contact
+        try #require(notes.vault as? TestVault).answeredContact = lettersContact
         composer.start(.draft(try #require(listed.first?.id)))
         try await send()
-        #expect(mail.written.last?.recipient == .contact(id: try #require(answered.entry.contact)))
+        #expect(mail.written.last?.recipient == .contact(id: lettersContact))
     }
 
     @Test func aSentLetterIsNotRemembered() async throws {
@@ -319,7 +319,7 @@ import Testing
 
     @Test func aWrongNameOrAddressCanBeCorrected() async throws {
         _ = try composeNote()
-        mail.writeError = .Recipient(problem: .TooShort(field: .address, min: 12, actual: 3))
+        mail.writeError = .Recipient(problem: .TooShort(field: .address, min: 12))
         try await send()
         #expect(composer.failedField == .address)
         mail.writeError = .ToYourself
@@ -382,7 +382,7 @@ import Testing
         let answered = letter("Hello")
         try await lockAndUnlock(letters: [answered])
         let vault = try #require(notes.vault as? TestVault)
-        vault.people = [Contact(id: try #require(answered.entry.contact), name: "Ben", isNameConfirmed: true)]
+        vault.people = [Contact(id: lettersContact, name: "Ben", isNameConfirmed: true)]
         notes.takeInSyncedChanges()
         returnLetters()
         composer.start(.reply(answered.entry))
@@ -390,7 +390,7 @@ import Testing
         try await send()
         try await mac.wait { mac.letters.returned != nil }
         composer.start(.waiting(try #require(mac.letters.returned)))
-        #expect(composer.recipient == .contact(try #require(answered.entry.contact)))
+        #expect(composer.recipient == .contact(lettersContact))
         #expect(composer.failure?.hasPrefix("“Ben” can’t get letters any more") == true && composer.failedField == .recipient)
     }
 

@@ -22,7 +22,7 @@ func letter(
     let body = body ?? "# \(title)\n\nText"
     return Letter(
         entry: LetterEntry(
-            id: UUID(), mailbox: mailbox, name: name, isNameConfirmed: isNameConfirmed, contact: UUID(), title: title,
+            id: UUID(), mailbox: mailbox, name: name, isNameConfirmed: isNameConfirmed, title: title,
             preview: preview(title, body), date: date, isRead: isRead || mailbox == .sent, fromRemovedMac: fromRemovedMac
         ),
         body: body
@@ -31,8 +31,7 @@ func letter(
 
 func lettersReport(_ error: LettersError? = nil, addedMacs: [UInt8] = [], unverified: UInt32 = 0, tooOld: UInt32 = 0, malformed: UInt32 = 0) -> LettersReport {
     LettersReport(
-        error: error, received: [], sent: [], addedMacs: Data(addedMacs), unverified: unverified, keyChanged: 0,
-        unreadable: 0, tooNew: 0, tooOld: tooOld, malformed: malformed
+        error: error, addedMacs: Data(addedMacs), unverified: unverified, unreadable: 0, tooNew: 0, tooOld: tooOld, malformed: malformed
     )
 }
 

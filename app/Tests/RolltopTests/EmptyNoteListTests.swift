@@ -3,6 +3,7 @@ import RolltopCore
 @testable import Rolltop
 import RolltopEditor
 import RolltopNotes
+@testable import RolltopTestSupport
 import SwiftUI
 import Testing
 

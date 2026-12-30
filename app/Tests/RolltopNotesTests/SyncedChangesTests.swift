@@ -77,7 +77,7 @@ import Testing
     }
 
     private func write(_ body: String, to id: UUID) throws {
-        _ = try vault.vault.updateNote(id: id, title: NoteTitle.title(of: body), body: body)
+        try vault.vault.replace(id, with: body)
     }
 
     private func copies(of id: UUID) throws -> [String] {

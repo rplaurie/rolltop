@@ -1,10 +1,12 @@
 //! Letters as Swift uses them, against the Worker in `cf dev`: two accounts, one of them on
 //! two Macs. Run it with `scripts/test-server.sh`. `rolltop-letters/tests/` has the rest.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
 use futures_executor::block_on;
 use rolltop_ffi::*;
+use rolltop_vault::uuid::Uuid;
 use tempfile::TempDir;
 
 const ADDRESS: &str = "12 St James's Square, London";
@@ -47,7 +49,7 @@ impl Mac {
     fn new(client: Arc<AccountClient>, session: AccountSession, key: Vec<u8>) -> Self {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("vault").to_string_lossy().into_owned();
-        let vault = Vault::open(path, key).unwrap();
+        let vault = Vault::open(path, key, None).unwrap();
         let letters = Letters::new(client.clone(), vault.clone(), session.clone()).unwrap();
         Self {
             client,
@@ -73,30 +75,41 @@ impl Mac {
         Self::new(client, signed_in.session, signed_in.vault_key)
     }
 
+    /// The ids of all letters in the Inbox and in Sent.
+    fn ids(&self) -> [HashSet<Uuid>; 2] {
+        [LetterMailbox::Inbox, LetterMailbox::Sent].map(|mailbox| {
+            let letters = self.vault.letters(mailbox).unwrap().into_iter();
+            letters.map(|letter| letter.id).collect()
+        })
+    }
+
     fn try_exchange(&self) -> LettersReport {
+        let before = self.ids();
         let observer = Arc::new(Observer::default());
         let report = block_on(self.letters.clone().exchange(observer.clone()));
         // Once, and a contact comes only with a letter.
         let changes = observer.changes.lock().unwrap();
-        let is_changed = !(report.received.is_empty() && report.sent.is_empty());
-        assert_eq!(changes.len(), usize::from(is_changed));
+        assert_eq!(changes.len(), usize::from(self.ids() != before));
         assert!(
             (changes.iter()).all(|changes| changes.letters && !changes.notes && !changes.drafts)
         );
         report
     }
 
+    /// Returns how many letters are new in the Inbox and in Sent.
     #[track_caller]
-    fn exchange(&self) -> LettersReport {
+    fn exchange(&self) -> [usize; 2] {
+        let [inbox, sent] = self.ids();
         let report = self.try_exchange();
         assert_eq!(report.error, None);
-        let left = report.unverified
-            + report.key_changed
-            + report.unreadable
-            + report.too_new
-            + report.too_old;
+        let left = report.unverified + report.unreadable + report.too_new + report.too_old;
         assert_eq!(left, 0);
-        report
+        assert!(self.letters.key_changes().unwrap().is_empty());
+        let [new_inbox, new_sent] = self.ids();
+        [
+            new_inbox.difference(&inbox).count(),
+            new_sent.difference(&sent).count(),
+        ]
     }
 
     /// Returns which parts of the vault that changed.
@@ -166,14 +179,14 @@ fn two_people_write_to_each_other() {
     }
     assert_eq!(ben2.letters.macs().unwrap().len(), 2);
     ada.letters.retry(waiting.id).unwrap();
-    assert_eq!(ada.exchange().sent.len(), 1);
+    assert_eq!(ada.exchange(), [0, 1]);
     assert_eq!(ada.letters.outbox().unwrap().letters, []);
     assert_eq!(ada.list(LetterMailbox::Sent), [read("Hello")]);
 
     // Each of Ben's Macs gets a copy, and they become one letter.
     for mac in [&ben, &ben2] {
-        assert_eq!(mac.exchange().received.len(), 1);
-        assert_eq!(mac.exchange().received.len(), 0);
+        assert_eq!(mac.exchange(), [1, 0]);
+        assert_eq!(mac.exchange(), [0, 0]);
     }
     for mac in [&ben, &ben2, &ben] {
         mac.sync();
@@ -262,7 +275,7 @@ fn sessions_and_macs_come_and_go() {
         letters,
         ..dora2
     };
-    assert_eq!(dora2.exchange().received.len(), 1);
+    assert_eq!(dora2.exchange(), [1, 0]);
     assert_eq!(dora2.letters.macs().unwrap().len(), 2);
 
     // Another client on a new Mac has to ask for the password.

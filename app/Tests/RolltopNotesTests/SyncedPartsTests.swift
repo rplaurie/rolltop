@@ -41,12 +41,12 @@ import Testing
     private func sync(_ changes: VaultChanges) -> [String] { sync(changes) {} }
 
     private func write(_ body: String, to id: UUID) throws {
-        _ = try vault.vault.updateNote(id: id, title: NoteTitle.title(of: body), body: body)
+        try vault.vault.replace(id, with: body)
     }
 
     @discardableResult
     private func addDraft(_ body: String) throws -> UUID {
-        try vault.vault.saveDraft(id: nil, loadedBody: "", title: LetterTitle.title(of: body), body: body, answers: nil).draft.entry.id
+        try vault.vault.saveDraft(id: nil, loadedBody: "", title: LetterTitle.title(of: body), body: body, answers: nil).entry.id
     }
 
     // MARK: What is read
@@ -135,7 +135,7 @@ import Testing
         notes.selectSidebar(.inbox)
         mailbox.open(mailbox.rows[0].id)
         sync(VaultChanges(contacts: true)) {
-            vault.people = [Contact(id: vault.mail[0].entry.contact!, name: "Ben Jonson", isNameConfirmed: true)]
+            vault.people = [Contact(id: lettersContact, name: "Ben Jonson", isNameConfirmed: true)]
             vault.mail[0].entry.name = "Ben Jonson"
             vault.mail[0].entry.isNameConfirmed = true
         }

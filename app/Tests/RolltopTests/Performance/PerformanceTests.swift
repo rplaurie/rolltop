@@ -24,7 +24,7 @@ struct PerformanceTests {
         var vault: Vault!
         try measure("open the vault, off the main thread", limit: 400, runs: 4) { _ in
             vault = nil
-            vault = try Vault.openReadingTitles(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
+            vault = try Vault.open(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
         }
         let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
         measure("make the notes model", limit: 20) { _ in _ = NotesModel(vault: vault, defaults: defaults) }
@@ -34,11 +34,11 @@ struct PerformanceTests {
         // Every title could have been stored with marks by an older version.
         for id in sample.notes {
             let note = try vault.note(id: id)
-            _ = try vault.updateNote(id: id, title: "**\(note.title)**", body: note.body.replacing("# \(note.title)", with: "# **\(note.title)**", maxReplacements: 1))
+            _ = try vault.saveNote(id: id, loadedBody: note.body, title: "**\(note.title)**", body: note.body.replacing("# \(note.title)", with: "# **\(note.title)**", maxReplacements: 1))
         }
         try measure("open the vault with 5,000 old titles, off the main thread", limit: 400, runs: 4) { _ in
             vault = nil
-            vault = try Vault.openReadingTitles(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
+            vault = try Vault.open(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
         }
     }
 
@@ -576,7 +576,7 @@ private final class TestApp {
             }
             self.mac = mac
         } else {
-            vault = try Vault.openReadingTitles(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
+            vault = try Vault.open(path: sample.path, key: SampleVault.key, titles: NoteTitleReader())
             model = NotesModel(vault: vault, defaults: defaults)
             (mac, madeUp) = (nil, nil)
         }

@@ -8,8 +8,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rolltop_client::{self as client, SignedInServer};
 use rolltop_letters as core;
+use rolltop_vault::mail::{self, Mailbox as LetterMailbox};
 use rolltop_vault::uuid::Uuid;
-use rolltop_vault::{self as vault, SharedVault, drafts, mail};
+use rolltop_vault::{self as vault, Note, SharedVault, drafts};
 use rolltop_wire::account::{AccountId, Session};
 use rolltop_wire::letters::LetterId;
 use rolltop_wire::{ApiError, Identity};
@@ -17,11 +18,11 @@ use zeroize::Zeroizing;
 
 use crate::account::{AccountClient, AccountError, AccountSession, in_background, token_of};
 use crate::sync::{ObservedVault, SyncObserver, VaultChanges};
-use crate::vault::{Note, Vault, VaultError};
+use crate::vault::{Vault, VaultError};
 
 // ---- What is in the vault ----
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum LetterMailbox {
     Inbox,
     Sent,
@@ -38,8 +39,6 @@ pub struct LetterEntry {
     /// Whether `name` is one that the user has written to. If not, it is only what the sender
     /// calls themselves.
     pub is_name_confirmed: bool,
-    /// The other person's contact. Nil if it is damaged.
-    pub contact: Option<Uuid>,
     /// Empty if the letter has none.
     pub title: String,
     /// How the text starts, on one line and without marks, if there is no title.
@@ -83,20 +82,15 @@ impl From<mail::Contact> for Contact {
 fn entry(vault: &vault::Vault, letter: mail::LetterEntry) -> LetterEntry {
     let contact = vault.contact_of(&letter.account);
     let is_name_confirmed = contact.as_ref().is_some_and(|c| c.is_name_confirmed);
-    let contact_id = contact.as_ref().map(|contact| contact.id);
     let name = match contact {
         Some(contact) if is_name_confirmed || letter.name.is_empty() => contact.name,
         _ => letter.name,
     };
     LetterEntry {
         id: letter.id,
-        mailbox: match letter.mailbox {
-            mail::Mailbox::Inbox => LetterMailbox::Inbox,
-            mail::Mailbox::Sent => LetterMailbox::Sent,
-        },
+        mailbox: letter.mailbox,
         name,
         is_name_confirmed,
-        contact: contact_id,
         title: letter.title,
         preview: letter.preview,
         date: letter.date,
@@ -110,11 +104,7 @@ impl Vault {
     /// The letters in a mailbox, newest first.
     pub fn letters(&self, mailbox: LetterMailbox) -> Result<Vec<LetterEntry>, VaultError> {
         let vault = self.lock()?;
-        let letters = vault.letters(match mailbox {
-            LetterMailbox::Inbox => mail::Mailbox::Inbox,
-            LetterMailbox::Sent => mail::Mailbox::Sent,
-        });
-        let letters = letters.into_iter();
+        let letters = vault.letters(mailbox).into_iter();
         Ok(letters.map(|letter| entry(&vault, letter)).collect())
     }
 
@@ -189,15 +179,6 @@ pub struct Draft {
     pub body: String,
 }
 
-/// What `save_draft` did.
-#[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
-pub struct SavedDraft {
-    /// Has another id than before if the text needed a new draft.
-    pub draft: Draft,
-    /// The draft that keeps the text a sync had put into this one meanwhile.
-    pub conflict_copy: Option<Uuid>,
-}
-
 fn answer(vault: &vault::Vault, answer: drafts::Answer) -> LetterAnswer {
     let contact = vault.contact_of(&answer.account);
     let contact_id = contact.as_ref().map(|contact| contact.id);
@@ -255,7 +236,7 @@ impl Vault {
     ///
     /// If a sync has changed the draft since, the typed text keeps it and the other becomes a
     /// conflict copy. If it was deleted, it comes back. If it has become a note, the note stays
-    /// as it is and there is a new draft.
+    /// as it is and there is a new draft, with another id.
     pub fn save_draft(
         &self,
         id: Option<Uuid>,
@@ -263,7 +244,7 @@ impl Vault {
         title: String,
         body: String,
         answers: Option<LetterAnswer>,
-    ) -> Result<SavedDraft, VaultError> {
+    ) -> Result<Draft, VaultError> {
         let answers = answers.and_then(|answer| {
             Some(drafts::Answer {
                 letter: answer.letter,
@@ -273,12 +254,9 @@ impl Vault {
         });
         let mut vault = self.lock()?;
         let saved = vault.save_draft(id, &loaded_body, &title, &body, answers.as_ref())?;
-        Ok(SavedDraft {
-            draft: Draft {
-                entry: draft_entry(&vault, saved.draft.entry),
-                body: saved.draft.body,
-            },
-            conflict_copy: saved.conflict_copy,
+        Ok(Draft {
+            entry: draft_entry(&vault, saved.draft.entry),
+            body: saved.draft.body,
         })
     }
 
@@ -293,8 +271,7 @@ impl Vault {
         title: String,
         body: String,
     ) -> Result<Option<Note>, VaultError> {
-        let note = (self.lock()?).move_draft(id, parent_id, &loaded_body, &title, &body)?;
-        Ok(note.map(Note::from))
+        Ok((self.lock()?).move_draft(id, parent_id, &loaded_body, &title, &body)?)
     }
 
     /// Deletes a draft on all of the user's Macs. With `known_body`, only if that is still its
@@ -502,24 +479,19 @@ pub struct MacWithLetters {
     pub is_this_mac: bool,
 }
 
-/// What an exchange did. Everything received or sent is in the vault already.
+/// What is left to say after an exchange. Everything received or sent is in the vault already, and
+/// `key_changes` says whose letters wait until the user accepts their new key.
 #[derive(Debug, Clone, PartialEq, Eq, uniffi::Record)]
 pub struct LettersReport {
     /// Why the exchange stopped early or left something out. Nil if all went well. What it did
     /// until then is kept, and in this report.
     pub error: Option<LettersError>,
-    /// New letters in the Inbox.
-    pub received: Vec<Uuid>,
-    /// New copies in Sent.
-    pub sent: Vec<Uuid>,
     /// Macs that have turned on letters for this account since the last time. Tell the user: if
     /// it wasn't them, someone else can read their letters from now on.
     pub added_macs: Vec<u8>,
     /// How many letters wait on the server because their sender can't be verified. They may
     /// be forged.
     pub unverified: u32,
-    /// How many wait until the user accepts a `KeyChange`.
-    pub key_changed: u32,
     /// How many can't be decrypted on this Mac. They may still arrive from another one.
     pub unreadable: u32,
     /// How many need a newer version of the app.
@@ -685,13 +657,10 @@ impl Letters {
             LettersReport {
                 error: result.err().map(LettersError::from),
                 unverified: report.unverified(),
-                key_changed: report.key_changed(),
                 unreadable: report.unreadable(),
                 too_new: report.too_new(),
                 too_old: report.too_old(),
                 malformed: report.malformed,
-                received: report.received,
-                sent: report.sent,
                 added_macs: report.added_macs,
             }
         })
@@ -790,7 +759,7 @@ mod tests {
     fn writing_needs_no_server() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("vault").to_string_lossy().into_owned();
-        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        let vault = Vault::open(path, vec![7; 32], None).unwrap();
         let client = AccountClient::with_server("http://127.0.0.1:1".into()).unwrap();
         let (name, address) = ("Ada Lovelace", "12 St James's Square");
         let identity = Identity::of(&Name::new(name).unwrap(), &Address::new(address).unwrap());
@@ -858,7 +827,7 @@ mod tests {
     fn drafts_keep_what_they_answer() {
         let dir = TempDir::new().unwrap();
         let path = dir.path().join("vault").to_string_lossy().into_owned();
-        let vault = Vault::open(path, vec![7; 32]).unwrap();
+        let vault = Vault::open(path, vec![7; 32], None).unwrap();
         assert_eq!(vault.drafts().unwrap(), []);
 
         let mut answers = LetterAnswer {
@@ -872,33 +841,27 @@ mod tests {
             (vault.save_draft(id, loaded.into(), String::new(), body.into(), answers)).unwrap()
         };
         let saved = save(None, "", "One", &answers);
-        let id = saved.draft.entry.id;
-        assert_eq!(saved.draft.entry.answers, Some(answers.clone()));
-        assert_eq!(saved.conflict_copy, None);
-        assert_eq!(vault.draft(id).unwrap(), saved.draft.clone());
-        assert_eq!(vault.drafts().unwrap(), [saved.draft.entry]);
+        let id = saved.entry.id;
+        assert_eq!(saved.entry.answers, Some(answers.clone()));
+        assert_eq!(vault.draft(id).unwrap(), saved);
+        assert_eq!(vault.drafts().unwrap(), [saved.entry]);
         assert!(vault.answer_to(answers.letter).is_err());
 
         // Another Mac's text gets a draft of its own.
-        let saved = save(Some(id), "Zero", "Two", &answers);
-        assert_eq!(
-            vault.draft(saved.conflict_copy.unwrap()).unwrap().body,
-            "One"
-        );
+        assert_eq!(save(Some(id), "Zero", "Two", &answers).entry.id, id);
+        let mut drafts = vault.drafts().unwrap().into_iter();
+        let copy = drafts.find(|draft| draft.conflict_of == Some(id)).unwrap();
+        assert_eq!(vault.draft(copy.id).unwrap().body, "One");
         assert!(!vault.delete_draft(id, Some("One".into())).unwrap());
         let moved =
             |loaded: &str| vault.move_draft(id, None, loaded.into(), "Two".into(), "# Two".into());
         assert_eq!(moved("One").unwrap(), None);
         assert_eq!(moved("Two").unwrap().unwrap().body, "# Two");
-        assert!(
-            vault
-                .delete_draft(saved.conflict_copy.unwrap(), None)
-                .unwrap()
-        );
+        assert!(vault.delete_draft(copy.id, None).unwrap());
         assert_eq!(vault.drafts().unwrap(), []);
 
         // Only made-up answers have such an id.
         answers.account_id = "x".into();
-        assert_eq!(save(None, "", "Three", &answers).draft.entry.answers, None);
+        assert_eq!(save(None, "", "Three", &answers).entry.answers, None);
     }
 }

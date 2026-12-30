@@ -11,25 +11,16 @@ use futures_channel::oneshot;
 use rolltop_client as core;
 use rolltop_crypto::{AccountMasterKey, RecoveryKey, RecoveryKeyError};
 use rolltop_wire::account::{AccountId, Session, SessionToken};
-use rolltop_wire::{Address, ApiError, Field, Identity, Name, RuleError};
+use rolltop_wire::{Address, ApiError, Field as AccountField, Identity, Name, RuleError};
 use zeroize::Zeroizing;
 
 use crate::vault::vault_key;
 
 /// One of the two fields that say who an account belongs to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, uniffi::Enum)]
+#[uniffi::remote(Enum)]
 pub enum AccountField {
     Name,
     Address,
-}
-
-impl From<Field> for AccountField {
-    fn from(field: Field) -> Self {
-        match field {
-            Field::Name => Self::Name,
-            Field::Address => Self::Address,
-        }
-    }
 }
 
 /// Why something with an account failed. Except for `Unconfirmed`, nothing was created
@@ -37,28 +28,16 @@ impl From<Field> for AccountField {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, uniffi::Error)]
 pub enum AccountError {
     /// Lengths don't count spaces and invisible characters.
-    #[error("the {field:?} needs at least {min} characters and has {actual}")]
-    TooShort {
-        field: AccountField,
-        min: u32,
-        actual: u32,
-    },
-    #[error("the {field:?} can have at most {max} characters and has {actual}")]
-    TooLong {
-        field: AccountField,
-        max: u32,
-        actual: u32,
-    },
-    /// `code_point` can't be used in a name or an address.
-    #[error("the {field:?} contains U+{code_point:04X}")]
-    UnsupportedCharacter {
-        field: AccountField,
-        code_point: u32,
-    },
+    #[error("the {field} needs at least {min} characters")]
+    TooShort { field: AccountField, min: u32 },
+    #[error("the {field} can have at most {max} characters")]
+    TooLong { field: AccountField, max: u32 },
+    #[error("the {field} contains a character that can't be used")]
+    UnsupportedCharacter { field: AccountField },
     /// Only for a password that is being set. "é" counts as one character, however it was
     /// typed.
-    #[error("a new password needs at least {min} characters and has {actual}")]
-    PasswordTooShort { min: u32, actual: u32 },
+    #[error("a new password needs at least {min} characters")]
+    PasswordTooShort { min: u32 },
     /// A recovery key has 24 words.
     #[error("the recovery key has {count} words")]
     RecoveryKeyWordCount { count: u32 },
@@ -127,10 +106,7 @@ impl From<core::Error> for AccountError {
         use core::Error as E;
         match error {
             E::Rule(error) => error.into(),
-            E::PasswordTooShort { min, actual } => Self::PasswordTooShort {
-                min: small(min),
-                actual: small(actual),
-            },
+            E::PasswordTooShort { min, .. } => Self::PasswordTooShort { min: small(min) },
             E::RecoveryKey(error) => error.into(),
             E::Api(error) => match error {
                 ApiError::IdentityTaken => Self::IdentityTaken,
@@ -166,20 +142,15 @@ impl From<core::Error> for AccountError {
 impl From<RuleError> for AccountError {
     fn from(error: RuleError) -> Self {
         match error {
-            RuleError::TooShort { field, min, actual } => Self::TooShort {
-                field: field.into(),
+            RuleError::TooShort { field, min, .. } => Self::TooShort {
+                field,
                 min: small(min),
-                actual: small(actual),
             },
-            RuleError::TooLong { field, max, actual } => Self::TooLong {
-                field: field.into(),
+            RuleError::TooLong { field, max, .. } => Self::TooLong {
+                field,
                 max: small(max),
-                actual: small(actual),
             },
-            RuleError::UnsupportedCharacter { field, character } => Self::UnsupportedCharacter {
-                field: field.into(),
-                code_point: character.into(),
-            },
+            RuleError::UnsupportedCharacter { field, .. } => Self::UnsupportedCharacter { field },
         }
     }
 }
@@ -529,15 +500,13 @@ mod tests {
             sign_in(" A d a ", address),
             Some(AccountError::TooShort {
                 field: AccountField::Name,
-                min: 4,
-                actual: 3
+                min: 4
             })
         );
         assert_eq!(
             sign_in("Ada Lovelace", "London\0"),
             Some(AccountError::UnsupportedCharacter {
-                field: AccountField::Address,
-                code_point: 0
+                field: AccountField::Address
             })
         );
         assert!(matches!(
@@ -546,7 +515,7 @@ mod tests {
         ));
 
         // Only a new password has a minimum length.
-        let too_short = Some(AccountError::PasswordTooShort { min: 10, actual: 9 });
+        let too_short = Some(AccountError::PasswordTooShort { min: 10 });
         let name = "Ada Lovelace";
         let sign_up =
             client.prepare_sign_up(name.into(), address.into(), "123456789".into(), vec![1; 32]);

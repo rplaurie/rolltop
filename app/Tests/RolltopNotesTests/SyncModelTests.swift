@@ -491,7 +491,7 @@ import Testing
             guard session.token == "token" else { return report() }
             await gate.wait()
             // The old sync can't touch the notes any more.
-            couldRead.withLock { $0 = (try? vault.children(parentId: nil)) != nil }
+            couldRead.withLock { $0 = (try? vault.entries()) != nil }
             throw SyncError.Stopped
         }
         sync.syncNow()
@@ -650,9 +650,9 @@ import Testing
     @Test func aNoteThatCannotBeSavedKeepsTheUserSignedIn() async throws {
         try await launch(.failure(.SignedOut))
         client.accountID = "other"
-        let notes = try #require(mac.app.notes), vault = try #require(mac.app.vault)
+        let notes = try #require(mac.app.notes)
         notes.createNote(in: nil)
-        notes.edit(try #require(notes.openNoteID), text: String(repeating: "x", count: Int(vault.maxNoteBytes()) + 1))
+        notes.edit(try #require(notes.openNoteID), text: String(repeating: "x", count: maxNoteBytes + 1))
         await #expect(throws: AccountFailure.unsavedNote) {
             try await account.signIn(name: "Ada", address: "address", password: "password")
         }

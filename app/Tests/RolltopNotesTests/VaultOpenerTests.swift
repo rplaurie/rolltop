@@ -27,7 +27,7 @@ import Testing
         #expect(keys.saves == 1)
 
         // The next launch uses the same key.
-        #expect(try opener(keys).open().children(parentId: nil).map(\.title) == ["Kept"])
+        #expect(try opener(keys).open().topLevel().map(\.title) == ["Kept"])
         #expect(keys.saves == 1)
 
         let other = MemoryKeyStore()
@@ -44,7 +44,7 @@ import Testing
         #expect(throws: VaultOpenError.missingKey) { try opener(empty).open() }
         #expect(empty.key == nil)
         #expect(try Data(contentsOf: url) == before)
-        #expect(try opener(keys).open().children(parentId: nil).count == 1)
+        #expect(try opener(keys).open().topLevel().count == 1)
     }
 
     @Test(arguments: [32, 16])
@@ -56,7 +56,7 @@ import Testing
         #expect(throws: VaultOpenError.wrongKey) { try opener(wrong).open() }
         #expect(wrong.key == Data(repeating: 7, count: length))
         #expect(wrong.saves == 0)
-        #expect(try opener(keys).open().children(parentId: nil).count == 1)
+        #expect(try opener(keys).open().topLevel().count == 1)
     }
 
     @Test func anUnreadableKeyStoreMakesNothing() {

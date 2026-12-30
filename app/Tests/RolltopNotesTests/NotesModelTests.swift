@@ -449,7 +449,7 @@ import Testing
         let a = try vault.add("a")
         let b = try vault.add("b")
         let model = try makeModel(opening: nil)
-        let large = String(repeating: "x", count: Int(vault.maxNoteBytes()) + 1)
+        let large = String(repeating: "x", count: maxNoteBytes + 1)
         try type(large, into: model)
         scheduler.advance(by: NotesModel.autosaveDelay)
         let failure = try #require(model.saveFailure)
@@ -476,7 +476,7 @@ import Testing
         model.createNote(in: nil)
         model.createFolder(in: nil)
         #expect(model.openNoteID == a)
-        #expect(try vault.children(parentId: nil).count == 2)
+        #expect(try vault.vault.topLevel().count == 2)
         #expect(model.text == large)
         #expect(try vault.body(a) == "a")
 
