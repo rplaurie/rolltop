@@ -154,7 +154,7 @@ struct MainWindow: View {
                             DispatchQueue.main.async { proxy.scrollTo(id) }
                         }
                 }
-                .safeAreaInset(edge: .bottom, spacing: 0) { syncStatus }
+                .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter(syncStatus: syncStatus) }
             }
             // Stays in place under the open note or a new letter, so it keeps its scroll position.
             list

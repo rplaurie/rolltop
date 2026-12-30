@@ -337,7 +337,7 @@ An app that was opened in the disk image, or in the Downloads folder without bei
 
 ## The window
 
-The window has two panes. The navigation pane has the search field, All Notes, Recent Notes (the 20 most recently edited), the folders, and the mailbox with the Inbox, Drafts and Sent. The main pane lists the notes or letters of what is selected there, with the dates they were created and edited. A folder lists only the notes directly in it.
+The window has two panes. The navigation pane has the search field, All Notes, Recent Notes (the 20 most recently edited), the folders, and the mailbox with the Inbox, Drafts and Sent. The row below them has the [sync](#sync) status, if there is an account, and a button that opens [Settings](#settings). The main pane lists the notes or letters of what is selected there, with the dates they were created and edited. A folder lists only the notes directly in it.
 
 Clicking a note opens it in place of the list. The back button or ⌘[ saves it and returns to the list, at the same place. So does a click on the selected row of the navigation pane; a click on another row saves it and shows that row's list.
 
