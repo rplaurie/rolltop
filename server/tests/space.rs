@@ -314,11 +314,10 @@ fn the_young_accounts_of_a_network_can_add_50_mb_a_day() {
     assert!(is_accepted(&push(last, &largest(50)).results[0]));
 }
 
-/// All on the server that nothing else uses.
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_full_server_refuses_new_accounts_first() {
-    use_small_server();
+    let _server = SmallServer::take();
     let size = || {
         sql("SELECT bytes FROM vaults_total")[0][0]
             .as_u64()

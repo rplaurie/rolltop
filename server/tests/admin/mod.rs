@@ -1,31 +1,12 @@
 //! The page at `/admin`, and counting letters. This is part of `letters.rs`, because the
 //! tests have to send some.
 //!
-//! They use the small server, which has the settings for the page, and take turns. The other
-//! one doesn't have them.
+//! They use the small server, which has the settings for the page. The other one doesn't have
+//! them.
 
-use std::sync::{Mutex, MutexGuard};
 use std::time::SystemTime;
 
 use super::*;
-
-/// The small server, without any accounts or numbers.
-struct Turn(#[allow(dead_code)] MutexGuard<'static, ()>);
-
-fn take_turn() -> Turn {
-    static TURN: Mutex<()> = Mutex::new(());
-    let turn = TURN.lock().unwrap_or_else(|error| error.into_inner());
-    use_small_server();
-    for table in [
-        "accounts",
-        "deleted_accounts",
-        "letter_counters",
-        "letters_by_day",
-    ] {
-        sql(&format!("DELETE FROM {table}"));
-    }
-    Turn(turn)
-}
 
 fn seconds() -> u64 {
     let now = SystemTime::now().duration_since(SystemTime::UNIX_EPOCH);
@@ -97,12 +78,32 @@ fn page() -> String {
     page.body
 }
 
-/// Checks that `/admin` answers a request with these headers like any path that doesn't exist.
+/// Checks that `/admin` answers a request like any path that doesn't exist, and returns the
+/// answer.
+///
+/// Both get the same file, with a `cf-cache-status` that says only how long it took to read:
+/// HIT up to 100 ms, and MISS for longer. On a busy Mac the two can differ by chance, whatever
+/// the path is. So both must have that header, and the same one in one of a few tries, which
+/// wouldn't happen if it depended on the path. Everything else must be the same in every try.
+fn same_as_unknown(method: &str, headers: &[(&str, &str)], what: &str) -> Page {
+    for _ in 0..20 {
+        let [mut admin, mut unknown] =
+            ["/admin", "/no-such-page"].map(|path| request(method, path, headers));
+        let [admin_cache, unknown_cache] =
+            [&mut admin, &mut unknown].map(|page| page.headers.remove("cf-cache-status"));
+        assert_eq!(admin.status, unknown.status, "{what}");
+        assert_eq!(admin.body, unknown.body, "{what}");
+        assert_eq!(admin.headers, unknown.headers, "{what}");
+        assert_eq!(admin_cache.is_some(), unknown_cache.is_some(), "{what}");
+        if admin_cache == unknown_cache {
+            return admin;
+        }
+    }
+    panic!("{what}: cf-cache-status is never the same");
+}
+
 fn assert_unknown(headers: &[(&str, &str)], what: &str) {
-    let [admin, unknown] = ["/admin", "/no-such-page"].map(|path| request("GET", path, headers));
-    assert_eq!(admin.status, 404, "{what}");
-    assert_eq!(admin.body, unknown.body, "{what}");
-    assert_eq!(admin.headers, unknown.headers, "{what}");
+    assert_eq!(same_as_unknown("GET", headers, what).status, 404, "{what}");
 }
 
 fn assert_refused(token: &str, what: &str) {
@@ -147,7 +148,7 @@ fn add_accounts(count: u32) {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn only_a_valid_token_opens_the_page() {
-    let _turn = take_turn();
+    let _server = SmallServer::take();
     for key in ["current", "previous"] {
         let token = sign(with(header(), "kid", json!(key)), claims(), key);
         assert_eq!(page_with(&token).status, 200, "{key}");
@@ -231,11 +232,7 @@ fn only_a_valid_token_opens_the_page() {
     }
     // It only shows, and the answers to other methods don't give it away.
     for method in ["HEAD", "POST", "PUT", "DELETE", "OPTIONS"] {
-        let paths = ["/admin", "/no-such-page"];
-        let [admin, unknown] = paths.map(|path| request(method, path, &token));
-        assert_ne!(admin.status, 200, "{method}");
-        assert_eq!((admin.status, admin.body), (unknown.status, unknown.body));
-        assert_eq!(admin.headers, unknown.headers, "{method}");
+        assert_ne!(same_as_unknown(method, &token, method).status, 200);
     }
 }
 
@@ -250,7 +247,7 @@ fn without_settings_there_is_no_page() {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn the_page_is_private() {
-    let _turn = take_turn();
+    let _server = SmallServer::take();
     let page = page_with(&sign(header(), claims(), "current"));
     let header = |name: &str| page.headers[name].to_str().unwrap();
     assert_eq!(header("cache-control"), "private, no-store");
@@ -271,7 +268,7 @@ fn the_page_is_private() {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_letter_counts_once() {
-    let _turn = take_turn();
+    let _server = SmallServer::take();
     let (ada, mut ben) = (writer(), writer());
     // For two Macs.
     ben.add_mac(&keys(0));
@@ -304,7 +301,7 @@ fn a_letter_counts_once() {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn a_finished_day_becomes_anonymous() {
-    let _turn = take_turn();
+    let _server = SmallServer::take();
     let (ada, ben) = (writer(), writer());
     run_hourly_job();
     assert_eq!(
@@ -368,7 +365,7 @@ fn a_finished_day_becomes_anonymous() {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn the_page_shows_groups_and_nobody() {
-    let _turn = take_turn();
+    let _server = SmallServer::take();
     let (ada, ben) = (writer(), writer());
     add_accounts(28);
     sql("INSERT INTO vault_sizes SELECT id, 3000000 FROM accounts ORDER BY id LIMIT 8");
@@ -425,7 +422,7 @@ fn the_page_shows_groups_and_nobody() {
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
 fn letters_go_out_without_the_tables() {
-    let _turn = take_turn();
+    let _server = SmallServer::take();
     let (ada, ben) = (writer(), writer());
     let rename = |from: &str, to: &str| {
         for table in ["letter_counters", "letters_by_day"] {

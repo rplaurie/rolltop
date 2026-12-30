@@ -38,11 +38,31 @@ pub fn server() -> String {
     variable(SERVER.with_borrow(|name| *name))
 }
 
-/// Makes the rest of this thread's requests go to the server whose database can only have
-/// 4 MB, and all its vaults together too. It isn't shared, so only one test may use it at a
-/// time: one in `space.rs`, and those in `admin/`, which take turns.
-pub fn use_small_server() {
-    SERVER.set("ROLLTOP_TEST_SMALL_SERVER");
+/// The server whose database can only have 4 MB, and all its vaults together too, empty as at
+/// the start. The rest of this thread's requests go there. Only one test can have it at a
+/// time: one in `space.rs`, and those in `admin/`.
+pub struct SmallServer(#[allow(dead_code)] MutexGuard<'static, ()>);
+
+impl SmallServer {
+    pub fn take() -> Self {
+        static TURN: Mutex<()> = Mutex::new(());
+        let turn = TURN.lock().unwrap_or_else(|error| error.into_inner());
+        SERVER.set("ROLLTOP_TEST_SMALL_SERVER");
+        // Whichever test had it last, also in another test program, may have left it full.
+        // What belongs to an account goes with it, and `deleted_accounts` gets its id.
+        for table in [
+            "accounts",
+            "deleted_accounts",
+            "attempts",
+            "rate_limits",
+            "letter_counters",
+            "letters_by_day",
+        ] {
+            sql(&format!("DELETE FROM {table}"));
+        }
+        assert_eq!(sql("SELECT bytes FROM vaults_total"), [[json!(0)]]);
+        Self(turn)
+    }
 }
 
 thread_local! {
