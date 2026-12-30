@@ -4,6 +4,7 @@ import RolltopCore
 import RolltopEditor
 import RolltopNotes
 import SwiftUI
+import Synchronization
 import Testing
 
 // Tests with a process of their own need Swift 6.2.
@@ -47,6 +48,24 @@ struct SidebarClickTests {
     @Test func aClickInFocusModeAlsoLeavesIt() async {
         await #expect(processExitsWith: .success) { try await SidebarClicks().aClickInFocusModeAlsoLeavesIt() }
     }
+
+    /// As when the Mac is so busy that a click takes longer than expected.
+    @Test func aClickInANameMayOutlastTheTimeForIt() async {
+        await #expect(processExitsWith: .success) { try await SidebarClicks().aClickInANameMayOutlastTheTimeForIt() }
+    }
+
+    @Test func aTestThatHangsEndsItselfAndSaysWhere() async {
+        await withKnownIssue {
+            await withKnownIssue {
+                await #expect(processExitsWith: .success) { try await SidebarClicks().hang() }
+            } matching: { issue in
+                issue.comments.contains { $0.rawValue.contains("hung for 2 seconds in this step: a press on B other") }
+            }
+        } matching: { issue in
+            // The process failed.
+            if case .expectationFailed = issue.kind { issue.comments.isEmpty } else { false }
+        }
+    }
 }
 #endif
 
@@ -62,8 +81,10 @@ private final class SidebarClicks {
     private let model: NotesModel
     private let focusMode = FocusMode(scheduler: NeverScheduler())
     private let window: ClickableWindow
+    private let watchdog: Watchdog
 
     init() async throws {
+        watchdog = Watchdog { [directory, defaultsName] in Self.removeFiles(directory, defaultsName) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         vault = try Vault.open(path: directory.appending(path: "vault.sqlite").path, key: Data(repeating: 1, count: 32))
         outer = try vault.createFolder(parentId: nil, title: "A outer").id
@@ -91,11 +112,14 @@ private final class SidebarClicks {
             return nil
         }
         // The app finishes launching, which takes the key window's status away.
+        watchdog.step("the launch")
         runApp(for: 0.1) {}
         try await waitFor("the sidebar's rows") { self.table?.numberOfRows == self.items.count }
     }
 
-    deinit {
+    deinit { Self.removeFiles(directory, defaultsName) }
+
+    private nonisolated static func removeFiles(_ directory: URL, _ defaultsName: String) {
         try? FileManager.default.removeItem(at: directory)
         UserDefaults.standard.removePersistentDomain(forName: defaultsName)
     }
@@ -107,6 +131,15 @@ private final class SidebarClicks {
         [nil, .allNotes, .recentNotes, .folder(outer), .folder(inner), .folder(other), nil, .inbox, .drafts, .sent]
     }
 
+    private func name(_ item: SidebarItem) -> String {
+        switch item {
+        case .folder(outer): "A outer"
+        case .folder(inner): "Inner"
+        case .folder(other): "B other"
+        default: "\(item)"
+        }
+    }
+
     private func views<V: NSView>(_ type: V.Type) -> [V] {
         func all(in view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
         return all(in: window.contentView!).compactMap { $0 as? V }
@@ -115,6 +148,7 @@ private final class SidebarClicks {
     private var table: NSTableView? { views(NSTableView.self).first }
 
     private func waitFor(_ what: String, _ condition: () -> Bool) async throws {
+        watchdog.step("waiting for \(what)")
         for _ in 0..<200 {
             window.layoutIfNeeded()
             if condition() { return }
@@ -126,6 +160,7 @@ private final class SidebarClicks {
 
     /// Selects `item`, and opens and changes a new note with the cursor in it.
     private func openNote(from item: SidebarItem) async throws -> UUID {
+        watchdog.step("opening a note from \(name(item))")
         let note = try vault.createNote(parentId: nil, title: "note", body: "note").id
         model.selectSidebar(item)
         model.openNote(note)
@@ -143,11 +178,16 @@ private final class SidebarClicks {
     /// Where on a row to click.
     private enum Spot { case title, end, triangle }
 
+    /// Whether the button goes up in time, later than `runApp` expects, or not at all.
+    private enum Release { case inTime, late, never }
+
     /// Presses and releases the button on a row, moving by `distance` meanwhile,
     /// and moves the mouse on at once.
     private func click(
-        _ item: SidebarItem, at spot: Spot = .title, holding time: TimeInterval = 0.02, moving distance: CGFloat = 0
+        _ item: SidebarItem, at spot: Spot = .title, holding time: TimeInterval = 0.02, moving distance: CGFloat = 0,
+        release: Release = .inTime
     ) async throws {
+        watchdog.step("a \(release == .never ? "press" : "click") on \(name(item)), at its \(spot), \(time) s, \(distance) pt")
         let table = try #require(table)
         let row = try #require(items.firstIndex(of: item))
         let area: NSRect
@@ -172,7 +212,7 @@ private final class SidebarClicks {
                 eventNumber: 0, clickCount: type == .mouseMoved ? 0 : 1, pressure: 1
             )!
         }
-        runApp(for: time + 0.1) {
+        runApp(for: release == .inTime ? time + 0.1 : 0) {
             // Otherwise the window takes the press only to become the key window.
             self.window.makeKey()
             NSApp.postEvent(event(.leftMouseDown, 0), atStart: false)
@@ -184,6 +224,7 @@ private final class SidebarClicks {
                     }
                 }
             }
+            if release == .never { return }
             after(time) {
                 NSApp.postEvent(event(.leftMouseUp, distance), atStart: false)
                 for step in 1...3 { NSApp.postEvent(event(.mouseMoved, distance + CGFloat(step)), atStart: false) }
@@ -262,15 +303,32 @@ private final class SidebarClicks {
         #expect(model.openNoteID == note)
     }
 
-    func renamingKeepsTheNoteOpen() async throws {
-        let note = try await openNote(from: .folder(other))
-        model.beginRenaming(other)
+    private func openNoteAndRename(_ folder: UUID) async throws -> UUID {
+        let note = try await openNote(from: .folder(folder))
+        model.beginRenaming(folder)
         try await waitFor("the name's field") { self.window.firstResponder is NSTextView && !(self.window.firstResponder is MarkdownTextView) }
+        return note
+    }
+
+    func renamingKeepsTheNoteOpen() async throws {
+        let note = try await openNoteAndRename(other)
         try await click(.folder(other))
         #expect(model.openNoteID == note)
         // On the row but beside its name.
         try await click(.folder(other), at: .end)
         #expect(model.openNoteID == note)
+    }
+
+    func aClickInANameMayOutlastTheTimeForIt() async throws {
+        let note = try await openNoteAndRename(other)
+        try await click(.folder(other), holding: 0.3, release: .late)
+        #expect(model.openNoteID == note)
+    }
+
+    func hang() async throws {
+        _ = try await openNoteAndRename(other)
+        watchdog.setLimit(seconds: 2)
+        try await click(.folder(other), release: .never)
     }
 
     func aClickInFocusModeAlsoLeavesIt() async throws {
@@ -301,30 +359,45 @@ private func after(_ delay: TimeInterval, _ action: @escaping @MainActor () -> V
     RunLoop.main.add(timer, forMode: .common)
 }
 
+/// How many times `runApp` has been called.
+@MainActor private var runCount = 0
+
 /// Calls `start` and handles events as the running app does, for `time` and until it
 /// has handled those posted by then, however busy the Mac is. What the app puts on the
 /// main queue meanwhile waits for the next `await`.
 @MainActor
 private func runApp(for time: TimeInterval, _ start: @escaping @MainActor () -> Void) {
     var isDone = false
+    runCount += 1
+    let run = runCount
     RunLoop.main.perform {
         MainActor.assumeIsolated {
-            // Marks the event that ends this.
+            // Marks the events that end this. One of an earlier run may still be waiting.
             let end = 70
             let monitor = NSEvent.addLocalMonitorForEvents(matching: .applicationDefined) { event in
-                if event.data1 == end { NSApp.stop(nil) }
+                if event.data1 == end, event.data2 == run { NSApp.stop(nil) }
                 return event
             }
+            var ending: Timer?
             after(0) {
                 start()
-                after(time) {
-                    NSApp.postEvent(NSEvent.otherEvent(
-                        with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
-                        windowNumber: 0, context: nil, subtype: 0, data1: end, data2: 0
-                    )!, atStart: false)
+                // A text view that follows the mouse in a loop of its own drops events it
+                // doesn't know, such as this one, and then `NSApp.run` would never end.
+                // Such loops don't run in the default mode, so this timer waits for their
+                // end. It repeats in case an event gets lost in another way.
+                let timer = Timer(fire: Date(timeIntervalSinceNow: time), interval: 0.05, repeats: true) { _ in
+                    MainActor.assumeIsolated {
+                        NSApp.postEvent(NSEvent.otherEvent(
+                            with: .applicationDefined, location: .zero, modifierFlags: [], timestamp: 0,
+                            windowNumber: 0, context: nil, subtype: 0, data1: end, data2: run
+                        )!, atStart: false)
+                    }
                 }
+                RunLoop.main.add(timer, forMode: .default)
+                ending = timer
             }
             NSApp.run()
+            ending?.invalidate()
             monitor.map(NSEvent.removeMonitor)
             isDone = true
         }
@@ -332,6 +405,48 @@ private func runApp(for time: TimeInterval, _ start: @escaping @MainActor () -> 
     // AppKit can stop the run loop it's called from. If that were the test
     // runner's, the tests would end here.
     while !isDone { CFRunLoopRunInMode(.defaultMode, 0.01, true) }
+}
+
+/// Ends this process if a step of its test hangs, or if the test run that waits for it
+/// is gone. Works on a queue of its own, because the main thread is what hangs.
+private final class Watchdog: Sendable {
+    private let timer: any DispatchSourceTimer
+    private let parent: any DispatchSourceProcess
+    private let state = Mutex((step: "", limit: 60))
+
+    init(cleanUp: @escaping @Sendable () -> Void) {
+        let queue = DispatchQueue(label: "watchdog", qos: .userInteractive)
+        let parentID = getppid()
+        timer = DispatchSource.makeTimerSource(queue: queue)
+        parent = DispatchSource.makeProcessSource(identifier: parentID, eventMask: .exit, queue: queue)
+        // Keeps the watchdog until the process ends.
+        timer.setEventHandler { [self] in
+            let (step, limit) = state.withLock { $0 }
+            Issue.record("The test hung for \(limit) seconds in this step: \(step)")
+            cleanUp()
+            _exit(EXIT_FAILURE)
+        }
+        parent.setEventHandler {
+            cleanUp()
+            _exit(EXIT_FAILURE)
+        }
+        step("the start")
+        timer.activate()
+        parent.activate()
+        // It may have ended before the source watched it.
+        if getppid() != parentID { _exit(EXIT_FAILURE) }
+    }
+
+    /// Call this when a step begins. Each has the whole time.
+    func step(_ name: String) {
+        state.withLock { state in
+            state.step = name
+            timer.schedule(deadline: .now() + .seconds(state.limit))
+        }
+    }
+
+    /// For the steps after this.
+    func setLimit(seconds: Int) { state.withLock { $0.limit = seconds } }
 }
 
 /// Takes clicks as the key window does, without taking the user's focus.
