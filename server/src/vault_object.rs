@@ -44,6 +44,8 @@ enum Command {
     Pull {
         cursor: u64,
     },
+    /// How much the account's records count for.
+    Used,
     Growth {
         records: Vec<NewSize>,
         limit: u64,
@@ -116,6 +118,11 @@ impl Vaults {
     /// The first page of records after `cursor`.
     pub async fn pull(&self, account: &AccountId, cursor: u64) -> ApiResult<Pulled> {
         self.call(account, &Command::Pull { cursor }).await
+    }
+
+    /// How much the account's records count for. A push compares the same number with the limit.
+    pub async fn used(&self, account: &AccountId) -> ApiResult<u64> {
+        self.call(account, &Command::Used).await
     }
 
     /// The most that a push can add to the vault, as far as can be told before it is stored.
@@ -278,6 +285,7 @@ impl DurableObject for Vault {
         }
         match command {
             Command::Pull { cursor } => reply(self.pull(cursor)?),
+            Command::Used => reply(self.totals()?.used),
             Command::Growth { records, limit } => reply(self.growth(&records, limit)?),
             Command::Push { records, limit } => reply(self.push(&records, limit)?),
             Command::Delete => unreachable!("handled above"),

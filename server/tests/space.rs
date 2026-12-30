@@ -9,6 +9,7 @@ use rolltop_crypto::{AccountMasterKey, RecordKey, RecoveryKey};
 use rolltop_wire::account::path as account_path;
 use rolltop_wire::account::*;
 use rolltop_wire::opaque::*;
+use rolltop_wire::usage::{self, StorageGrowth, UsageRequest, UsageResponse};
 use rolltop_wire::vault::*;
 use rolltop_wire::{ApiError, Identity};
 
@@ -183,6 +184,38 @@ fn the_quota_grows_with_the_accounts_age() {
     let storage = pull(&session).storage.unwrap();
     assert_eq!(storage.limit, 100_000_000);
     assert_eq!(storage.limit_grows_in_seconds, None);
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn an_account_sees_how_much_it_stores() {
+    let (session, other) = (new_session(), new_session());
+    let ask = |session: &Session| -> UsageResponse {
+        post_as(session, usage::PATH, &UsageRequest {}).unwrap()
+    };
+    let growth = StorageGrowth {
+        per_day: 1_000_000,
+        up_to: 100_000_000,
+    };
+    assert_eq!(ask(&session).storage_growth, Some(growth));
+    // Always what a push is told, which is what the quota is compared with.
+    let answer = push(&session, &[record(1, 0, 900_000), record(2, 0, 100)]);
+    assert_eq!(answer.storage.used, 900_500);
+    let answer = push(&session, &[deletion(1, 1)]);
+    let storage = ask(&session).storage;
+    assert_eq!(storage.used, answer.storage.used);
+    assert_eq!(storage.limit, 2_000_000);
+    assert!(storage.limit_grows_in_seconds.is_some());
+    assert_eq!(ask(&other).storage.used, 0);
+
+    make_older(&session, 97);
+    assert_eq!(ask(&session).storage.limit, 99_000_000);
+    assert_eq!(ask(&session).storage_growth, Some(growth));
+    make_older(&session, 1);
+    let usage = ask(&session);
+    assert_eq!(usage.storage.limit, 100_000_000);
+    assert_eq!(usage.storage.limit_grows_in_seconds, None);
+    assert_eq!(usage.storage_growth, None);
 }
 
 /// As for the accounts that were there before there was a quota.

@@ -46,6 +46,8 @@ public final class AccountFlow {
     public static let newPasswordMinimum = Int(newPasswordMinChars())
 
     public let account: AccountModel
+    /// For Settings.
+    public let usage: UsageModel
     /// For turning off letters while signing out.
     public weak var letters: LettersModel?
     /// Nil while the window is closed.
@@ -93,6 +95,7 @@ public final class AccountFlow {
 
     public init(account: AccountModel, scheduler: any Scheduler = TaskScheduler()) {
         self.account = account
+        usage = UsageModel(account: account)
         self.scheduler = scheduler
     }
 

@@ -7,6 +7,7 @@
 //! - [`vault`]: the same for syncing notes and folders.
 //! - [`letters`]: the same for letters.
 //! - [`live`]: the WebSocket that tells a Mac when there is something new.
+//! - [`usage`]: how much of what an account may store and send is used.
 //! - [`ApiError`]: the body of every unsuccessful answer.
 //!
 //! The app uses the default features. The server uses `default-features = false`,
@@ -355,6 +356,16 @@
 //! A letter that hasn't been acknowledged after [`letters::LONGEST_WAIT`] is deleted. The
 //! sender isn't told.
 //!
+//! # Usage
+//!
+//! For the user to see, C sends a `UsageRequest` to [`usage::PATH`] with its session token. S
+//! answers `UsageResponse` with the account's storage and how much of what it may send in
+//! letters is used. It only looks: this counts neither as a push nor as a letter. It has a rate
+//! limit of its own.
+//!
+//! What was sent comes back bit by bit, and not at a certain time. So a client can't say when
+//! a new day begins, only that everything is back within the period.
+//!
 //! # Live connection
 //!
 //! A Mac that is signed in keeps a WebSocket open at [`live::PATH`], with the session token in
@@ -381,6 +392,7 @@ pub mod identity;
 pub mod letters;
 pub mod live;
 pub mod opaque;
+pub mod usage;
 pub mod vault;
 
 pub use error::ApiError;

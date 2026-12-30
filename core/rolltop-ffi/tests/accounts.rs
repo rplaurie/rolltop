@@ -11,6 +11,7 @@ use std::thread;
 use futures_executor::block_on;
 use rolltop_ffi::{AccountClient, AccountError, AccountSession, PendingSignUp, SignedIn, Vault};
 use rolltop_wire::account::path;
+use rolltop_wire::usage;
 use tempfile::TempDir;
 
 const ADDRESS: &str = "12 St James's Square, London";
@@ -120,6 +121,8 @@ struct Proxy {
     /// Loses every request.
     is_down: Arc<AtomicBool>,
     seen: Arc<Mutex<Vec<String>>>,
+    /// A path that the server doesn't know, as if it were older.
+    unknown: Arc<Mutex<Option<&'static str>>>,
 }
 
 impl Proxy {
@@ -132,6 +135,7 @@ impl Proxy {
             faults: Arc::new(Mutex::new(faults.iter().copied().collect())),
             is_down: Arc::default(),
             seen: Arc::default(),
+            unknown: Arc::default(),
         };
         let handler = proxy.clone();
         thread::spawn(move || {
@@ -185,6 +189,10 @@ impl Proxy {
             self.network
         );
         request.splice(first_line..first_line, headers.into_bytes());
+        if *self.unknown.lock().unwrap() == Some(&path) {
+            let start = head.find(&path).unwrap();
+            request.splice(start..start + 1, *b"/no-");
+        }
         let mut server = TcpStream::connect(server().strip_prefix("http://").unwrap()).unwrap();
         server.write_all(&request).unwrap();
         let mut answer = Vec::new();
@@ -290,6 +298,48 @@ fn checking_the_password_leaves_the_session_alone() {
         check(&other, PASSWORD).err(),
         Some(AccountError::SessionEnded)
     );
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn the_server_says_how_much_is_used() {
+    let app = App::new();
+    let (session, _) = app.sign_up(&new_name());
+    let usage = |session: &AccountSession| block_on(app.0.usage(session.clone()));
+    let new = usage(&session).unwrap();
+    assert_eq!((new.storage.used, new.storage.limit), (0, 2_000_000));
+    let growth = new.storage_growth.unwrap();
+    assert_eq!((growth.per_day, growth.up_to), (1_000_000, 100_000_000));
+    assert_eq!((new.letter_bytes.used, new.letters.used), (0, 0));
+    assert_eq!(
+        (new.letter_bytes.limit, new.letters.limit),
+        (12_000_000, 120)
+    );
+
+    app.sign_out(&session).unwrap();
+    assert_eq!(usage(&session), Err(AccountError::SessionEnded));
+    let malformed = AccountSession {
+        token: "token".into(),
+        ..session.clone()
+    };
+    assert_eq!(usage(&malformed), Err(AccountError::Malformed));
+    let offline = App::at("http://127.0.0.1:1".into());
+    assert!(matches!(
+        block_on(offline.0.usage(session)),
+        Err(AccountError::Connection { .. })
+    ));
+}
+
+/// A server without this route answers as for any other address that it doesn't know.
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn an_older_server_does_not_say_how_much_is_used() {
+    let proxy = Proxy::new(&[]);
+    let app = proxy.app();
+    let (session, _) = app.sign_up(&new_name());
+    *proxy.unknown.lock().unwrap() = Some(usage::PATH);
+    let answer = block_on(app.0.usage(session));
+    assert_eq!(answer, Err(AccountError::UnexpectedAnswer));
 }
 
 #[test]

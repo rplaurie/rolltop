@@ -89,6 +89,24 @@ struct AccountServerTests {
         #expect(first.app.notes?.notes.map(\.title) == ["From the first Mac"])
     }
 
+    @Test func whatIsUsed() async throws {
+        let mac = try TestMac(client: AccountClient.withServer(url: #require(server)))
+        let account = mac.flow.account, model = mac.flow.usage
+        try mac.write("A note")
+        try await account.startSignUp(name: "Usage Test \(UUID().uuidString)", address: address, password: "first password")
+        try await account.finishSignUp()
+        await model.refresh()
+        guard case .known(let new, trouble: nil) = model.state else { return #expect(model.state == nil) }
+        #expect(new.storage.limit == 2_000_000 && new.letterBytes.limit == 12_000_000)
+
+        mac.sync.syncNow()
+        try await mac.wait { mac.sync.state == .synced }
+        await model.refresh()
+        guard case .known(let synced, trouble: nil) = model.state else { return #expect(model.state == nil) }
+        #expect(synced.storage.used > 200)
+        #expect(synced.letterBytes.used == 0 && synced.letters.used == 0)
+    }
+
     /// The local lock with the real Argon2id, on a Mac that forgets its password.
     @Test func theLock() async throws {
         let client = try AccountClient.withServer(url: #require(server))

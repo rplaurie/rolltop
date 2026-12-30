@@ -67,8 +67,8 @@ extension Backup {
 }
 
 /// As the server counts, with 1 MB for 1,000,000 bytes.
-private func size(_ bytes: UInt64) -> String {
-    Int64(clamping: bytes).formatted(.byteCount(style: .file))
+func size(_ bytes: UInt64) -> String {
+    Int64(clamping: bytes).formatted(.byteCount(style: .file, spellsOutZero: false))
 }
 
 /// Something about syncing that the user has to do something about. All notes are still on

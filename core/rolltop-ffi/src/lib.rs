@@ -6,6 +6,7 @@ mod letters;
 mod live;
 mod lock;
 mod sync;
+mod usage;
 mod vault;
 
 pub use account::{AccountClient, AccountError, AccountSession, PendingSignUp, SignedIn};

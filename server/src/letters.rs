@@ -56,7 +56,7 @@ const BUNDLES_BY_ACCOUNT: Limit = Limit::new("bundles by account", 120, HOUR);
 const BUNDLES_BY_PAIR: Limit = Limit::new("bundles by sender and recipient", 12, HOUR);
 /// Half of what a device can have, so that nobody can use them all up at once.
 const ONE_TIME_BY_RECIPIENT: Limit = Limit::new("one-time prekeys by recipient", 50, 24 * HOUR);
-const SEND_BY_ACCOUNT: Limit = Limit::new("send by account", 120, HOUR);
+pub const SEND_BY_ACCOUNT: Limit = Limit::new("send by account", 120, HOUR);
 const SEND_BY_PAIR: Limit = Limit::new("send by sender and recipient", 60, HOUR);
 
 // ---- This Mac's device ----

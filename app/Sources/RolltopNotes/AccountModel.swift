@@ -45,7 +45,7 @@ public final class AccountModel {
     /// The last `startRestoring`, until it is done or the notes are locked.
     @ObservationIgnored private var restoration: Restoration?
     @ObservationIgnored private let app: AppModel
-    @ObservationIgnored private let client: any AccountClientProtocol
+    @ObservationIgnored let client: any AccountClientProtocol
     @ObservationIgnored private let store: any AccountStore
     @ObservationIgnored private let defaults: UserDefaults
 

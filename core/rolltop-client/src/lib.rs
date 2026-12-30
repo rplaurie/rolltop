@@ -38,6 +38,7 @@ use rolltop_crypto::{
 };
 use rolltop_wire::account::*;
 use rolltop_wire::opaque::*;
+use rolltop_wire::usage::{self, UsageRequest, UsageResponse};
 use rolltop_wire::{ApiError, Identity, RuleError};
 use zeroize::Zeroizing;
 
@@ -219,6 +220,12 @@ impl Client {
             Ok(_) | Err(Error::Api(ApiError::Unauthorized)) => Ok(()),
             Err(error) => Err(error),
         }
+    }
+
+    /// How much of what the account may store and send is used. An older server doesn't know
+    /// this request, and then it is [`Error::UnexpectedAnswer`].
+    pub fn usage(&self, token: &SessionToken) -> Result<UsageResponse> {
+        self.0.post(usage::PATH, Some(token), &UsageRequest {})
     }
 
     /// Ends every session of the account and returns a new one. The recovery key and the

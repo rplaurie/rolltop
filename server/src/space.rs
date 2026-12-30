@@ -41,6 +41,7 @@
 //! held up by its neighbours.
 
 use rolltop_wire::ApiError;
+use rolltop_wire::usage::StorageGrowth;
 use rolltop_wire::vault::Storage;
 use worker::Env;
 
@@ -111,6 +112,19 @@ fn quota_grows_in(age: u64) -> Option<u32> {
     (quota(age) < MAX_QUOTA).then(|| (day - age % day) as u32)
 }
 
+/// How the quota of an account of this age grows. `None` if it doesn't any more.
+pub fn storage_growth(age: u64) -> Option<StorageGrowth> {
+    (quota(age) < MAX_QUOTA).then_some(StorageGrowth {
+        per_day: QUOTA_PER_DAY,
+        up_to: MAX_QUOTA,
+    })
+}
+
+/// How many bytes an account of this age can send in letters.
+pub fn letters_by_account(age: u64) -> ByteLimit {
+    ByteLimit::new("letters by account", quota(age) + EXTRA_FOR_LETTERS, DAY)
+}
+
 /// Whether an account of this age can't add anything to something that has `size` bytes: a
 /// new one from 75% of `max`, and one that is 100 days old from 95%.
 fn is_full_for(age: u64, size: u64, max: u64) -> bool {
@@ -179,9 +193,8 @@ impl Server {
         session: &CurrentSession,
         bytes: u64,
     ) -> ApiResult<CountedLetter> {
-        let by_account = quota(session.age) + EXTRA_FOR_LETTERS;
         let counted = CountedLetter {
-            by_account: ByteLimit::new("letters by account", by_account, DAY),
+            by_account: letters_by_account(session.age),
             by_network: session.is_young(),
             bytes,
         };
@@ -245,6 +258,7 @@ mod tests {
         ] {
             assert_eq!(quota(age), bytes, "{age}");
             assert_eq!(quota_grows_in(age), grows_in, "{age}");
+            assert_eq!(storage_growth(age).is_some(), grows_in.is_some(), "{age}");
         }
     }
 
@@ -268,7 +282,6 @@ mod tests {
         let push = (MAX_BATCH_BYTES + MAX_PUSH_RECORDS * STORED_OVERHEAD) as u64;
         assert!(PUSHED_BY_ACCOUNT.allows(push) && GROWTH_BY_NETWORK.allows(push));
         let letter = (LetterBody::MAX_LEN + MAX_DEVICES * KeyCiphertext::MAX_LEN) as u64;
-        let by_account = ByteLimit::new("", quota(0) + EXTRA_FOR_LETTERS, DAY);
-        assert!(by_account.allows(letter) && LETTERS_BY_NETWORK.allows(letter));
+        assert!(letters_by_account(0).allows(letter) && LETTERS_BY_NETWORK.allows(letter));
     }
 }

@@ -39,6 +39,8 @@ private final class Connection: AccountClientProtocol {
 
     func forgetMasterKey() { client.forgetMasterKey() }
 
+    func usage(session: AccountSession) async throws -> AccountUsage { try await client.usage(session: session) }
+
     func resetPassword(name: String, address: String, recoveryKey: String, newPassword: String) async throws -> SignedIn {
         try await client.resetPassword(name: name, address: address, recoveryKey: recoveryKey, newPassword: newPassword)
     }

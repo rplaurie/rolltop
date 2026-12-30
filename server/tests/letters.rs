@@ -19,6 +19,7 @@ use rolltop_wire::account::{
 use rolltop_wire::letters::*;
 use rolltop_wire::live::{self, Event};
 use rolltop_wire::opaque::OsRng;
+use rolltop_wire::usage::{self, UsageRequest, UsageResponse};
 use rolltop_wire::{ApiError, Identity};
 use serde_json::{Value, json};
 use tungstenite::Message;
@@ -974,6 +975,7 @@ fn every_route_needs_a_session() {
         path::SEND,
         path::RECEIVE,
         path::ACKNOWLEDGE,
+        usage::PATH,
     ];
     for route in routes {
         let answer = send("POST", &(server() + route), None, "{}");
@@ -1373,6 +1375,75 @@ fn sending_is_limited() {
     // Others can still write to the same account, and this one to others.
     assert_eq!(bob.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
     assert_eq!(eve.mac.send(&letter_to(&bob)), Ok(SendResponse::Accepted));
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn an_account_sees_how_much_it_has_sent() {
+    let clock = Clock::hold();
+    let (ada, eve) = (writer(), writer());
+    let ask = |who: &Writer| -> Result<UsageResponse, ApiError> {
+        post_as(&who.mac.session, usage::PATH, &UsageRequest {})
+    };
+    let sent = |who: &Writer| {
+        let usage = ask(who).unwrap();
+        assert_eq!(
+            (usage.letter_bytes.limit, usage.letters.limit),
+            (12_000_000, 120)
+        );
+        (usage.letter_bytes.used, usage.letters.used)
+    };
+    assert_eq!(sent(&eve), (0, 0));
+    let mut letter = letter_to(&ada);
+    letter.body = body(1_000_000);
+    let bytes = 1_000_000 + KEY as u64;
+    for number in 1..=3 {
+        letter.letter_id = LetterId::from_bytes(random());
+        assert_eq!(eve.mac.send(&letter), Ok(SendResponse::Accepted));
+        // Some may be back already, at 139 bytes and a thirtieth of a letter a second.
+        let (used_bytes, used) = sent(&eve);
+        assert_eq!(used, number);
+        let expected = number * bytes;
+        assert!(
+            (expected - 4000..expected + 500).contains(&used_bytes),
+            "{used_bytes}, not about {expected}"
+        );
+    }
+    // Asking uses nothing up, and nobody else is told.
+    let before = sent(&eve);
+    for _ in 0..20 {
+        let now = sent(&eve);
+        assert!(now.0 <= before.0 && now.1 <= before.1);
+    }
+    assert_eq!(sent(&ada), (0, 0));
+
+    // Refused letters count towards the hour, but not towards the day.
+    let mut old = letter_to(&ada);
+    old.list_version = 9;
+    eve.mac.send(&old).unwrap();
+    assert_eq!(sent(&eve).1, 4);
+    assert!(sent(&eve).0 <= before.0);
+
+    // It comes back bit by bit: 500 kB in an hour.
+    clock.advance(3600);
+    let (used_bytes, used) = sent(&eve);
+    assert_eq!(used, 0);
+    let expected = 3 * bytes - 500_000;
+    assert!(
+        (expected - 8000..=expected + 500).contains(&used_bytes),
+        "{used_bytes}"
+    );
+    clock.advance(12 * 3600);
+    assert_eq!(sent(&eve), (0, 0));
+
+    // More as the account gets older.
+    make_older(&eve.mac.session, 98);
+    assert_eq!(ask(&eve).unwrap().letter_bytes.limit, 110_000_000);
+
+    // Asking has a limit of its own.
+    let refused = (0..130).find_map(|_| ask(&ada).err());
+    assert_about(wait(Err::<(), _>(refused.unwrap())), 30);
+    assert_eq!(ada.mac.send(&letter_to(&eve)), Ok(SendResponse::Accepted));
 }
 
 /// Mailboxes share their storage as well.

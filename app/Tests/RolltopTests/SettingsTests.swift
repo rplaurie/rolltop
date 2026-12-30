@@ -100,4 +100,71 @@ import Testing
         try await mac.wait { tabs.account.fittingSize.height != signedOut.height }
         #expect(tabs.account.fittingSize.width == 460)
     }
+
+    private var accountTab: some View {
+        AccountTab(account: mac.flow, export: ExportModel(app: mac.app, composer: mac.composer)).settingsTab()
+    }
+
+    private var height: CGFloat { NSHostingView(rootView: accountTab).fittingSize.height }
+
+    @Test func theAccountTabSaysHowMuchIsUsed() async throws {
+        let signedOut = height
+        mac.store.session = session("token")
+        await mac.flow.restore()
+        let gate = Gate()
+        mac.client.duringUsage = { await gate.wait() }
+        let window = try await KeyWindow.open(accountTab, width: 460, height: 600)
+        defer { window.close() }
+        // The tab asks by itself. Nothing waits for the answer, and the lines have their place.
+        try await mac.wait { !mac.client.usageAsked.isEmpty }
+        #expect(mac.flow.usage.state == .asking)
+        let asking = height
+        gate.open()
+        try await mac.wait { mac.flow.usage.state == .known(usage(), trouble: nil) }
+        #expect(height == asking)
+        // More to say takes more room.
+        mac.client.error = .Connection(message: "")
+        await mac.flow.usage.refresh()
+        #expect(height > asking)
+        mac.client.error = nil
+
+        // Someone else signs in while the tab is open.
+        try await mac.flow.account.signOut()
+        #expect(height == signedOut)
+        let count = mac.client.usageAsked.count
+        try await mac.flow.account.signIn(name: "Ada", address: "address", password: "password")
+        try await mac.wait { mac.client.usageAsked.count > count }
+        #expect(mac.client.usageAsked.last == "signed in")
+    }
+
+    /// Settings opens with the other tab, and must not take longer for this one.
+    @Test func openingSettingsAsksNothingYet() async throws {
+        mac.store.session = session("token")
+        await mac.flow.restore()
+        let view = SettingsView(settings: settings, account: mac.flow, export: ExportModel(app: mac.app, composer: mac.composer))
+        let window = try await KeyWindow.open(view, width: 460, height: 300)
+        defer { window.close() }
+        try await window.settle()
+        #expect(mac.client.usageAsked.isEmpty)
+    }
+
+    @Test func anOlderServerLeavesTheLinesAway() async throws {
+        mac.store.session = session("token")
+        await mac.flow.restore()
+        let asking = height
+        mac.client.usage = nil
+        await mac.flow.usage.refresh()
+        #expect(mac.flow.usage.state == .unsupported)
+        #expect(height < asking)
+    }
+
+    @Test func voiceOverReadsHowMuchIsUsed() {
+        func storage(_ state: UsageModel.State) -> String { UsageRow(label: "", state: state, line: UsageLine.storage).spoken }
+        #expect(storage(.asking) == "Loading")
+        #expect(storage(.known(usage(), trouble: nil)) == "3.4 MB of 14 MB. 1 MB more each day, up to 100 MB.")
+        #expect(storage(.known(usage(), trouble: .offline)).hasSuffix(" You’re offline, so this is from earlier."))
+        #expect(storage(.unknown(.offline)) == "Not known while you’re offline.")
+        #expect(UsageRow(label: "", state: .known(usage(), trouble: nil), line: UsageLine.letters).spoken
+            == "1.2 MB of 24 MB sent today. Room for more comes back bit by bit, within a day.")
+    }
 }

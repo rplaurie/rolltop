@@ -17,6 +17,9 @@
 //!
 //! Some limits are for bytes. There each byte takes a share of the period to come back.
 //!
+//! The stored time also says how much is used, so [`Server::used`] can tell an account that
+//! without counting anything.
+//!
 //! D1 has one primary database that runs one transaction at a time, so simultaneous
 //! requests can't slip past a limit. Cloudflare's rate limiting binding can't do this:
 //! its longest window is 60 seconds, and each location counts for itself.
@@ -29,6 +32,7 @@
 use std::net::IpAddr;
 
 use rolltop_wire::ApiError;
+use rolltop_wire::usage::Allowance;
 use serde::Deserialize;
 use worker::wasm_bindgen::JsValue;
 use worker::{Request, console_error};
@@ -58,6 +62,20 @@ impl Limit {
             period,
             interval: period / attempts,
         }
+    }
+
+    fn attempts(&self) -> u32 {
+        self.period / self.interval
+    }
+}
+
+/// How much of `limit` is used if all of it is back in `seconds`: exactly what can't be used
+/// now.
+fn allowance(limit: u64, period: u32, seconds: u32) -> Allowance {
+    let used = (u128::from(limit) * u128::from(seconds)).div_ceil(period.into());
+    Allowance {
+        used: used.min(limit.into()) as u64,
+        limit,
     }
 }
 
@@ -272,6 +290,34 @@ impl Server {
         }
     }
 
+    /// How many attempts of a limit are used. Changes nothing.
+    pub async fn used(&self, limit: &Limit, who: &[u8]) -> ApiResult<Allowance> {
+        let seconds = self.seconds_until_full(limit.name, who).await?;
+        Ok(allowance(limit.attempts().into(), limit.period, seconds))
+    }
+
+    /// The same for bytes.
+    pub async fn bytes_used(&self, limit: &ByteLimit, who: &[u8]) -> ApiResult<Allowance> {
+        let seconds = self.seconds_until_full(limit.name, who).await?;
+        Ok(allowance(limit.bytes, limit.period, seconds))
+    }
+
+    async fn seconds_until_full(&self, name: &str, who: &[u8]) -> ApiResult<u32> {
+        #[derive(Deserialize)]
+        struct Wait {
+            seconds: u32,
+        }
+        let wait: Option<Wait> = self
+            .db
+            .first(
+                "SELECT full_at - unixepoch() AS seconds FROM rate_limits
+                 WHERE key = ?1 AND full_at > unixepoch()",
+                &[self.key(name, who)],
+            )
+            .await?;
+        Ok(wait.map_or(0, |wait| wait.seconds))
+    }
+
     /// Remembers for `seconds` that something has happened, like a counter and with as
     /// little.
     pub async fn remember(&self, what: &str, who: &[u8], seconds: u32) -> ApiResult<()> {
@@ -337,6 +383,33 @@ mod tests {
             assert_eq!(limit.interval(bytes), seconds, "{bytes}");
         }
         assert!(limit.allows(1000) && !limit.allows(1001) && !limit.allows(u64::MAX));
+    }
+
+    #[test]
+    fn what_is_used_is_what_cannot_be_used_now() {
+        let attempts = Limit::new("", 120, HOUR);
+        let used = |seconds| allowance(attempts.attempts().into(), attempts.period, seconds).used;
+        for (seconds, expected) in [
+            (0, 0),
+            (1, 1),
+            (30, 1),
+            (31, 2),
+            (HOUR - 1, 120),
+            (HOUR, 120),
+        ] {
+            assert_eq!(used(seconds), expected, "{seconds}");
+        }
+
+        let limit = ByteLimit::new("", 12_000_000, DAY);
+        for seconds in [0, 1, 1000, DAY / 2, DAY - 1, DAY] {
+            let Allowance { used, limit: all } = allowance(limit.bytes, DAY, seconds);
+            assert_eq!(all, 12_000_000);
+            // As `Server::add` checks it.
+            let fits = |bytes| seconds + limit.interval(bytes) <= DAY;
+            assert!(fits(all - used) && !fits(all - used + 1), "{seconds}");
+        }
+        // A limit that has become smaller.
+        assert_eq!(allowance(10, 100, 200).used, 10);
     }
 
     #[test]

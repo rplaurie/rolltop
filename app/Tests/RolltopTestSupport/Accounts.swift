@@ -21,6 +21,19 @@ func report(
     )
 }
 
+func usage(
+    stored: UInt64 = 3_400_000, of limit: UInt64 = 14_000_000, serverIsFull: Bool = false,
+    letterBytes: UInt64 = 1_200_000, letters: UInt64 = 0
+) -> AccountUsage {
+    let isGrowing = limit < 100_000_000
+    return AccountUsage(
+        storage: AccountStorage(used: stored, limit: limit, limitGrowsInSeconds: isGrowing ? 3600 : nil, serverIsFull: serverIsFull),
+        storageGrowth: isGrowing ? AccountStorageGrowth(perDay: 1_000_000, upTo: 100_000_000) : nil,
+        letterBytes: AccountAllowance(used: letterBytes, limit: limit + 10_000_000),
+        letters: AccountAllowance(used: letters, limit: 120)
+    )
+}
+
 /// Holds up whoever waits, until it opens.
 final class Gate: Sendable {
     private let state = Mutex((isOpen: false, waiting: [CheckedContinuation<Void, Never>]()))
@@ -100,6 +113,22 @@ final class FakeClient: AccountClientProtocol, @unchecked Sendable {
         typed = [current, new]
         if let error { throw error }
         return RolltopTestSupport.session("changed")
+    }
+
+    /// What the account has used. Nil fails with `.UnexpectedAnswer`, as an older server does.
+    var usage: AccountUsage? = RolltopTestSupport.usage()
+    /// Runs in the middle of asking for it.
+    var duringUsage: @MainActor () async -> Void = {}
+    /// Whose usage was asked for, by token.
+    private(set) var usageAsked: [String] = []
+
+    func usage(session: AccountSession) async throws -> AccountUsage {
+        usageAsked.append(session.token)
+        let usage = usage
+        await duringUsage()
+        if let error { throw error }
+        guard let usage else { throw AccountError.UnexpectedAnswer }
+        return usage
     }
 
     /// The account's vault key, for turning on the local lock.

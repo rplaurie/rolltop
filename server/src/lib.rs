@@ -7,6 +7,7 @@ use rolltop_wire::letters::{
 };
 use rolltop_wire::live;
 use rolltop_wire::opaque::OsRng;
+use rolltop_wire::usage::PATH as USAGE;
 use rolltop_wire::vault::{MAX_PUSH_BODY, path as vault_path};
 use serde::Serialize;
 use worker::*;
@@ -20,6 +21,7 @@ mod mailbox;
 mod rate_limit;
 pub mod secrets;
 mod space;
+mod usage;
 mod vault;
 mod vault_object;
 
@@ -79,6 +81,7 @@ async fn fetch(req: Request, env: Env, context: Context) -> Result<Response> {
         .post_async(path::CHANGE_PASSWORD_FINISH, |req, ctx| {
             api::with_session(req, ctx, accounts::change_password_finish)
         })
+        .post_async(USAGE, |req, ctx| api::with_session(req, ctx, usage::usage))
         .post_async(vault_path::PULL, |req, ctx| {
             api::with_session(req, ctx, vault::pull)
         })

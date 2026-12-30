@@ -459,6 +459,12 @@ A new password needs at least 10 characters. The Rust core checks that (`NEW_PAS
 
 The name and password fields are marked for password managers. Without an Apple Developer account the app can't be linked to the website, so macOS doesn't suggest the right login by itself. The address isn't marked, and is always typed by hand.
 
+### How much is used
+
+For someone who is signed in, the Account tab of Settings says how much of the account's storage is used and how fast it grows, and how much of what they may send in letters. Sending has two limits, the bytes in a day and the letters in an hour. The tab shows the one that is nearer to full. What has been sent comes back bit by bit, not at midnight.
+
+The app asks the server for these numbers when the tab opens and when the user comes back to it, with `POST /account/usage`. The answer is only numbers, and only about the caller's own account. The storage is the number that the server compares with the quota, and the rest is worked out from the counters of its rate limits. So the server stores nothing new for this, except how often an account asks: 120 times an hour at most. The app keeps the last answer in memory until it quits, and never writes it to disk. Without a connection, the tab says that the numbers are from earlier. If the server is too old to know the request, the lines aren't there. [`UsageModel`](app/Sources/RolltopNotes/UsageModel.swift) and [`usage.rs`](server/src/usage.rs) have the rest.
+
 ## Sync
 
 `rolltop_sync::sync` pulls account records and pushes local changes. It saves progress in the vault, including the exact ciphertext of any unanswered push. On first sync, local and account notes are combined.
@@ -574,7 +580,7 @@ The theme, font, text size, paragraph spacing, spelling checks and sort order ar
 Settings has two tabs. Changes apply at once, also to open notes and letters.
 
 - **Formatting:** theme, font, text size, paragraph spacing, and whether [spelling](#spelling) is checked. The spacing is a multiple of the text size. It goes between paragraphs and around lists, quotes and code, but not between their rows. "Normal" is the default.
-- **Account:** the account, [the lock](#the-lock) with Touch ID, and the [export](#export).
+- **Account:** the account with [how much of it is used](#how-much-is-used), [the lock](#the-lock) with Touch ID, and the [export](#export).
 
 [`EditorFont`](app/Sources/RolltopEditor/Appearance/EditorFont.swift) lists the fonts. To add one, put its four files and its licence in a folder in `Resources/Fonts`, and add it there, in `scripts/licences.ts` and [below](#third-party-data).
 

@@ -77,7 +77,7 @@ struct FormattingSettings: View {
     }
 }
 
-/// The account, the lock and the export.
+/// The account with what it has used, the lock and the export.
 struct AccountTab: View {
     let account: AccountFlow
     let export: ExportModel
@@ -85,6 +85,7 @@ struct AccountTab: View {
     var body: some View {
         Form {
             LabeledContent("Account") { AccountSettings(flow: account) }
+            UsageSettings(model: account.usage)
 
             // Not while the notes can't be opened: then it may not be known.
             if account.account.signedInName != nil || account.account.isLockOn || account.account.isLockOff {
@@ -96,6 +97,7 @@ struct AccountTab: View {
 
             LabeledContent("Export") { ExportSettings(model: export) }
         }
+        .asksForUsage(account.usage)
     }
 }
 
