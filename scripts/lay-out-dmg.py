@@ -10,7 +10,7 @@ import sys
 # A wheel is a zip file, and Python can import from one.
 sys.path[:0] = sys.argv[1:3]
 from ds_store import DSStore  # noqa: E402
-from mac_alias import Alias  # noqa: E402
+from mac_alias import ALIAS_EJECTABLE_DISK, Alias  # noqa: E402
 
 volume = os.path.realpath(sys.argv[3])
 picture = os.path.join(volume, ".background", "background.tiff")
@@ -60,6 +60,9 @@ def write():
     alias = Alias.for_file(picture)
     # Where the image is mounted at a user's, not in the temporary folder that it is now in.
     alias.volume.posix_path = b"/Volumes/" + alias.volume.name
+    # mac_alias says a fixed disk, which macOS never takes for a disk image. It then goes by the
+    # name alone, and shows the picture of another version's image if that is open too.
+    alias.volume.disk_type = ALIAS_EJECTABLE_DISK
     with DSStore.open(os.path.join(volume, ".DS_Store"), "w+") as store:
         store["."]["vSrn"] = ("long", 1)
         store["."]["bwsp"] = window
