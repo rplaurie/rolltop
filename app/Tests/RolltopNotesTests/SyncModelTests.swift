@@ -57,7 +57,8 @@ import Testing
         try await advance(.seconds(3600))
         #expect(syncs == 0)
         #expect(sync.state == nil)
-        #expect(sync.waitingChanges() == 0)
+        #expect(sync.backup() == nil)
+        #expect(await sync.backupInBackground() == nil)
     }
 
     @Test func signingUpInAndOut() async throws {
@@ -150,6 +151,36 @@ import Testing
         #expect(syncs == 2)
         #expect(most.withLock { $0 } == 1)
         #expect(sync.state == .synced)
+    }
+
+    // MARK: What is backed up
+
+    /// The core has the tests of what the server has confirmed. Here it never confirms anything.
+    @Test func nothingIsBackedUpBeforeTheFirstSync() async throws {
+        try mac.write("One")
+        try await launch(.failure(.Offline(message: "")))
+        try mac.write("Two")
+        _ = try mac.app.vault?.saveDraft(id: nil, loadedBody: "", title: "Three", body: "# Three", answers: nil)
+        #expect(sync.backup() == Backup(notes: 0, folders: 0, letters: 0, waiting: 3))
+        #expect(await sync.backupInBackground() == sync.backup())
+        answer(.failure(.SignedOut))
+        sync.syncNow()
+        try await idle()
+        #expect(sync.backup()?.waiting == 3)
+        try await account.signOut()
+        #expect(sync.backup() == nil)
+    }
+
+    @Test(arguments: [
+        (0, 0, 0, 0, "Nothing backed up yet"),
+        (0, 0, 0, 1, "Nothing backed up yet, 1 change waiting"),
+        (1, 0, 0, 0, "1 note backed up, nothing waiting"),
+        (1204, 0, 0, 3, "\(1204.formatted()) notes backed up, 3 changes waiting"),
+        (0, 1, 2, 0, "1 folder and 2 letters backed up, nothing waiting"),
+        (5, 2, 1, 2000, "5 notes, 2 folders and 1 letter backed up, \(2000.formatted()) changes waiting"),
+    ] as [(UInt32, UInt32, UInt32, UInt32, String)])
+    func theBackupInWords(notes: UInt32, folders: UInt32, letters: UInt32, waiting: UInt32, words: String) {
+        #expect(Backup(notes: notes, folders: folders, letters: letters, waiting: waiting).summary == words)
     }
 
     // MARK: Changes that a sync brings

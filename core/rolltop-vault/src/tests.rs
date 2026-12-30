@@ -797,6 +797,28 @@ fn a_failed_key_change_leaves_the_old_key() {
     assert_eq!(contents(&mut vault), before);
 }
 
+/// This Mac can't send it, but the server can have a good copy.
+#[test]
+fn a_damaged_record_waits_unless_the_server_has_it() {
+    let (_dir, path, mut vault) = new_vault();
+    let bad = vault.create_note(None, "bad", "body").unwrap();
+    vault.create_note(None, "good", "body").unwrap();
+    let account = AccountId::from_bytes([1; 16]);
+    vault.start_sync(&account).unwrap();
+    drop(vault);
+    tamper(&path, bad.id, |ct| ct[30] ^= 0x80);
+
+    let mut vault = Vault::open(&path, key()).unwrap();
+    assert_eq!(vault.sync_status(&account).unwrap().waiting, 2);
+    assert_eq!(vault.backup(&account).unwrap().waiting, 2);
+    let confirm = "INSERT INTO sync_records (id, server_version, base_version)
+                   SELECT id, version, version FROM records";
+    vault.conn.execute(confirm, []).unwrap();
+    assert_eq!(vault.sync_status(&account).unwrap().waiting, 0);
+    let backup = vault.backup(&account).unwrap();
+    assert_eq!((backup.notes, backup.waiting), (1, 0));
+}
+
 #[test]
 fn a_damaged_record_survives_a_key_change_untouched() {
     let (_dir, path, mut vault) = new_vault();

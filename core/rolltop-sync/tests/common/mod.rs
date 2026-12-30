@@ -12,8 +12,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rolltop_client::Error as ClientError;
 use rolltop_sync::{Changes, Error, Report, Server, sync};
+use rolltop_vault::sync::Backup;
 use rolltop_vault::uuid::{Builder, Uuid};
-use rolltop_vault::{Entry, Kind, Note, SharedVault, Vault, VaultKey};
+use rolltop_vault::{Entry, Kind, Note, SharedVault, Vault, VaultError, VaultKey};
 use rolltop_wire::ApiError;
 use rolltop_wire::account::AccountId;
 use rolltop_wire::vault::{
@@ -342,6 +343,20 @@ impl Mac {
 
     pub fn sync(&self, server: &impl Server) -> Result<Report, Error> {
         sync(self, server, &account(1), |_| {})
+    }
+
+    /// What the server has. Checks that as much waits as `sync` says, which counts it in the
+    /// database.
+    pub fn backup(&self) -> Backup {
+        self.app(|vault| {
+            let backup = vault.backup(&account(1))?;
+            match vault.sync_status(&account(1)) {
+                Ok(status) => assert_eq!(backup.waiting, status.waiting),
+                Err(VaultError::NotSyncing) => assert_eq!(backup, vault.nothing_backed_up()),
+                Err(error) => return Err(error),
+            }
+            Ok(backup)
+        })
     }
 
     /// Syncs and returns everything that `sync` told the app.

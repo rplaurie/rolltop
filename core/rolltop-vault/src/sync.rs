@@ -146,6 +146,20 @@ pub struct SyncStatus {
     pub unreadable: u32,
 }
 
+/// How much of a vault an account's server has.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Backup {
+    /// Notes, folders and letters whose current version the server has confirmed. One that was
+    /// edited since doesn't count, and neither does one of which the server now has a version
+    /// that this Mac can't read. Drafts count as letters.
+    pub notes: u32,
+    pub folders: u32,
+    pub letters: u32,
+    /// How many changes the server hasn't confirmed, as in [`SyncStatus::waiting`]. Deletions
+    /// and contacts are changes too.
+    pub waiting: u32,
+}
+
 /// The plaintext of a deletion marker. Only a Mac with the vault key can make one.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub(crate) struct Marker {
@@ -949,6 +963,66 @@ impl Vault {
                 .collect(),
             unreadable: held,
         })
+    }
+
+    /// What `account`'s server has of this vault, as far as this Mac knows, without asking it.
+    /// Before the first sync with that account, everything waits.
+    ///
+    /// The app reads this again and again while it shows it. So it compares the versions in
+    /// memory with the small rows of `sync_records`, and doesn't go through the notes in the
+    /// database as [`Vault::sync_status`] does.
+    pub fn backup(&self, account: &AccountId) -> Result<Backup> {
+        if self.sync_account()?.as_ref() != Some(account) {
+            return Ok(self.nothing_backed_up());
+        }
+        let mut backup = self.nothing_backed_up();
+        let mut query = self.conn.prepare_cached(
+            "SELECT id, server_version, sent IS NOT NULL, held IS NOT NULL,
+                    coalesce(marker_version, 0)
+             FROM sync_records",
+        )?;
+        let mut rows = query.query([])?;
+        while let Some(row) = rows.next()? {
+            let id = Uuid::from_bytes(row.get(0)?);
+            let server_version = version_from_sql(row.get(1)?);
+            let (is_sent, is_held): (bool, bool) = (row.get(2)?, row.get(3)?);
+            let own_version = match self.unreadable.contains(&id) {
+                true => own_version(&self.conn, id)?.map(|own| own.version),
+                false => self.version(id),
+            };
+            let Some(own_version) = own_version else {
+                let marker_version = version_from_sql(row.get(4)?);
+                let is_waiting = server_version > 0 && marker_version > server_version;
+                backup.waiting += u32::from(is_sent || is_waiting);
+                continue;
+            };
+            if is_sent || own_version > server_version {
+                continue;
+            }
+            backup.waiting -= 1;
+            if is_held || own_version < server_version {
+                continue;
+            }
+            if let Some(node) = self.nodes.get(&id) {
+                match node.kind {
+                    Kind::Note => backup.notes += 1,
+                    Kind::Folder => backup.folders += 1,
+                }
+            } else if self.drafts.contains(id) || self.mail.kind(id) == Some(RecordKind::Letter) {
+                backup.letters += 1;
+            }
+        }
+        Ok(backup)
+    }
+
+    /// The same for an account whose server knows nothing of this vault.
+    pub fn nothing_backed_up(&self) -> Backup {
+        let records =
+            self.nodes.len() + self.drafts.len() + self.mail.len() + self.unreadable.len();
+        Backup {
+            waiting: u32::try_from(records).unwrap_or(u32::MAX),
+            ..Backup::default()
+        }
     }
 
     /// Keeps the current text of note `id` as a conflict copy beside it, before other text

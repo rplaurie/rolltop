@@ -10,7 +10,7 @@ use rolltop_sync as core;
 use rolltop_vault::uuid::Uuid;
 use rolltop_vault::{
     self as vault,
-    sync::{Changes, SyncStatus},
+    sync::{Backup, Changes, SyncStatus},
 };
 use rolltop_wire::account::{AccountId, Session};
 use rolltop_wire::vault::Storage as AccountStorage;
@@ -91,6 +91,19 @@ pub struct SyncStatus {
     /// How many of the account's records this Mac can't read. They may be damaged, or
     /// from a newer version of the app.
     pub unreadable: u32,
+}
+
+/// How much of a vault an account's server has.
+#[uniffi::remote(Record)]
+pub struct Backup {
+    /// How many notes, folders and letters the server has confirmed just as they are now.
+    /// Drafts count as letters.
+    pub notes: u32,
+    pub folders: u32,
+    pub letters: u32,
+    /// How many changes the server hasn't confirmed, whatever the reason. Deletions and
+    /// contacts are changes too.
+    pub waiting: u32,
 }
 
 #[uniffi::remote(Record)]
@@ -224,17 +237,14 @@ fn run(
 
 #[uniffi::export]
 impl Vault {
-    /// How far syncing with the account `account_id` has come, without asking the server.
-    /// Nil if the vault never synced with it.
-    pub fn sync_status(&self, account_id: String) -> Result<Option<SyncStatus>, VaultError> {
-        let Some(account) = AccountId::from_text(&account_id) else {
-            return Ok(None);
-        };
-        match self.lock()?.sync_status(&account) {
-            Ok(status) => Ok(Some(status)),
-            Err(vault::VaultError::NotSyncing) => Ok(None),
-            Err(error) => Err(error.into()),
-        }
+    /// What the server of the account `account_id` has of this vault, without asking it.
+    /// Before the first sync with that account, everything waits.
+    pub fn backup(&self, account_id: String) -> Result<Backup, VaultError> {
+        let vault = self.lock()?;
+        Ok(match AccountId::from_text(&account_id) {
+            Some(account) => vault.backup(&account)?,
+            None => vault.nothing_backed_up(),
+        })
     }
 }
 
@@ -343,12 +353,17 @@ mod tests {
         let vault = Vault::open(path, vec![7; 32], None).unwrap();
         vault.create_note(None, "T".into(), "B".into()).unwrap();
         let account = AccountId::from_bytes([1; 16]).to_text();
-        let status = || vault.sync_status(account.clone()).unwrap();
-        assert_eq!(status(), None);
+        let backup = || vault.backup(account.clone()).unwrap();
+        let nothing = Backup {
+            waiting: 1,
+            ..Backup::default()
+        };
+        assert_eq!(backup(), nothing);
+        assert_eq!(vault.backup("no account".into()).unwrap(), nothing);
 
         let offline = sync("http://127.0.0.1:1", &vault, u32::MAX);
         assert!(matches!(offline, Err(SyncError::Offline { .. })));
-        assert_eq!(status().unwrap().waiting, 1);
+        assert_eq!(backup(), nothing);
         for (code, answer, expected) in [
             (401, ApiError::Unauthorized, SyncError::SignedOut),
             (

@@ -3,6 +3,7 @@ mod common;
 
 use common::*;
 use rolltop_vault::drafts::{Answer, DraftEntry};
+use rolltop_vault::sync::Backup;
 use rolltop_vault::uuid::Uuid;
 
 struct Setup {
@@ -77,6 +78,12 @@ fn a_draft_and_its_answer_reach_the_other_mac() {
     assert_eq!(draft.body, body("hello"));
     assert_eq!(draft.entry.answers, Some(answer()));
     save(&s.b, Some(id), "hello", "hi");
+    let counts = |letters, waiting| Backup {
+        letters,
+        waiting,
+        ..Backup::default()
+    };
+    assert_eq!((s.a.backup(), s.b.backup()), (counts(1, 0), counts(0, 1)));
     s.b.sync(&s.server).unwrap();
     let (_, changes) = s.a.sync_changes(&s.server);
     assert_eq!(changes.drafts, [id]);

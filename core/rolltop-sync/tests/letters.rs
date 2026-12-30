@@ -86,7 +86,12 @@ fn a_letter_that_both_macs_receive_is_one_record() {
     assert_eq!(ids[0], ids[1]);
     // It was read on one before the other has synced.
     b.app(|v| v.mark_letter_read(ids[1]));
+    // The contact waits too, but isn't counted once it is there.
+    let backup = || a.backup();
+    assert_eq!((backup().letters, backup().waiting), (0, 2));
     a.sync(&server).unwrap();
+    assert_eq!((backup().letters, backup().waiting), (1, 0));
+    assert_eq!((backup().notes, backup().folders), (0, 0));
     let (_, changes) = b.sync_changes(&server);
     assert!(changes.changed.is_empty() && changes.conflicts.is_empty());
     let (_, changes) = a.sync_changes(&server);

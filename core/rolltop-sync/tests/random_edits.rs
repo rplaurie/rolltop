@@ -367,6 +367,7 @@ fn run(seed: u64) {
             95..97 if world.loses_vaults => world.server.borrow_mut().lose_vault(),
             _ => world.deliver_late_push(),
         }
+        macs[which].0.backup();
     }
     while !world.late.borrow().is_empty() {
         world.deliver_late_push();
@@ -378,6 +379,14 @@ fn run(seed: u64) {
             world.see(mac, user, &changes);
         });
         assert_eq!(result.unwrap().waiting, 0);
+        let backup = mac.backup();
+        let drafts = mac.app(|v| Ok(v.drafts().len()));
+        assert_eq!(backup.waiting, 0);
+        assert_eq!(
+            (backup.notes + backup.folders) as usize,
+            mac.everything().len()
+        );
+        assert_eq!(backup.letters as usize, drafts);
         assert_view_is_right(mac, user);
     };
     for _ in 0..2 {

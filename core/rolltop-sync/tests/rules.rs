@@ -8,6 +8,7 @@ use common::*;
 use rolltop_client::Error as ClientError;
 use rolltop_crypto::{RecordKey, open_record, seal_record};
 use rolltop_sync::{Changes, Conflict, Error, LostName, Server, sync};
+use rolltop_vault::sync::Backup;
 use rolltop_vault::uuid::Uuid;
 use rolltop_vault::{SharedVault, Vault, VaultError, VaultKey};
 use rolltop_wire::ApiError;
@@ -77,6 +78,13 @@ impl Setup {
         };
         assert!(matches!(mac.sync(&link), Err(Error::Offline(_))));
     }
+}
+
+/// How many notes and folders the server has, and how many changes it doesn't have.
+fn backup(mac: &Mac) -> (u32, u32, u32) {
+    let backup = mac.backup();
+    assert_eq!(backup.letters, 0);
+    (backup.notes, backup.folders, backup.waiting)
 }
 
 fn parent(mac: &Mac, id: Uuid) -> Option<Uuid> {
@@ -540,6 +548,55 @@ fn typing_into_a_note_that_a_sync_changes() {
     assert_eq!(s.a.notes(), ["back", "theirs"]);
 }
 
+// ---- What is backed up ----
+
+#[test]
+fn only_what_the_server_has_confirmed_is_backed_up() {
+    let s = setup();
+    let note = s.a.note("one").id;
+    let other = s.a.note("two").id;
+    s.a.app(|v| v.create_folder(None, "folder"));
+    // It never synced, also not while the server can't be reached.
+    assert_eq!(backup(&s.a), (0, 0, 3));
+    let down = Link {
+        server: &s.server,
+        pull: |_: &Online, _| Err(offline()),
+        push: |_: &Online, _: &PushRequest| Err(offline()),
+    };
+    assert!(matches!(s.a.sync(&down), Err(Error::Offline(_))));
+    assert_eq!(backup(&s.a), (0, 0, 3));
+
+    // The server has everything, but this Mac doesn't know.
+    s.sync_and_lose_answer(&s.a);
+    assert_eq!(s.server.borrow().records.len(), 3);
+    assert_eq!(backup(&s.a), (0, 0, 3));
+    s.settle();
+    assert_eq!((backup(&s.a), backup(&s.b)), ((2, 1, 0), (2, 1, 0)));
+
+    // The server has only the old text of an edited note.
+    s.a.edit(note, "changed");
+    assert_eq!(backup(&s.a), (1, 1, 1));
+    s.a.app(|v| v.delete(other));
+    assert_eq!(backup(&s.a), (0, 1, 2));
+    s.settle();
+    assert_eq!(backup(&s.a), (1, 1, 0));
+
+    // Another account has nothing of it, and this one has it still.
+    let nothing = Backup {
+        waiting: 2,
+        ..Backup::default()
+    };
+    assert_eq!(s.a.app(|v| v.backup(&account(2))), nothing);
+    assert_eq!(backup(&s.a), (1, 1, 0));
+
+    // The server has lost it, and says so when it is asked.
+    s.server.borrow_mut().lose_vault();
+    s.a.app(|v| v.restart_pull(&account(1)));
+    assert_eq!(backup(&s.a), (0, 0, 2));
+    s.a.sync(&s.server).unwrap();
+    assert_eq!(backup(&s.a), (1, 1, 0));
+}
+
 // ---- A server that is wrong, malicious or restored ----
 
 #[test]
@@ -572,8 +629,11 @@ fn only_a_marker_that_opens_deletes_a_note() {
         );
         record.ciphertext = Ciphertext::new(forged).unwrap();
     });
+    assert_eq!(backup(&s.b), (1, 0, 0));
     let report = s.b.sync(&s.server).unwrap();
     assert_eq!((report.unreadable, s.b.notes()), (1, vec!["note".into()]));
+    // The server no longer has what this Mac shows.
+    assert_eq!(backup(&s.b), (0, 0, 0));
     // This Mac's edits wait, because the server may have something newer.
     s.b.edit(note, "edited");
     let report = s.b.sync(&s.server).unwrap();
@@ -990,6 +1050,7 @@ fn a_note_that_is_too_large_does_not_hold_up_the_others() {
     s.a.note("small");
     let report = s.a.sync(&s.server).unwrap();
     assert_eq!((report.too_large, report.waiting), (vec![large], 1));
+    assert_eq!(backup(&s.a), (1, 0, 1));
     s.b.sync(&s.server).unwrap();
     assert_eq!(s.b.notes(), ["small"]);
     s.a.edit(large, "shorter");

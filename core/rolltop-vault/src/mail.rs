@@ -235,6 +235,11 @@ impl NewLetter {
 }
 
 impl Mail {
+    /// How many letters and contacts there are.
+    pub fn len(&self) -> usize {
+        self.letters.len() + self.contacts.len()
+    }
+
     /// `title` is [`Payload::shown_title`], and `preview` is [`Payload::preview`].
     pub fn show(
         &mut self,

@@ -101,12 +101,17 @@ public final class SyncModel {
     /// Whether a sync is running, for tests.
     var isRunning: Bool { task != nil }
 
-    /// How many changes the server doesn't have. This reads the vault.
-    public func waitingChanges() -> Int {
-        guard let session = account.session,
-              let status = try? app.vault?.syncStatus(accountId: session.accountId)
-        else { return 0 }
-        return Int(status.waiting)
+    /// How much of the vault the server has, and how much waits. Nil without an account, or
+    /// without open notes. It is quick, but a sync that is using the vault can hold it up.
+    public func backup() -> Backup? {
+        guard let session = account.session else { return nil }
+        return try? app.vault?.backup(accountId: session.accountId)
+    }
+
+    /// The same, off the main thread.
+    public func backupInBackground() async -> Backup? {
+        guard let session = account.session, let vault = app.vault else { return nil }
+        return await Task.detached(priority: .userInitiated) { try? vault.backup(accountId: session.accountId) }.value
     }
 
     /// Opens a note that a `SyncProblem` is about.

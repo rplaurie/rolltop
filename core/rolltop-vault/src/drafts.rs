@@ -73,6 +73,10 @@ pub struct SavedDraft {
 pub(crate) struct Drafts(HashMap<Uuid, (DraftEntry, u64)>);
 
 impl Drafts {
+    pub fn len(&self) -> usize {
+        self.0.len()
+    }
+
     /// `title` is [`Payload::shown_title`], and `preview` is [`Payload::preview`].
     pub fn show(
         &mut self,

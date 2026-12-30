@@ -67,7 +67,7 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         return try vault.saveNote(id: id, loadedBody: loadedBody, title: title, body: body)
     }
 
-    func syncStatus(accountId: String) throws -> SyncStatus? { try vault.syncStatus(accountId: accountId) }
+    func backup(accountId: String) throws -> Backup { try vault.backup(accountId: accountId) }
 
     func delete(id: UUID) throws {
         if let deleteError { throw deleteError }

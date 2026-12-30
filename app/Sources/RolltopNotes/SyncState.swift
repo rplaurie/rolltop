@@ -53,6 +53,19 @@ public enum SyncState: Equatable, Sendable {
     }
 }
 
+extension Backup {
+    /// What the server has and what it doesn't, in one line.
+    public var summary: String {
+        func count(_ number: UInt32, _ name: String) -> String { "\(number.formatted()) \(name)\(number == 1 ? "" : "s")" }
+        let parts = [(notes, "note"), (folders, "folder"), (letters, "letter")].filter { $0.0 > 0 }.map(count)
+        guard let last = parts.last else {
+            return "Nothing backed up yet" + (waiting == 0 ? "" : ", \(count(waiting, "change")) waiting")
+        }
+        let first = parts.dropLast().joined(separator: ", ")
+        return "\(first.isEmpty ? last : "\(first) and \(last)") backed up, \(waiting == 0 ? "nothing" : count(waiting, "change")) waiting"
+    }
+}
+
 /// As the server counts, with 1 MB for 1,000,000 bytes.
 private func size(_ bytes: UInt64) -> String {
     Int64(clamping: bytes).formatted(.byteCount(style: .file))

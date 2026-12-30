@@ -1,5 +1,6 @@
 import AppKit
 import RolltopCore
+import SQLite3
 @testable import Rolltop
 @testable import RolltopEditor
 @testable import RolltopNotes
@@ -252,6 +253,27 @@ struct PerformanceTests {
             mailbox.requestDeletion(of: mailbox.rows[$0 * 10])
             mailbox.confirmDeletion()
         }
+    }
+
+    /// The sidebar's popover reads this on the main thread when it opens, and then in the background.
+    @Test func countingWhatIsBackedUp() throws {
+        let sample = try SampleVault()
+        defer { sample.remove() }
+        // As if a server had confirmed everything.
+        var database: OpaquePointer?
+        #expect(sqlite3_open(sample.path, &database) == SQLITE_OK)
+        let confirm = """
+            INSERT INTO sync_records (id, server_version, base_version) SELECT id, version, version FROM records;
+            INSERT INTO meta (name, value) VALUES ('sync_account', x'01010101010101010101010101010101');
+            """
+        #expect(sqlite3_exec(database, confirm, nil, nil, nil) == SQLITE_OK)
+        sqlite3_close(database)
+        let vault = try Vault.open(path: sample.path, key: SampleVault.key)
+        defer { vault.close() }
+        let account = "AQEBAQEBAQEBAQEBAQEBAQ"
+        #expect(try vault.backup(accountId: account) == Backup(notes: 5001, folders: 100, letters: 0, waiting: 0))
+        try measure("count what is backed up", limit: 10) { _ in _ = try vault.backup(accountId: account) }
+        try measure("count what is backed up, never synced", limit: 10) { _ in _ = try vault.backup(accountId: "") }
     }
 
     /// Another Mac's changes arrive while the user types, and the text isn't saved yet.

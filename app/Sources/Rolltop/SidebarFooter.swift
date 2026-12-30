@@ -36,19 +36,22 @@ struct SettingsButton: View {
 /// mouse button is down.
 struct SidebarIconButtonStyle: ButtonStyle {
     static let size: CGFloat = 28
+    /// The icon's color while the pointer is elsewhere.
+    var color = Palette.secondaryText
 
     func makeBody(configuration: Configuration) -> some View {
-        HoverableIcon(configuration: configuration)
+        HoverableIcon(configuration: configuration, color: color)
     }
 
     private struct HoverableIcon: View {
         let configuration: Configuration
+        let color: NSColor
         @State private var isHovered = false
 
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 8)
             configuration.label
-                .foregroundStyle(Color(nsColor: isHovered || configuration.isPressed ? Palette.text : Palette.secondaryText))
+                .foregroundStyle(Color(nsColor: isHovered || configuration.isPressed ? Palette.text : color))
                 .frame(width: SidebarIconButtonStyle.size, height: SidebarIconButtonStyle.size)
                 .background { shape.fill(Color(nsColor: Palette.text)).opacity(configuration.isPressed ? 0.14 : isHovered ? 0.07 : 0) }
                 .contentShape(shape)

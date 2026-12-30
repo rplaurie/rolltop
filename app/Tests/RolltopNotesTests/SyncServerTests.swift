@@ -92,6 +92,7 @@ struct SyncServerTests {
         try await sync(first)
         #expect(try contents(first) == ["From the first", "From the second"])
         #expect(try contents(second) == contents(first))
+        #expect(first.sync.backup() == Backup(notes: 2, folders: 0, letters: 0, waiting: 0))
 
         // The same note is open on both, and only one changes it.
         let id = try #require(notes(first).notes.first { $0.title == "From the first" }?.id)
@@ -107,7 +108,8 @@ struct SyncServerTests {
         try write("# Offline", on: first)
         try await sync(first)
         #expect(first.sync.state == .offline)
-        #expect(first.sync.waitingChanges() == 1)
+        // The server has the other note, and this one only as it was.
+        #expect(first.sync.backup() == Backup(notes: 1, folders: 0, letters: 0, waiting: 1))
         try await Task.sleep(for: .milliseconds(20))
         try write("# Online", on: second)
         try await sync(second)
