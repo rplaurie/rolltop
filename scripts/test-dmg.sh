@@ -39,7 +39,7 @@ dmg="$temp/Rolltop-1.2.3.dmg"
 "$root/scripts/make-dmg.sh" "$app" "$dmg"
 hdiutil verify -quiet "$dmg"
 hdiutil attach -quiet -nobrowse -noautoopen -mountpoint "$volume" "$dmg"
-equal "what is on it" "$(cd "$volume" && find . -maxdepth 2 ! -path './Rolltop.app/*' | sort | tr '\n' ' ')" \
+equal "what is on it" "$(cd "$volume" && find . -maxdepth 2 ! -path './Rolltop.app/*' | LC_ALL=C sort | tr '\n' ' ')" \
   ". ./.DS_Store ./.background ./.background/background.tiff ./Applications ./Rolltop.app "
 equal "the Applications folder" "$(readlink "$volume/Applications")" /Applications
 if touch "$volume/new" 2>/dev/null; then fail "the image can be written to"; fi
