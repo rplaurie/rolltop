@@ -251,7 +251,7 @@ Each push to `main` that passes the tests becomes a new version, without a perso
 1. **test** runs `scripts/test.sh`. Pull requests stop here.
 2. **build** compiles the app from scratch while the tests run. It transfers the bundle in a ZIP made with `ditto`. Neither job receives signing secrets.
 3. **sign** runs only for a new release after both jobs succeed. It [signs and notarizes](#developer-id-and-notarization) the app and disk image, checks both downloads and makes their checksums.
-4. **release** makes a [GitHub Release](https://github.com/iethree/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
+4. **release** makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
 5. **publish** puts those same files on the download page, offers the zip to installed apps and deploys the Worker. It is skipped, with a message, until it is [set up](#set-up-publishing).
 
 **Versions.** The next version is the last tag's with the last number raised, such as `v0.1.4` after `v0.1.3`. The workflow never commits it: `main` keeps the version in `core/Cargo.toml`, which only says how low the next one may be. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
