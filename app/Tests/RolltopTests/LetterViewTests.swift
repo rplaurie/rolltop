@@ -550,7 +550,10 @@ import Testing
         main.mailbox.open(mail[0].entry.id)
         try await mac.wait { window.firstResponder is MarkdownTextView }
         let reading = window.firstResponder
-        guard case .letter(let entry) = main.letterTarget else { throw TestMac.TimedOut() }
+        guard case .letter(let entry) = main.letterTarget else {
+            Issue.record("No letter is open")
+            return
+        }
         mac.composer.start(.reply(entry))
         try await mac.wait { window.firstResponder is MarkdownTextView && window.firstResponder !== reading }
         #expect(editors(in: window).map(\.string) == ["Re: Hello\n\n"])

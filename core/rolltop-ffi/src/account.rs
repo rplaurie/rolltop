@@ -260,6 +260,14 @@ impl MasterKeySlot {
         (owner == account).then(|| key.clone())
     }
 
+    /// Forgets the key of `account`. Somebody else may have signed in since, whose key stays.
+    pub fn clear_for(&self, account: &AccountId) {
+        let mut slot = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if slot.as_ref().is_some_and(|(owner, _)| owner == account) {
+            *slot = None;
+        }
+    }
+
     pub fn clear(&self) {
         *self.0.lock().unwrap_or_else(PoisonError::into_inner) = None;
     }

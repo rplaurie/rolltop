@@ -1,5 +1,6 @@
 import AppKit
 @testable import RolltopEditor
+@testable import RolltopTestSupport
 import SwiftUI
 import Testing
 
@@ -46,8 +47,7 @@ private final class OpenEditor {
 
     /// Waits for the checker, which is another program.
     private func expect(_ words: [String], in editor: OpenEditor, _ location: SourceLocation = #_sourceLocation) async throws {
-        let limit = Date(timeIntervalSinceNow: 5)
-        while marked(editor) != words, Date() < limit { try await Task.sleep(for: .milliseconds(20)) }
+        try? await wait { marked(editor) == words }
         #expect(marked(editor) == words, sourceLocation: location)
     }
 
@@ -175,9 +175,7 @@ private final class OpenEditor {
         func ask() async throws {
             let count = asked.count
             view.spellingChecks.viewDidScroll()
-            let limit = Date(timeIntervalSinceNow: 5)
-            while asked.count == count, Date() < limit { try await Task.sleep(for: .milliseconds(10)) }
-            try #require(asked.count > count)
+            try await wait { asked.count > count }
         }
 
         // An answer in time counts.
@@ -318,8 +316,8 @@ private final class OpenEditor {
         try await expect(["mispeled"], in: editor)
         // The undo manager takes what happens in one event as one step. The click is another one.
         editor.view.insertText("x", replacementRange: NSRange(location: 0, length: 0))
-        let undoManager = try #require(editor.view.undoManager), limit = Date(timeIntervalSinceNow: 5)
-        while undoManager.groupingLevel > 0, Date() < limit { try await Task.sleep(for: .milliseconds(10)) }
+        let undoManager = try #require(editor.view.undoManager)
+        try await wait { undoManager.groupingLevel == 0 }
         try await expect(["mispeled"], in: editor)
         let menu = menu(on: "mispeled", in: editor)
         menu.performActionForItem(at: try #require(menu.items.firstIndex { $0.title == "misspelled" }))

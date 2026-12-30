@@ -37,7 +37,7 @@ import Testing
     }
 
     private func type(_ text: String, in window: KeyWindow) async throws {
-        for _ in 0..<200 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(10)) }
+        try await mac.wait { window.firstResponder is NSTextView }
         let editor = try #require(window.firstResponder as? NSTextView)
         editor.insertText(text, replacementRange: editor.selectedRange())
         try await window.settle()
@@ -58,14 +58,14 @@ import Testing
 
         try await type("wrong", in: window)
         try await window.press(.return)
-        await mac.waitUntilUnlocked(orFor: .milliseconds(300))
+        // The field is emptied when the answer is there.
+        try await mac.wait { fields(in: window).first?.stringValue == "" }
         #expect(mac.app.lockedName == "Ada")
-        #expect(fields(in: window).first?.stringValue == "")
 
         // The focus is back in the field.
         try await type("password", in: window)
         try await window.press(.return)
-        await mac.waitUntilUnlocked(orFor: .seconds(10))
+        try await mac.wait { mac.app.notes != nil }
         #expect(mac.app.notes?.notes.map(\.title) == ["A secret note"])
         try await window.settle()
         #expect(!fields(in: window).contains { $0 is NSSecureTextField })
@@ -106,7 +106,7 @@ import Testing
             try await window.settle()
             mac.enclave.error = nil
         }
-        await mac.waitUntilUnlocked(orFor: .seconds(10))
+        try await mac.wait { mac.app.notes != nil }
         #expect(mac.app.notes?.notes.map(\.title) == ["A secret note"])
     }
 
@@ -126,12 +126,5 @@ import Testing
         try await mac.flow.account.turnOnLock(password: "password")
         try await window.settle()
         #expect(!window.isRestorable)
-    }
-}
-
-extension TestMac {
-    fileprivate func waitUntilUnlocked(orFor limit: Duration) async {
-        let start = ContinuousClock.now
-        while app.notes == nil, ContinuousClock.now - start < limit { try? await Task.sleep(for: .milliseconds(5)) }
     }
 }

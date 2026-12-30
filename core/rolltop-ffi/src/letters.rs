@@ -644,7 +644,7 @@ impl Letters {
                 (self.letters).exchange(&vault, &self.server(), master_key.as_ref());
             let is_turned_on = || self.macs().is_ok_and(|macs| !macs.is_empty());
             if result.is_ok() && is_turned_on() {
-                self.client.master_key.clear();
+                self.client.master_key.clear_for(account);
             }
             let changes = VaultChanges {
                 letters: !(report.received.is_empty() && report.sent.is_empty()),
@@ -701,7 +701,7 @@ impl Letters {
             };
             (self.letters).remove_mac(&vault, &self.server(), &key, number)?;
             // If that was this Mac, the next exchange mustn't turn on letters again.
-            self.client.master_key.clear();
+            self.client.master_key.clear_for(&self.session.account_id);
             Ok(())
         })
         .await

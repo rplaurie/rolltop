@@ -48,7 +48,7 @@ import Testing
 
     /// The rows that take drops, once the sidebar shows `count` of them.
     private func rows(_ count: Int) async throws -> [EntryDropRowView] {
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             window.layoutIfNeeded()
             let rows = views(EntryDropRowView.self)
             if rows.count == count, rows.allSatisfy({ $0.row is NSTableRowView && !$0.row.visibleRect.isEmpty }) { return rows }

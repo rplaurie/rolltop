@@ -75,9 +75,8 @@ final class FakeClient: AccountClientProtocol, @unchecked Sendable {
     private(set) var typed: [String] = []
 
     /// The app doesn't wait for the server when a session ends.
-    func waitForEnd() async {
-        for _ in 0..<200 where ended.isEmpty { try? await Task.sleep(for: .milliseconds(5)) }
-    }
+    @MainActor
+    func waitForEnd() async { try? await wait { !ended.isEmpty } }
 
     /// Does the work of a sync: it may change the vault, tell the observer, and throw.
     var onSync: @Sendable (Vault, AccountSession, SyncObserver) async throws -> SyncReport = { _, _, _ in report() }

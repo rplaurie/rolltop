@@ -69,7 +69,10 @@ struct LettersServerTests {
         #expect(bensNotes.mailbox.openLetter?.body == "# Hello\n\nDear **Ben**")
         #expect(ben.letters.unreadCount == 0)
 
-        guard case .letter(let entry) = arrived else { throw TestMac.TimedOut() }
+        guard case .letter(let entry) = arrived else {
+            Issue.record("Not a letter: \(arrived)")
+            return
+        }
         ben.composer.start(.reply(entry))
         ben.composer.edit("# Re: Hello\n\nDear Ada", generation: ben.composer.generation)
         try await send(from: ben)

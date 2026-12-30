@@ -5,7 +5,7 @@ import RolltopCore
 /// A Mac with an empty vault of its own, and stand-ins for its Keychain and the server.
 @MainActor
 final class TestMac {
-    struct TimedOut: Error {}
+    struct NotesAreLocked: Error {}
 
     private let directory: TemporaryDirectory
     private let settings: SettingsDomain
@@ -32,7 +32,7 @@ final class TestMac {
     /// until a test uses one of them.
     private lazy var models = {
         let letters = LettersModel(
-            app: app, account: flow.account, make: { [unowned self] in makeLetters($0, $1) },
+            app: app, account: flow.account, make: makeLetters,
             scheduler: scheduler, defaults: settings.defaults, jitter: jitter, now: now
         )
         let composer = LetterComposer(app: app, letters: letters, scheduler: scheduler)
@@ -106,7 +106,7 @@ final class TestMac {
     }
 
     func write(_ text: String) throws {
-        guard let notes = app.notes else { throw TimedOut() }
+        guard let notes = app.notes else { throw NotesAreLocked() }
         notes.createNote(in: nil)
         if let note = notes.openNoteID { notes.edit(note, text: text) }
         notes.closeNote()
@@ -129,12 +129,8 @@ final class TestMac {
     /// Waits for what the last `submit` began.
     func waitUntilIdle() async { try? await wait { !flow.isWorking } }
 
-    func wait(until condition: () -> Bool) async throws {
-        for _ in 0..<6000 {
-            if condition() { return }
-            try await Task.sleep(for: .milliseconds(5))
-        }
-        throw TimedOut()
+    func wait(until condition: () -> Bool, file: String = #fileID, line: Int = #line) async throws {
+        try await RolltopTestSupport.wait(until: condition, file: file, line: line)
     }
 }
 

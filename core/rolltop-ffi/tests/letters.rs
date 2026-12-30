@@ -61,7 +61,10 @@ impl Mac {
     }
 
     fn signed_up(name: &str, key: u8) -> Self {
-        let client = client();
+        Self::signed_up_with(client(), name, key)
+    }
+
+    fn signed_up_with(client: Arc<AccountClient>, name: &str, key: u8) -> Self {
         let key = vec![key; 32];
         let pending =
             client.prepare_sign_up(name.into(), ADDRESS.into(), PASSWORD.into(), key.clone());
@@ -328,4 +331,25 @@ fn sessions_and_macs_come_and_go() {
     dora2.sync();
     block_on(dora2.client.sign_out(dora2.session.clone())).unwrap();
     drop(dora3.dir);
+}
+
+/// The app has one client. An exchange can still be running after its user has signed out and
+/// somebody else has signed in, who then mustn't have to type the password again.
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn a_late_exchange_keeps_the_key_of_the_next_account() {
+    let eve = Mac::signed_up("Letters Eve", 1);
+    eve.exchange();
+    let finn = Mac::signed_up_with(eve.client.clone(), "Letters Finn", 2);
+    eve.exchange();
+    finn.exchange();
+    assert_eq!(finn.letters.macs().unwrap().len(), 1);
+
+    // The same if Eve's Mac was being taken off the list.
+    let gina = Mac::signed_up_with(eve.client.clone(), "Letters Gina", 3);
+    let this = eve.letters.macs().unwrap()[0].number;
+    let observer = Arc::new(Observer::default());
+    block_on((eve.letters.clone()).remove_mac(this, PASSWORD.into(), observer)).unwrap();
+    gina.exchange();
+    assert_eq!(gina.letters.macs().unwrap().len(), 1);
 }

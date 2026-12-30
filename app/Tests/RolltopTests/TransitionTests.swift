@@ -41,18 +41,23 @@ import Testing
         return window
     }
 
-    /// Longer than any of the animations.
+    /// Longer than any of the animations, and until they have ended: on a busy Mac or a locked
+    /// screen, they take longer than they should. How long that is, they say themselves.
     private func settle(_ window: KeyWindow) async throws {
+        #expect(animations(in: window).allSatisfy { $0.duration <= 0.3 })
         for _ in 0..<4 { try await window.settle() }
+        try await wait { !isMoving(window) }
     }
 
     private func isFading(_ window: NSWindow) -> Bool { window.contentView?.isFading == true }
 
     /// Whether anything in the window moves or fades, besides the cursor and what AppKit does itself.
-    private func isMoving(_ window: NSWindow) -> Bool {
+    private func isMoving(_ window: NSWindow) -> Bool { !animations(in: window).isEmpty }
+
+    private func animations(in window: NSWindow) -> [CAAnimation] {
         func all(_ view: NSView) -> [NSView] { [view] + view.subviews.flatMap(all) }
-        return all(window.contentView!.superview!).contains { view in
-            view.isFading || view.layer?.animationKeys()?.contains { $0.hasPrefix("slide") } == true
+        return all(window.contentView!.superview!).compactMap(\.layer).flatMap { layer in
+            (layer.animationKeys() ?? []).filter { $0 == kCATransition || $0.hasPrefix("slide") }.compactMap(layer.animation(forKey:))
         }
     }
 

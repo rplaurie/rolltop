@@ -149,7 +149,7 @@ private final class SidebarClicks {
 
     private func waitFor(_ what: String, _ condition: () -> Bool) async throws {
         watchdog.step("waiting for \(what)")
-        for _ in 0..<200 {
+        for _ in 0..<2000 {
             window.layoutIfNeeded()
             if condition() { return }
             try await Task.sleep(for: .milliseconds(10))

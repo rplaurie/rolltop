@@ -90,7 +90,7 @@ import Testing
     }
 
     private func expectNewNote(in folder: UUID?) async throws {
-        for _ in 0..<200 where model.openNoteID == nil { try await Task.sleep(for: .milliseconds(10)) }
+        try await wait { model.openNoteID != nil }
         let id = try #require(model.openNoteID)
         #expect(try vault.entry(id: id).parentId == folder)
         #expect(model.notes.map(\.id) == [id])
@@ -134,6 +134,11 @@ final class KeyWindow: NSWindow {
 
     /// The one that is open. Several would take the keyboard focus from each other.
     private static var current: KeyWindow?
+    /// The tests that wait for that one to close, in order. They don't look again and again,
+    /// because more than a hundred that did would keep the main thread busy for all others.
+    private static var line: [CheckedContinuation<Void, Never>] = []
+    /// Also true while the next one in the line hasn't come to its turn yet.
+    private static var isTaken = false
 
     /// A window with `view`, off the screen. Close it at the end, or the next test waits
     /// for that.
@@ -152,8 +157,13 @@ final class KeyWindow: NSWindow {
     /// Clicks do nothing in a window that isn't open at all. Waits until the other tests
     /// have closed theirs.
     func showOffScreen() async throws {
-        while Self.current != nil { try await Task.sleep(for: .milliseconds(10)) }
+        if Self.isTaken { await withCheckedContinuation { Self.line.append($0) } }
+        Self.isTaken = true
         Self.current = self
+        // macOS animates a window that closes, in a thread that waits for the screen. While the
+        // screen is locked, it waits for good, and after 90 windows the process has no threads
+        // left for Swift's tasks and the spelling checker.
+        animationBehavior = .none
         alphaValue = 0
         ignoresMouseEvents = true
         setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
@@ -163,7 +173,10 @@ final class KeyWindow: NSWindow {
     }
 
     override func close() {
-        if Self.current === self { Self.current = nil }
+        if Self.current === self {
+            Self.current = nil
+            if Self.line.isEmpty { Self.isTaken = false } else { Self.line.removeFirst().resume() }
+        }
         super.close()
     }
 
