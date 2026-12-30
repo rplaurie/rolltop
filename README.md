@@ -30,7 +30,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | Command | What it does |
 |---|---|
 | `bun run dev` | Builds the app and opens it. If Rolltop is already open, it quits that copy first, which saves the open note. |
-| `bun run build` | Builds a release `build/Rolltop.app`. Quit Rolltop first if you opened it from there. |
+| `bun run build` | Builds a release `build/Rolltop.app`. Quit Rolltop first if you opened it from there. See [Developer ID and notarization](#developer-id-and-notarization) for signed builds. |
 | `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Raises the version, packages the app, does the same as `bun run deploy`, and then commits the new version. See [Release an update by hand](#release-an-update-by-hand). With `--dry-run`, it uploads and commits nothing, and puts the version back. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
@@ -249,15 +249,16 @@ If it says "Page not found" after signing in, the Worker's log in the dashboard 
 Each push to `main` that passes the tests becomes a new version, without a person. [`ci.yml`](.github/workflows/ci.yml) does that on GitHub, in this order:
 
 1. **test** runs `scripts/test.sh`. Pull requests stop here.
-2. **build** packages the app, from scratch and at the same time as the tests.
-3. **release** makes a [GitHub Release](https://github.com/iethree/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
-4. **publish** puts those same files on the download page, offers the zip to installed apps and deploys the Worker. It is skipped, with a message, until it is [set up](#set-up-publishing).
+2. **build** compiles the app from scratch while the tests run. It transfers the bundle in a ZIP made with `ditto`. Neither job receives signing secrets.
+3. **sign** runs only for a new release after both jobs succeed. It [signs and notarizes](#developer-id-and-notarization) the app and disk image, checks both downloads and makes their checksums.
+4. **release** makes a [GitHub Release](https://github.com/iethree/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
+5. **publish** puts those same files on the download page, offers the zip to installed apps and deploys the Worker. It is skipped, with a message, until it is [set up](#set-up-publishing).
 
 **Versions.** The next version is the last tag's with the last number raised, such as `v0.1.4` after `v0.1.3`. The workflow never commits it: `main` keeps the version in `core/Cargo.toml`, which only says how low the next one may be. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
 
 **One at a time.** A release that has started is never cancelled. Commits pushed in the meantime go together into the next one, and GitHub shows the runs between as cancelled. Running a workflow again doesn't release its commit twice. Do that only while no other run waits, because it would take the waiting run's place.
 
-**Text.** The titles of the commits are what users read in the update window, without those that `bun run publish` makes, followed by `app/Resources/release-notes.md`. Keep the part about the login password there until the app has a Developer ID.
+**Text.** The titles of the commits are what users read in the update window, without those that `bun run publish` makes, followed by `app/Resources/release-notes.md`. Keep the note about the first signed update through the transition.
 
 **Tools.** `ci.yml` names the runner, Xcode and Rust that the app is built with. Keep them the same as on your Mac. The app needs the macOS 26 SDK.
 
@@ -272,7 +273,7 @@ People download `Rolltop-<version>.dmg`. Its window shows Rolltop and the Applic
 
 No test sees the window. After changing the layout, run `scripts/package-app.sh` and open the image in `build/`.
 
-The image isn't signed. With a [Developer ID](#until-there-is-a-developer-id), sign and notarize it too.
+Public releases include a signed and notarized image. For a local build, see [Developer ID and notarization](#developer-id-and-notarization).
 
 ### Pause releases
 
@@ -370,25 +371,59 @@ Versions from before that have to be replaced by hand once.
 Only while [publishing on GitHub](#set-up-publishing) isn't set up:
 
 1. Run `git pull`, which also gets the tags of the releases on GitHub.
-2. Say what is new in `app/Resources/release-notes.md`, which the update window shows. Keep the part about the login password until the app has a Developer ID.
-3. Run `bun run publish`. macOS asks whether `generate_appcast` may use the key. It stops before the deploy if installed apps wouldn't accept the update.
+2. Say what is new in `app/Resources/release-notes.md`, which the update window shows.
+3. Run `bun run publish --notarize rolltop` with the [local profile](#developer-id-and-notarization). macOS asks whether `generate_appcast` may use the key. It stops before the deploy if installed apps wouldn't accept the update.
 4. Push the commit "Release <version>" that it made.
 
-`bun run publish` takes the highest of the version in `core/Cargo.toml`, the published one and the last tag, and raises its last number, also if you have just raised it yourself. To choose a higher version, name it first: `bun run publish 0.2.0`. All other arguments go to the deploy.
+`bun run publish` takes the highest of the version in `core/Cargo.toml`, the published one and the last tag, and raises its last number, also if you have just raised it yourself. To choose a higher version, name it first: `bun run publish 0.2.0`. Signing and notarization options go to the packager. Other arguments go to the deploy.
 
 It commits only the files with the version, on the current branch, and only after the deploy. It never pushes or tags. If something fails, or you press Ctrl-C, it puts those files back. A deploy that seems to have failed may have gone through; just run the command again.
 
 If only the Worker has changed, `bun run deploy` is enough. It needs the packaged files of the version in `core/Cargo.toml`, which a dry run or a failed publish replaces. To make them again, run `scripts/package-app.sh`, or `ROLLTOP_SAME_VERSION=1 scripts/package-app.sh` if that version is published already.
 
-### Until there is a Developer ID
+### Developer ID and notarization
 
-The app is only signed ad hoc, so macOS sees each version as a new app. Updates work, but:
+Ordinary builds and tests sign ad hoc and need no Apple account. With a Developer ID Application certificate and its private key in the login keychain, run these from the repository root.
 
-- After each update, macOS asks for the login password before Rolltop can read "Rolltop vault key", which also opens the saved account once the notes are unlocked. Always Allow lasts until the next update. After Deny, Rolltop shows an error with Try Again, and the notes stay as they are.
-- So the user installs each update by hand. Sparkle doesn't offer to do it silently.
-- The app can't have the hardened runtime, because it would refuse to load Sparkle.
+```sh
+security find-identity -v -p codesigning
+bun run build --sign
+scripts/package-app.sh --sign
+bun run publish --sign --dry-run
+```
 
-Change to a Developer ID in an ordinary update, and keep the same key for updates in that release: Sparkle needs one of the two to stay the same. After that, macOS should ask for the password once more and then no longer. `scripts/embed-sparkle.sh` says what else has to change.
+These contact Apple's timestamp service without submitting the app for notarization. The scripts require a valid Developer ID Application identity for team `43JD98Y785`. If there are several, replace `--sign` with `--identity FINGERPRINT`, using the 40 hexadecimal digits from the first command. A missing or ambiguous identity stops the build. The Sparkle update key is separate. To test packaging without signing a feed, use `ROLLTOP_UNSIGNED_UPDATE=1 scripts/package-app.sh --sign`.
+
+For public distribution, set up a local Keychain profile once, following the prompts. The last two commands below are alternatives. The first makes the downloads locally. The second raises the version and publishes them.
+
+```sh
+xcrun notarytool store-credentials rolltop
+scripts/package-app.sh --notarize rolltop
+bun run publish --notarize rolltop
+```
+
+`--notarize` implies signing and also accepts `--identity FINGERPRINT`. It uploads to Apple, so it cannot be combined with a publish dry run. The scripts [sign from the inside out](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac), submit a temporary ZIP, require Apple to accept it, and staple the ticket to the app. Both downloads come from that app. The disk image then gets its own signature, timestamp, [notarization and ticket](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). The scripts verify the signature, team, runtime, timestamp, ticket and Gatekeeper assessment of each app copy and check the disk image before signing the update feed.
+
+#### Signing on GitHub
+
+1. In Settings > Environments, create or open `signing`. Under Deployment branches and tags, select only the branch `main`. Check this before adding any secrets. This environment is separate from `release`.
+2. In Keychain Access, under My Certificates, select only this team's Developer ID Application identity with its private key. Export it as a password-protected .p12 outside the repository. Store its Base64 contents and password separately. For notarization, create a team API key in App Store Connect and save the .p8 outside the repository. Use the key ID and issuer ID from App Store Connect. Run these commands from the linked repository and enter the requested values at the prompts.
+
+   ```sh
+   base64 -i /path/to/Rolltop.p12 | gh secret set DEVELOPER_ID_P12 --env signing
+   gh secret set P12_PASSWORD --env signing
+   gh secret set NOTARY_PRIVATE_KEY --env signing < /path/to/AuthKey.p8
+   gh secret set NOTARY_KEY_ID --env signing
+   gh secret set NOTARY_ISSUER --env signing
+   ```
+
+3. Keep the originals in secure storage and remove temporary exports. Never put credentials in logs, caches or artifacts. Only the signing step receives these secrets. It imports the identity into a [temporary runner keychain](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications), checks the [Apple Developer ID G2 intermediate](https://www.apple.com/certificateauthority/), and removes the keychain and temporary files on exit. A missing secret or failed check stops the release. A retry for an existing tag uses the files already on GitHub.
+
+#### The first signed update
+
+Keep the existing Sparkle EdDSA key through the change of signing identity. The first signed version may prompt for the login password to read “Rolltop vault key”. After a denial, allow access and choose Try Again. If the old account item couldn't be migrated, sign in again. Later versions signed by the same team should retain access. Sparkle still lets the user choose when to install.
+
+Run `scripts/test-signing.sh` for the packaging order and failure cases without credentials. With the identity installed, `scripts/test-updates.ts --developer-id` tests both transitions in temporary stand-in apps. Before removing the first-open instructions from `server/index.template.html`, download the notarized disk image in a browser on a clean Mac, drag the app to Applications and open it. In a disposable macOS user account, start with an ad hoc version, sign in with a disposable account and make a note. Install the signed update through Sparkle, check the note and sign-in after any Keychain prompt, quit and reopen. Repeat with a second signed update. Keep real vaults out of these tests.
 
 An app that was opened in the disk image, or in the Downloads folder without being moved, can't update itself, because it runs from a read-only place. "Check for Updates…" then says so, and to move it to the Applications folder. The daily check says nothing.
 

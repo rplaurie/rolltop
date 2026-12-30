@@ -2,7 +2,8 @@
 // Tests updates from one version to the next: the scripts that sign them, and what an
 // installed app accepts. Run `swift build --package-path app` first, which gets Sparkle.
 //
-//   scripts/test-updates.ts            runs all tests
+//   scripts/test-updates.ts            runs all ad hoc tests
+//   scripts/test-updates.ts --developer-id   tests two Developer ID upgrades with a real identity
 //   scripts/test-updates.ts <words>    runs only those with these words in their name
 //
 // Rolltop itself never runs here. app/Tests/UpdateStandIn takes its place, with the same
@@ -67,7 +68,7 @@ const server = Bun.serve({
   },
 });
 
-type Options = { settings?: Record<string, boolean>; key?: Key };
+type Options = { developerID?: boolean; settings?: Record<string, boolean>; key?: Key };
 
 /** One installed app and its feed. */
 class Install {
@@ -91,7 +92,7 @@ class Install {
   }
 
   /** Builds the app with Rolltop's settings, apart from `settings`. */
-  async build(version: string, { settings = checksAtLaunch }: Options = {}, app = this.app) {
+  async build(version: string, { settings = checksAtLaunch, developerID = false }: Options = {}, app = this.app) {
     mkdirSync(join(app, "Contents/MacOS"), { recursive: true });
     await $`cp ${join(temp, "StandIn")} ${join(app, "Contents/MacOS/StandIn")}`;
     const info = {
@@ -111,7 +112,13 @@ class Install {
     const feedURL = `http://127.0.0.1:${server.port}/${this.name}/download/appcast.xml`;
     await $`${root}/scripts/embed-sparkle.sh ${app} ${frameworks} ${feedURL} ${key.public}`.quiet();
     for (const [name, value] of Object.entries(settings)) await $`plutil -replace ${name} -bool ${value ? "YES" : "NO"} ${plist}`;
-    await $`codesign --force --sign - ${app}`.quiet();
+    if (developerID) {
+      const sign = 'source "$1/scripts/signing.sh"; identity="$(developer_identity "")"; ' +
+        'sign_sparkle "$2" "$identity"; sign_code "$identity" "$2"; verify_app "$2"';
+      await $`bash -euo pipefail -c ${sign} test ${root} ${app}`.quiet();
+    } else {
+      await $`codesign --force --sign - ${app}`.quiet();
+    }
   }
 
   /** Publishes a version with the script that package-app.sh uses. */
@@ -358,7 +365,17 @@ try {
   const rpath = ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"];
   await $`swiftc ${options} ${rpath} ${source} -o ${join(temp, "StandIn")}`;
 
-  const waiting = Object.entries(tests).filter(([title]) => title.includes(process.argv.slice(2).join(" ")));
+  const signedUpgrade = (developerID: boolean) => async (install: Install) => {
+    await install.build("1.0.9", { developerID });
+    await install.publish("1.0.10", { developerID: true });
+    await install.launch();
+    await install.waitFor("launched 1.0.10");
+    check((await install.version()) === "1.0.10", "the app wasn't replaced");
+    await $`codesign --verify --deep --strict ${install.app}`.quiet();
+  };
+  const waiting = process.argv[2] === "--developer-id"
+    ? Object.entries({ "ad hoc to Developer ID": signedUpgrade(false), "Developer ID to Developer ID": signedUpgrade(true) })
+    : Object.entries(tests).filter(([title]) => title.includes(process.argv.slice(2).join(" ")));
   const runTest = async ([title, test]: (typeof waiting)[number]) => {
     const install = new Install(`test-${ids.length + 1}`);
     try {

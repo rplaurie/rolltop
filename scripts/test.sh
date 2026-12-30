@@ -47,6 +47,7 @@ scripts/licences.ts --check
 
 step "releases: versions, notes and GitHub releases, with a local remote"
 scripts/test-release.sh
+scripts/test-signing.sh
 
 step "releases: publishing by hand, with stand-ins for the feed, the app and the deploy"
 scripts/test-publish.sh

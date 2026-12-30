@@ -67,7 +67,7 @@ jobs:
       - name: Test
         run: scripts/test.sh
 
-  # Packages the app, from scratch: without caches, secrets or the right to change anything.
+  # Compiles the app, from scratch: without caches, secrets or the right to change anything.
   build:
     if: github.event_name == 'push' && github.repository == 'iethree/rolltop' && vars.RELEASES != 'paused'
     runs-on: macos-26
@@ -89,20 +89,53 @@ jobs:
         if: steps.version.outputs.state == 'new'
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
 
-      - name: Package the app
+      - name: Build the app
         if: steps.version.outputs.state == 'new'
         env:
           VERSION: ${{ steps.version.outputs.version }}
         run: |
           [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
-          ROLLTOP_UNSIGNED_UPDATE=1 scripts/package-app.sh
-          cd build
-          for file in "Rolltop-$VERSION.dmg" "Rolltop-$VERSION.zip"; do
-            shasum -a 256 "$file" > "$file.sha256"
-          done
+          scripts/bundle-app.sh
+          ditto -c -k --sequesterRsrc --keepParent build/Rolltop.app build/compiled.zip
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: steps.version.outputs.state == 'new'
+        with:
+          name: compiled
+          path: build/compiled.zip
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  sign:
+    needs: [test, build]
+    if: >-
+      !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' &&
+      github.event_name == 'push' && github.ref == 'refs/heads/main' &&
+      github.repository == 'iethree/rolltop' && needs.build.outputs.state == 'new'
+    environment: signing
+    runs-on: macos-26
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: compiled
+          path: build
+
+      - name: Sign, notarize, staple and verify both downloads
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+          DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
+          P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
+          NOTARY_PRIVATE_KEY: ${{ secrets.NOTARY_PRIVATE_KEY }}
+          NOTARY_KEY_ID: ${{ secrets.NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.NOTARY_ISSUER }}
+        run: scripts/sign-release.sh
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: app
           path: |
@@ -114,7 +147,11 @@ jobs:
 
   # The only job that may change the repository. It runs no code but this repository's scripts.
   release:
-    needs: [test, build]
+    needs: [test, build, sign]
+    # Existing tags retry publication without rebuilding or signing anything.
+    if: >-
+      !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' &&
+      (needs.build.outputs.state != 'new' || needs.sign.result == 'success')
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     permissions:
@@ -151,7 +188,8 @@ jobs:
   # Offers the release on the download page and to installed apps.
   publish:
     needs: [build, release]
-    if: needs.release.outputs.released == 'true'
+    if: >-
+      !cancelled() && needs.release.result == 'success' && needs.release.outputs.released == 'true'
     runs-on: macos-26
     timeout-minutes: 60
     # Its secrets are only for main; see README.md.

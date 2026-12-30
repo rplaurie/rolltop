@@ -51,7 +51,7 @@ export PATH="$temp/bin:$PATH"
 cd "$temp/repository"
 git init --quiet --initial-branch=main
 cp -R "$root/scripts" .
-printf '#!/usr/bin/env bash\nexec fake-step package\n' > scripts/package-app.sh
+printf '#!/usr/bin/env bash\nexec fake-step package "$@"\n' > scripts/package-app.sh
 mkdir -p core/rolltop-a/src core/rolltop-b/src server/src
 touch core/rolltop-a/src/lib.rs core/rolltop-b/src/lib.rs server/src/lib.rs
 cat > core/Cargo.toml <<'TOML'
@@ -126,6 +126,18 @@ committed 0.1.3
 equal "$what: other changes stay" "$(git status --porcelain)" " M notes.txt${nl}A  staged.txt"
 publish
 committed 0.1.4
+
+begin "only the packager gets signing options"
+publish --sign --dry-run
+steps "package --sign at 0.1.3${nl}deploy --dry-run at 0.1.3"
+unchanged
+publish_fails --identity
+publish_fails --notarize --dry-run
+publish_fails --notarize "My Profile" --dry-run
+
+begin "notarization uses the local profile"
+publish --notarize "My Profile"
+steps "package --notarize My Profile at 0.1.3${nl}deploy at 0.1.3"
 
 begin "a higher published version"
 echo 200 > "$FAKE/status"

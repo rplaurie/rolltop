@@ -5,6 +5,17 @@ set -euo pipefail
 root="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$root"
 
+source scripts/signing.sh
+identity=-
+case "$#" in
+  0) ;;
+  1) [[ "$1" == --sign ]] || signing_error "Expected --sign or --identity FINGERPRINT."
+     identity="$(developer_identity "")" ;;
+  2) [[ "$1" == --identity && -n "$2" ]] || signing_error "Expected --identity FINGERPRINT."
+     identity="$(developer_identity "$2")" ;;
+  *) signing_error "Usage: bun run build [--sign | --identity FINGERPRINT]" ;;
+esac
+
 scripts/build-core.sh
 swift build --disable-keychain --package-path app -c release --product Rolltop
 bin_dir="$(swift build --disable-keychain --package-path app -c release --show-bin-path)"
@@ -65,10 +76,8 @@ if [[ -n "$source_url" ]]; then
 fi
 
 # The Worker serves the feed beside the download; see scripts/build-site.sh.
-scripts/embed-sparkle.sh "$app" "$bin_dir" https://rolltop.dev/download/appcast.xml "$update_key"
-
-# Ad-hoc signature so the bundle's seal matches its contents. Not a Developer ID
-# signature; notarization comes later.
-codesign --force --sign - "$app"
+scripts/embed-sparkle.sh "$app" "$bin_dir" https://rolltop.dev/download/appcast.xml "$update_key" "$identity"
+sign_code "$identity" "$app"
+if [[ "$identity" != - ]]; then verify_app "$app"; fi
 
 echo "Built $root/$app"

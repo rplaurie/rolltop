@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: scripts/embed-sparkle.sh <app> <folder with Sparkle.framework> <feed address> <public key>
+# Usage: scripts/embed-sparkle.sh <app> <folder with Sparkle.framework> <feed address> <public key> [identity]
 #
 # Puts Sparkle, which installs updates, in an app bundle and signs it. Sign the app itself
 # after this. With an empty public key the app gets no settings for updates, and never
@@ -19,14 +19,9 @@ for unused in XPCServices Headers PrivateHeaders Modules; do
   rm -rf "${framework:?}/$unused" "$framework/Versions/B/$unused"
 done
 
-# From the inside out, as Sparkle's documentation says, and never with --deep.
-#
-# Ad hoc, so the app itself can't have the hardened runtime (`-o runtime`) yet: it would then
-# refuse to load a framework that isn't signed by the same team. With a Developer ID, use
-# that identity here and for the app, and give the app the hardened runtime too.
-for part in "$framework/Versions/B/Autoupdate" "$framework/Versions/B/Updater.app" "$framework"; do
-  codesign --force --sign - --options runtime "$part"
-done
+# Sign from the inside out. The caller signs the containing app last.
+source "$(dirname "$0")/signing.sh"
+sign_sparkle "$app" "${5:--}"
 
 [[ -n "$public_key" ]] || exit 0
 set_key() { plutil -replace "$@" "$app/Contents/Info.plist"; }
@@ -39,8 +34,7 @@ set_key SURequireFeedBundleIdentifier -bool YES
 # Only an app may be an update, not an installer package.
 set_key SUAllowsPackageUpdates -bool NO
 set_key SUEnableSystemProfiling -bool NO
-# The user installs each update. Until there is a Developer ID, macOS asks for the login
-# password after one, and that shouldn't come out of nowhere.
+# Let the user choose when to install, including the transition to Developer ID.
 set_key SUAllowsAutomaticUpdates -bool NO
 # SUEnableAutomaticChecks isn't set, so Sparkle asks the user whether it may look for
 # updates by itself, at the second launch.

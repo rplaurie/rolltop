@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Usage: bun run publish [<version>] [--dry-run] [<other options for the deploy>]
+# Usage: bun run publish [<version>] [--sign | --identity FINGERPRINT] [--notarize PROFILE] [--dry-run] [<other options for the deploy>]
 #
 # Raises the app's version, packages the app and deploys it. Then commits the new version on
 # the current branch, as "Release <version>", and never pushes or tags. If anything fails
@@ -26,8 +26,21 @@ if (($#)) && [[ "$1" != -* ]]; then
   shift
   [[ "$wanted" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || fail "\"$wanted\" isn't a version of three numbers, such as 0.2.0."
 fi
-dry_run=""
-for argument in "$@"; do
+dry_run="" notarize=""
+package=()
+deploy=()
+while (($#)); do
+  argument="$1"
+  shift
+  case "$argument" in
+    --sign) package+=("$argument"); continue ;;
+    --identity | --notarize)
+      [[ -n "${1:-}" && "$1" != -* ]] || fail "$argument takes a value."
+      if [[ "$argument" == --notarize ]]; then notarize=1; fi
+      package+=("$argument" "$1"); shift; continue ;;
+    --sign=* | --identity=* | --notarize=*) fail "Use a space before the value of ${argument%%=*}." ;;
+  esac
+  deploy+=("$argument")
   case "$argument" in
     --dry-run) dry_run=1 ;;
     # With these, the deploy would succeed without uploading what was just packaged.
@@ -36,6 +49,7 @@ for argument in "$@"; do
     --dry-run=* | --dryRun* | --no-dry*) fail "write $argument as --dry-run, or leave it out." ;;
   esac
 done
+[[ -z "$dry_run" || -z "$notarize" ]] || fail "--notarize uploads to Apple. Use --sign for a dry run."
 [[ "${ROLLTOP_SAME_VERSION:-}" != 1 ]] || fail "this always raises the version, so ROLLTOP_SAME_VERSION=1 doesn't work here." \
   "To package the published version again, use: ROLLTOP_SAME_VERSION=1 scripts/package-app.sh" \
   "Then deploy it with: bun run deploy"
@@ -100,11 +114,11 @@ stop_if_interrupted() { [[ -z "$interrupted" ]] || exit "$interrupted"; }
 scripts/set-version.sh "$version"
 stop_if_interrupted
 
-scripts/package-app.sh
+scripts/package-app.sh ${package[@]+"${package[@]}"}
 stop_if_interrupted
 
 stage=deploy
-bun run deploy "$@"
+bun run deploy ${deploy[@]+"${deploy[@]}"}
 
 if [[ -n "$dry_run" ]]; then
   echo "This was a dry run: $version was packaged, but not deployed. build/ still has it."

@@ -1,3 +1,3 @@
-After the update, macOS asks for the password that you log in to this Mac with. That is because it sees each version of Rolltop as a new app, and Rolltop needs the “Rolltop vault key” in your keychain to open your notes. If you’re signed in, it asks again for “Rolltop account”.
+The first time you move to a version signed with Developer ID, macOS may ask for your Mac login password to let Rolltop read “Rolltop vault key”. Choose Always Allow to remember your choice. Your password goes to macOS.
 
-Type your password and choose Always Allow. Your password goes to macOS, not to Rolltop.
+Rolltop now keeps your sign-in encrypted beside your notes. If macOS won’t let Rolltop move the old sign-in from your Keychain, sign in again. Your notes stay on this Mac.
