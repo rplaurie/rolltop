@@ -46,7 +46,7 @@ pub use password::{NEW_PASSWORD_MIN_CHARS, NewPassword, Password};
 use transport::Transport;
 
 /// The address of Rolltop's server.
-pub const DEFAULT_SERVER: &str = "https://rolltop.infopanel.org";
+pub const DEFAULT_SERVER: &str = "https://rolltop.dev";
 
 /// How long to wait before each try at creating the account.
 const SIGN_UP_TRIES: [Duration; 3] = [

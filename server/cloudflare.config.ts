@@ -11,7 +11,7 @@ export default defineConfig({
     compatibilityDate: "2026-12-01",
 
     // Served only here: no workers.dev address and no preview URLs.
-    domains: ["rolltop.infopanel.org"],
+    domains: ["rolltop.dev"],
     workersDev: false,
     previewUrls: false,
 

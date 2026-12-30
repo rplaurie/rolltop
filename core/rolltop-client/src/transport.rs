@@ -173,7 +173,7 @@ mod tests {
             ("http://localhost:8787", Some(false)),
             ("http://127.0.0.1:8787/", Some(false)),
             ("http://[::1]:8787", Some(false)),
-            ("http://rolltop.infopanel.org", None),
+            ("http://rolltop.dev", None),
             ("http://localhost.example.com", None),
             ("http://localhost@example.com", None),
             ("http://localhost:80@example.com", None),

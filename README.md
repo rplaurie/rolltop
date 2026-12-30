@@ -64,11 +64,11 @@ Rate limits apply here too, such as 20 sign-ins an hour. To clear them, send ano
 
 ## Deploy the Worker
 
-The Worker is served only at `rolltop.infopanel.org`. `server/cloudflare.config.ts` describes it: name, domain, database and Durable Objects. `server/wrangler.config.ts` holds only the build command, which `cf` runs before each build, and the folder of static files.
+The Worker is served only at `rolltop.dev`. `server/cloudflare.config.ts` describes it: name, domain, database and Durable Objects. `server/wrangler.config.ts` holds only the build command, which `cf` runs before each build, and the folder of static files.
 
 The Worker also serves the download page at `/`. The page is `server/index.template.html`, and its other files are in `server/public/`. `scripts/build-site.sh`, part of the build command, adds the version, the icons, the disk image, and the zip and feed for updates. API routes in `server/src/lib.rs` always win over files, and unknown paths get `404.html`.
 
-For the first deploy, use the Cloudflare account that has the `infopanel.org` zone. `rolltop.infopanel.org` must not already have a CNAME record.
+For the first deploy, use the Cloudflare account that has the `rolltop.dev` zone. The Worker is at the zone's top, `rolltop.dev` itself, and the deploy makes the DNS record for it. If that name already has a CNAME record, delete it first, under DNS > Records. If it has other records in the way, such as an A record from a parked page, `cf` asks whether to replace them.
 
 1. In `server/`, install the tools and sign in. If your login can reach more than one account, also set `CLOUDFLARE_ACCOUNT_ID` in your shell; don't commit it.
 
@@ -100,10 +100,10 @@ For the first deploy, use the Cloudflare account that has the `infopanel.org` zo
    bun run deploy
    ```
 
-6. Check that it answers, and that the download on https://rolltop.infopanel.org works. A new certificate can take a few minutes:
+6. Check that it answers, and that the download on https://rolltop.dev works. A new certificate can take a few minutes:
 
    ```sh
-   curl https://rolltop.infopanel.org/health
+   curl https://rolltop.dev/health
    ```
 
 7. Turn on accounts, as described below. Until then, only the download page works.
@@ -178,7 +178,7 @@ Do this once, from the repository root:
 5. Check that accounts are on. This asks to end a session that doesn't exist, so the right answer is `{"error":"unauthorized"}`. `unavailable` means that a secret is missing or malformed, and `internal` that the tables are missing:
 
    ```sh
-   curl -X POST -H "Authorization: Bearer $(printf 'A%.0s' {1..43})" https://rolltop.infopanel.org/auth/sign-out
+   curl -X POST -H "Authorization: Bearer $(printf 'A%.0s' {1..43})" https://rolltop.dev/auth/sign-out
    ```
 
 6. Delete the file:
@@ -233,7 +233,7 @@ Do this once, after the [first deploy](#deploy-the-worker) and after [making the
 
 1. On GitHub, open Settings > Environments and create `release`, or open it if a push has made it already. Under "Deployment branches and tags", choose "Selected branches and tags" and add only the branch `main`. Do this before adding a secret.
 
-2. On Cloudflare, create an API token that has the Workers role Editor for only the Worker `rolltop`, and no other permission. If a deploy then says that it may not change the domain, add Zone > Workers Routes > Write for only `infopanel.org`.
+2. On Cloudflare, create an API token that has the Workers role Editor for only the Worker `rolltop`, and no other permission. That is enough because the first deploy has attached the domain already. Only a deploy that changes the Worker's domain also needs Zone > Workers Routes > Write, for the zones of the old and the new one. Do that deploy from your Mac instead.
 
 3. Add the secrets. `gh` asks for each value, so none ends up in your shell's history:
 

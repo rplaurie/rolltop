@@ -219,7 +219,7 @@ jobs:
           [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           # Stops an old run that is started again from replacing a newer version. The same
           # version is fine: then this run finishes what an earlier one didn't.
-          ROLLTOP_SAME_VERSION=1 scripts/check-version.sh "$VERSION" https://rolltop.infopanel.org/download/appcast.xml
+          ROLLTOP_SAME_VERSION=1 scripts/check-version.sh "$VERSION" https://rolltop.dev/download/appcast.xml
           scripts/release-notes.sh "$VERSION" > build/release-notes.md
 
       # Only gets Sparkle's tools, at the checksum in Package.swift.

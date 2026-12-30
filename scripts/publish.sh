@@ -52,7 +52,7 @@ git symbolic-ref --quiet HEAD >/dev/null || fail "no branch is checked out, so t
 
 # The new version. The address is the one that scripts/bundle-app.sh puts in the app.
 old="$(scripts/app-version.sh)"
-published="$(scripts/published-version.sh https://rolltop.infopanel.org/download/appcast.xml)"
+published="$(scripts/published-version.sh https://rolltop.dev/download/appcast.xml)"
 last_release="$(released_versions | highest_version)"
 highest="$(printf '%s\n' "$old" ${published:+"$published"} ${last_release:+"$last_release"} | highest_version)"
 version="${wanted:-$(raise_version "$highest")}"
@@ -76,7 +76,7 @@ clean_up() {
     done
     echo "The version is $old again, as before." >&2
     if ((status)) && [[ "$stage" == deploy && -z "$dry_run" ]]; then
-      echo "The deploy of $version failed or was interrupted, but it may have gone through. Look at https://rolltop.infopanel.org." >&2
+      echo "The deploy of $version failed or was interrupted, but it may have gone through. Look at https://rolltop.dev." >&2
       echo "Either way, you can run this again: it chooses a higher version than the published one." >&2
     elif ((status)); then
       echo "Nothing was deployed." >&2

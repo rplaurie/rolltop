@@ -26,6 +26,7 @@ while (($#)); do
 done
 echo "<sparkle:version>$(cat "$FAKE/published")</sparkle:version>" > "$out"
 cat "$FAKE/status"
+[[ "$(cat "$FAKE/status")" != 000 ]] || exit 6
 CURL
 # What the next two have in common: they say what they were run with, and then fail or wait to
 # be interrupted, if the test wants that.
@@ -142,6 +143,13 @@ echo 500 > "$FAKE/status"
 publish
 said "couldn't read"
 committed 0.1.3
+
+begin "an address that doesn't exist before the first deploy"
+echo 000 > "$FAKE/status"
+git tag v0.1.5
+publish
+said "couldn't read"
+committed 0.1.6
 
 begin "a feed without a version"
 echo 200 > "$FAKE/status"

@@ -65,7 +65,7 @@ if [[ -n "$source_url" ]]; then
 fi
 
 # The Worker serves the feed beside the download; see scripts/build-site.sh.
-scripts/embed-sparkle.sh "$app" "$bin_dir" https://rolltop.infopanel.org/download/appcast.xml "$update_key"
+scripts/embed-sparkle.sh "$app" "$bin_dir" https://rolltop.dev/download/appcast.xml "$update_key"
 
 # Ad-hoc signature so the bundle's seal matches its contents. Not a Developer ID
 # signature; notarization comes later.
