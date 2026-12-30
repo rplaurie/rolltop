@@ -333,6 +333,8 @@ Rolltop updates itself with [Sparkle](https://sparkle-project.org), once there i
 
 The public key is in `app/Resources/update-key.txt`, and only there. Without that file, the app is built without updating and has no menu item. The private key is in the login keychain of whoever made it and, once [publishing](#set-up-publishing) is set up, in a secret on GitHub that only `main` can use. Apps accept an update only if that key has signed both the feed and the zip, and if the version isn't older. `scripts/embed-sparkle.sh` has the settings and the reasons for them.
 
+Now and then macOS doesn't list an open app for some milliseconds, and Sparkle then takes Rolltop for closed. `UpdateRestart.swift` finishes the update in that case: Rolltop quits the usual way, and opens again.
+
 ### Make the key
 
 Do this once, from the repository root:

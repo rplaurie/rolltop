@@ -153,6 +153,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Installing an update goes through here too: Sparkle asks the app to quit, and installs
     /// nothing while it doesn't.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        if updates?.restart.holdsQuit() == true { return .terminateCancel }
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
         guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app.notes) else { return .terminateCancel }
         app.cancelTouchID()
@@ -182,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         export.stopBeforeQuitting()
         // If the user has quit a second time meanwhile.
         app.keychain.finishNow()
+        updates?.restart.reopenIfReplaced()
     }
 
     /// The timer calls this again and again. Twice without a write, because the next one of a change

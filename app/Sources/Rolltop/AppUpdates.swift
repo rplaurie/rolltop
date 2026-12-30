@@ -12,6 +12,8 @@ import SwiftUI
 final class AppUpdates {
     /// False while Sparkle is busy, for example with another check.
     private(set) var canCheck = false
+    /// Has to know when the app quits.
+    @ObservationIgnored let restart = UpdateRestart()
     @ObservationIgnored private let controller: SPUStandardUpdaterController
     @ObservationIgnored private var observation: NSKeyValueObservation?
 
@@ -20,7 +22,7 @@ final class AppUpdates {
     init?(info: [String: Any]? = Bundle.main.infoDictionary) {
         guard Self.isSetUp(in: info) else { return nil }
         controller = SPUStandardUpdaterController(
-            startingUpdater: false, updaterDelegate: nil, userDriverDelegate: nil
+            startingUpdater: false, updaterDelegate: restart, userDriverDelegate: nil
         )
         observation = controller.updater.observe(\.canCheckForUpdates, options: [.initial, .new]) { [weak self] _, change in
             let canCheck = change.newValue ?? false

@@ -7,7 +7,7 @@
 //   scripts/test-updates.ts <words>    runs only those with these words in their name
 //
 // Rolltop itself never runs here. app/Tests/UpdateStandIn takes its place, with the same
-// framework, signatures and settings. Each test has its own copy, bundle id and feed, in a
+// framework, signatures and settings, and Rolltop's own code for opening again. Each test has its own copy, bundle id and feed, in a
 // temporary folder. The key is made up here and never in a keychain. Nothing shows a window.
 import { $ } from "bun";
 import { createPrivateKey, createPublicKey, randomBytes, sign } from "node:crypto";
@@ -171,11 +171,9 @@ class Install {
   }
 }
 
-// Installs without a question, so that nothing has to click. Rolltop's own settings don't
-// allow that; the test "asks first" uses them as they are.
-const checksAtLaunch = {
-  SUEnableAutomaticChecks: true, SUAllowsAutomaticUpdates: true, SUAutomaticallyUpdate: true, TestChecksAtLaunch: true,
-};
+// Looks for an update at once, and answers as someone who clicks Install Update and then
+// Install and Relaunch. The test "asks first" uses Rolltop's settings as they are.
+const checksAtLaunch = { SUEnableAutomaticChecks: true, TestChecksAtLaunch: true, TestInstalls: true };
 
 const tests: Record<string, (install: Install) => Promise<void>> = {
   // 1.0.10 is newer than 1.0.9, though not in the alphabet.
@@ -204,6 +202,29 @@ const tests: Record<string, (install: Install) => Promise<void>> = {
     check(readFileSync(install.feed, "utf8").includes("Something new"), "the feed doesn't have the notes");
     await install.launch();
     await install.waitFor("launched 1.0.10");
+  },
+
+  // For some milliseconds, macOS can say that an app isn't open though it is. Sparkle believes
+  // it, and leaves the app closed after the update.
+  "opens again if Sparkle takes it for closed": async (install) => {
+    await install.build("1.0.9", { settings: { ...checksAtLaunch, TestLooksClosed: true } });
+    await $`ditto ${install.app} ${join(install.folder, "Closed.app")}`;
+    await install.publish("1.0.10");
+    await install.launch();
+    await install.waitFor("launched 1.0.10");
+    check((await install.version()) === "1.0.10", "the app wasn't replaced");
+    const events = install.log().map((line) => line.split(" ")[0]).join();
+    check(events.startsWith("launched,held,saved,launched"), `it didn't stay open until it was replaced: ${events}`);
+  },
+
+  // The same, but later: Sparkle doesn't find the app when it wants to ask it to quit.
+  "quits by itself if Sparkle doesn't ask it to": async (install) => {
+    await install.build("1.0.9", { settings: { ...checksAtLaunch, TestMissesQuit: true } });
+    await install.publish("1.0.10");
+    await install.launch();
+    await install.waitFor("launched 1.0.10");
+    const events = install.log().map((line) => line.split(" ")[0]).join();
+    check(events.startsWith("launched,ready,missed,saved,launched"), `it didn't quit by itself: ${events}`);
   },
 
   "waits while something can't be saved": async (install) => {
@@ -360,10 +381,10 @@ try {
   if (readFileSync(join(sparkle, "LICENSE"), "utf8") !== readFileSync(join(root, "licences/Sparkle.txt"), "utf8")) {
     throw new Error("licences/Sparkle.txt isn't the licence of this Sparkle. Copy its LICENSE there and run: bun run licences");
   }
-  const source = join(root, "app/Tests/UpdateStandIn/main.swift");
+  const sources = [join(root, "app/Tests/UpdateStandIn/main.swift"), join(root, "app/Sources/Rolltop/UpdateRestart.swift")];
   const options = ["-swift-version", "6", "-target", "arm64-apple-macosx15.0", "-F", frameworks, "-framework", "Sparkle"];
   const rpath = ["-Xlinker", "-rpath", "-Xlinker", "@executable_path/../Frameworks"];
-  await $`swiftc ${options} ${rpath} ${source} -o ${join(temp, "StandIn")}`;
+  await $`swiftc ${options} ${rpath} ${sources} -o ${join(temp, "StandIn")}`;
 
   const signedUpgrade = (developerID: boolean) => async (install: Install) => {
     await install.build("1.0.9", { developerID });
