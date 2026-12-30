@@ -43,14 +43,14 @@ public final class KeychainQueue: Sendable {
     }
 
     /// Makes quitting wait for a write that is part of a `read`, once it begins.
-    func write(_ work: () throws -> Void) rethrows {
+    func write<T>(_ work: () throws -> T) rethrows -> T {
         writes.enter()
         changes.enter()
         defer {
             writes.leave()
             changes.leave()
         }
-        try work()
+        return try work()
     }
 
     /// Whether a change has begun and its caller hasn't gone on.

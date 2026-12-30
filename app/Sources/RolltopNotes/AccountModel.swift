@@ -52,12 +52,12 @@ public final class AccountModel {
     public init(
         app: AppModel,
         client: any AccountClientProtocol = AccountClient(),
-        store: any AccountStore = KeychainAccountStore(),
+        store: (any AccountStore)? = nil,
         defaults: UserDefaults = .standard
     ) {
         self.app = app
         self.client = client
-        self.store = store
+        self.store = store ?? AccountFile(beside: app.opener.vaultURL)
         self.defaults = defaults
     }
 
@@ -119,8 +119,8 @@ public final class AccountModel {
 
     private struct Restoration {
         let basis: Basis
-        /// The key of the lock, if it is on. The user can lock the notes before it is needed.
-        let lockKey: WaitingSecret
+        /// The key of the open notes. The user can lock the notes before it is needed.
+        let key: WaitingSecret
         let task: Task<Restored, Never>
     }
 
@@ -135,18 +135,17 @@ public final class AccountModel {
     @discardableResult
     func startRestoring() -> Task<Restored, Never> {
         // Nothing may use the account now, and most likely nothing can read it either.
-        guard app.lockedName == nil else { return Task { .superseded } }
+        guard app.notes != nil else { return Task { .superseded } }
         let basis = basis
         if let restoration, restoration.basis == basis { return restoration.task }
-        let store = store, opener = app.opener, keychain = app.keychain, hasNotes = app.notes != nil
-        let isLockOn = app.lock != nil, lockKey = WaitingSecret(app.lock?.key)
+        let store = store, keychain = app.keychain
+        let key = WaitingSecret(app.openKey)
         let task = Task {
             guard self.basis == basis else { return Restored.superseded }
             let result = await keychain.read {
-                Self.load(from: store, in: keychain, isLockOn: isLockOn) {
-                    // Without open notes, the stored key may be a wrong one.
-                    isLockOn ? lockKey.value : hasNotes ? try? opener.currentKey() : nil
-                }
+                Result {
+                    try store.load(in: keychain) { key.value }
+                }.mapError { AccountFailure.keychain($0.localizedDescription) }
             }
             if restoration?.basis == basis { restoration = nil }
             guard self.basis == basis else { return .superseded }
@@ -158,38 +157,13 @@ public final class AccountModel {
                 return .failed(failure)
             }
         }
-        restoration = Restoration(basis: basis, lockKey: lockKey, task: task)
+        restoration = Restoration(basis: basis, key: key, task: task)
         return task
     }
 
     /// Does what `startRestoring` does, and waits for it.
     func restore() async throws(AccountFailure) {
         if case .failed(let failure) = await startRestoring().value { throw failure }
-    }
-
-    /// Runs in the Keychain queue. Also finishes a change of the lock that was interrupted. If
-    /// that fails, the next launch tries again.
-    private nonisolated static func load(
-        from store: any AccountStore, in keychain: KeychainQueue, isLockOn: Bool, vaultKey: () -> Data?
-    ) -> Result<AccountSession?, AccountFailure> {
-        do {
-            switch try store.load() {
-            case nil:
-                return .success(nil)
-            case .open(let saved)?:
-                if isLockOn, let key = vaultKey() {
-                    try? keychain.write { try store.save(form(of: saved, lockKey: key)) }
-                }
-                return .success(saved)
-            case .sealed(let sealed)?:
-                // If this isn't the key, the user has to sign in again.
-                let saved = vaultKey().flatMap { SavedAccount.open(sealed, vaultKey: $0) }
-                if !isLockOn, let saved { try? keychain.write { try store.save(.open(saved)) } }
-                return .success(saved)
-            }
-        } catch {
-            return .failure(.keychain(error.localizedDescription))
-        }
     }
 
     /// Waits until it is known who is signed in, if that is being read.
@@ -204,7 +178,7 @@ public final class AccountModel {
     public func startSignUp(name: String, address: String, password: String) async throws(AccountFailure) {
         try await run {
             cancelSignUp()
-            let vaultKey = try await cancellable { try await app.vaultKey() } undo: { _ in }
+            let vaultKey = try app.vaultKey()
             let signUp = try await cancellable {
                 try await client.prepareSignUp(name: name, address: address, password: password, vaultKey: vaultKey)
             } undo: {
@@ -410,6 +384,7 @@ public final class AccountModel {
 
     /// `lock` is the local lock with the account's new password, if that has just been set.
     private func keep(_ session: AccountSession, lock newLock: LockedKey? = nil) async throws(AccountFailure) {
+        let key = try app.vaultKey()
         self.session = session
         defaults.set(session.accountId, forKey: Self.lastAccountKey)
         let store = store
@@ -428,19 +403,13 @@ public final class AccountModel {
                 }
             }
             do {
-                try store.save(Self.form(of: session, lockKey: lock?.key))
+                try store.save(session, vaultKey: key)
             } catch {
                 failure = .sessionNotSaved(error.localizedDescription)
             }
             return (lock, failure)
         }
         if let failure { throw failure }
-    }
-
-    /// How to store the session: sealed while the local lock is on.
-    private nonisolated static func form(of session: AccountSession, lockKey: Data?) throws -> StoredAccount {
-        guard let lockKey else { return .open(session) }
-        return try SavedAccount.seal(session, vaultKey: lockKey)
     }
 
     // MARK: The local lock
@@ -451,28 +420,12 @@ public final class AccountModel {
     public func turnOnLock(password: String) async throws(AccountFailure) {
         try await run {
             guard let session else { throw AccountError.SessionEnded }
-            let key = try await app.vaultKey()
+            let key = try app.vaultKey()
             guard try await client.checkPassword(session: session, password: password) == key else {
                 throw AccountFailure.otherKey
             }
             let lock = try await app.makeLock(for: key, password: password, name: session.name)
-            let store = store
-            let uncheckedReason = try await app.changeLock { opener, oldLock -> (lock: LockedKey?, result: Result<String?, AccountFailure>) in
-                // First, so that the token is never readable while the lock is on. If the app
-                // quits after this, `startRestoring` still opens it.
-                do {
-                    try store.save(SavedAccount.seal(session, vaultKey: key))
-                } catch {
-                    return (oldLock, .failure(.keychain(error.localizedDescription)))
-                }
-                do throws(VaultOpenError) {
-                    return (lock, .success(try opener.setLock(lock, replacing: oldLock)))
-                } catch {
-                    // The lock is still off.
-                    try? store.save(.open(session))
-                    return (oldLock, .failure(.vault(error)))
-                }
-            }.get()
+            let uncheckedReason = try await app.setLock(lock)
             if let uncheckedReason { throw AccountFailure.lockNotChecked(.on, uncheckedReason) }
         }
     }
@@ -482,7 +435,6 @@ public final class AccountModel {
         try await run {
             try await app.checkLock(password: password)
             if let name = app.lockedName { throw VaultOpenError.locked(name: name) }
-            let store = store, session = session
             let uncheckedReason = try await app.changeLock { opener, lock -> (lock: LockedKey?, result: Result<String?, VaultOpenError>) in
                 var uncheckedReason: String?
                 if let lock {
@@ -492,8 +444,6 @@ public final class AccountModel {
                         return (lock, .failure(error))
                     }
                 }
-                // If this fails, `startRestoring` tries again.
-                if let session { try? store.save(.open(session)) }
                 return (nil, .success(uncheckedReason))
             }.get()
             if let uncheckedReason { throw AccountFailure.lockNotChecked(.off, uncheckedReason) }
@@ -535,7 +485,7 @@ public final class AccountModel {
     public func lockNow() throws(AccountFailure) {
         guard !isWorking else { throw .busy }
         guard app.closeAndLock() else { throw .unsavedNote }
-        restoration?.lockKey.forget()
+        restoration?.key.forget()
         restoration = nil
         cancelSignUp()
         cancelSignIn()

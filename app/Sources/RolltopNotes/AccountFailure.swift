@@ -11,7 +11,7 @@ public enum AccountFailure: Error, Equatable {
     case unsavedNote
     /// The user is signed in, but only until the app quits.
     case sessionNotSaved(String)
-    /// The Keychain failed, and nothing changed.
+    /// The account file could not be read or changed.
     case keychain(String)
     /// It worked, but the local lock still takes the password from before.
     case lockNotChanged(String)
@@ -47,8 +47,8 @@ public enum AccountFailure: Error, Equatable {
         case .vault(let error): error.message
         case .unsavedNote: "The open note has changes that couldn’t be saved. Save or discard them, then try again."
         case .sessionNotSaved(let reason):
-            "You’re signed in, but this couldn’t be saved in your Keychain, so you’ll have to sign in again the next time you open Rolltop. \(reason)"
-        case .keychain(let reason): "Rolltop can’t use the “Rolltop account” item in your Keychain. \(reason)"
+            "You’re signed in, but this couldn’t be saved on this Mac, so you’ll have to sign in again the next time you open Rolltop. \(reason)"
+        case .keychain(let reason): "Rolltop can’t use the saved account on this Mac. \(reason)"
         case .lockNotChanged(let reason):
             "This worked, but on this Mac, your notes still unlock with the password from before. To change that, sign in again. \(reason)"
         case .lockNotChecked(.on, let reason):
@@ -60,7 +60,7 @@ public enum AccountFailure: Error, Equatable {
         case .lockStillOn(let reason):
             "You’re still signed in, and the lock is still on. \(reason)"
         case .onlyLockTurnedOff(let reason):
-            "The lock is off now, but you’re still signed in, because Rolltop can’t remove the “Rolltop account” item from your Keychain. Try to sign out again. \(reason)"
+            "The lock is off now, but you’re still signed in, because Rolltop can’t remove the saved account from this Mac. Try to sign out again. \(reason)"
         case .otherKey:
             "The notes on this Mac are encrypted with another key than the ones in your account. Sign in again to fix this, then turn on the lock."
         case .busy: "Rolltop is still busy with your account. Try again in a moment."

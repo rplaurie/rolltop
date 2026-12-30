@@ -48,7 +48,7 @@ import Testing
         #expect(account.recoveryKey == "twenty four words")
         #expect(account.signedInName == nil)
         #expect(client.signUpKey == localKey)
-        #expect(store.session == nil)
+        #expect(store.account == nil)
 
         // The answer gets lost, and the user tries again.
         client.signUp.error = .Unconfirmed
@@ -59,7 +59,7 @@ import Testing
         #expect(account.signedInName == "Ada")
         #expect(account.recoveryKey == nil)
         #expect(client.signUp.isCancelled)
-        #expect(store.session == session("signed up"))
+        #expect(store.opened(with: localKey) == session("signed up"))
         #expect(app.notes === notes)
         #expect(keys.key == localKey)
 
@@ -89,7 +89,7 @@ import Testing
 
         try await signIn()
         #expect(account.signedInName == "Ada")
-        #expect(store.session == session("signed in"))
+        #expect(store.opened(with: accountKey) == session("signed in"))
         #expect(keys.key == accountKey)
         #expect(keys.nextKey == nil)
         #expect(app.notes !== notes)
@@ -122,7 +122,7 @@ import Testing
 
     @Test func aFailedMoveSignsOutAndKeepsTheNotes() async throws {
         // Fails after the vault has changed, when the current key should.
-        keys.callsUntilCrash = 6
+        keys.callsUntilCrash = 2
         await #expect {
             try await signIn()
         } throws: { error in
@@ -130,7 +130,7 @@ import Testing
         }
         #expect(keys.hasCrashed)
         #expect(account.signedInName == nil)
-        #expect(store.session == nil)
+        #expect(store.account == nil)
         await client.waitForEnd()
         #expect(client.ended == ["signed in"])
 
@@ -162,7 +162,7 @@ import Testing
         client.error = .Connection(message: "offline")
         try await account.signOut()
         #expect(account.signedInName == nil)
-        #expect(store.session == nil)
+        #expect(store.account == nil)
         await client.waitForEnd()
         #expect(client.ended == ["signed in"])
         #expect(app.notes === notes)
@@ -176,10 +176,10 @@ import Testing
         await #expect(throws: AccountFailure.account(.WrongPassword)) {
             try await account.changePassword(current: "a", new: "b")
         }
-        #expect(store.session == session("signed in"))
+        #expect(store.opened(with: accountKey) == session("signed in"))
         client.error = nil
         try await account.changePassword(current: "a", new: "b")
-        #expect(store.session == session("changed"))
+        #expect(store.opened(with: accountKey) == session("changed"))
 
         // Another Mac changed it.
         client.error = .SessionEnded
@@ -187,13 +187,13 @@ import Testing
             try await account.changePassword(current: "a", new: "b")
         }
         #expect(account.signedInName == nil)
-        #expect(store.session == nil)
+        #expect(store.account == nil)
         #expect(titles == ["Local note"])
     }
 
     @Test func resettingThePasswordSignsIn() async throws {
         try await account.resetPassword(name: "Ada", address: "address", recoveryKey: "words", newPassword: "b")
-        #expect(store.session == session("reset"))
+        #expect(store.opened(with: accountKey) == session("reset"))
         #expect(keys.key == accountKey)
         #expect(titles == ["Local note"])
     }

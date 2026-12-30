@@ -107,7 +107,7 @@ import Testing
     @Test(arguments: Action.allCases)
     func theNotesStayUsableMeanwhile(action: Action) async throws {
         switch action {
-        case .signUp: break
+        case .signUp: try await account.startSignUp(name: "Ada", address: "address", password: "password")
         case .signOutWithLock, .turnOffLock, .changePassword: try await signIn(locked: true)
         case .move:
             try await account.startSignUp(name: "Grace", address: "address", password: "old")
@@ -115,12 +115,14 @@ import Testing
         default: try await signIn()
         }
         let slow = SlowAnswer()
-        mac.keys.slowAnswer = slow
+        defer { slow.answer() }
+        // The move closes the vault. Delay the account write once it has reopened.
+        if action != .move { mac.keys.slowAnswer = slow }
         mac.store.slowAnswer = slow
         let task = Task { [account] in
             switch action {
             case .restore: try await account.restore()
-            case .signUp: try await account.startSignUp(name: "Ada", address: "address", password: "password")
+            case .signUp: try await account.finishSignUp()
             case .signOut, .signOutWithLock: try await account.signOut()
             case .turnOnLock: try await account.turnOnLock(password: "old")
             case .turnOffLock: try await account.turnOffLock(password: "old")
@@ -150,8 +152,8 @@ import Testing
         case .signUp: #expect(mac.client.signUpKey == mac.keys.key)
         case .signOut, .signOutWithLock: #expect(account.isLockOff && account.session == nil && mac.store.account == nil)
         case .turnOnLock, .changePassword: #expect(account.isLockOn && mac.store.session == nil && mac.store.account != nil)
-        case .turnOffLock: #expect(account.isLockOff && mac.store.session == session("signed in"))
-        case .move: #expect(mac.keys.key == accountKey && mac.store.session == session("signed in"))
+        case .turnOffLock: #expect(account.isLockOff && mac.store.opened(with: accountKey) == session("signed in"))
+        case .move: #expect(mac.keys.key == accountKey && mac.store.opened(with: accountKey) == session("signed in"))
         }
     }
 
@@ -251,7 +253,7 @@ import Testing
         try await signingIn.value
         await mac.client.waitForEnd()
         #expect(mac.client.ended == ["before"])
-        #expect(account.session == session("signed in") && mac.store.session == session("signed in"))
+        #expect(account.session == session("signed in") && mac.store.opened(with: accountKey) == session("signed in"))
         #expect(mac.keys.key == accountKey)
     }
 
@@ -306,8 +308,8 @@ import Testing
         }
         let slow = SlowAnswer()
         switch action {
-        // These begin with the session, and the others with the key.
-        case .turnOnLock, .move: mac.store.slowAnswer = slow
+        // This begins with the session, and the others with the key.
+        case .move: mac.store.slowAnswer = slow
         default: mac.keys.slowAnswer = slow
         }
         let change = Task { [account] in

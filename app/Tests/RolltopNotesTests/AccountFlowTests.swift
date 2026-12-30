@@ -68,7 +68,7 @@ import Testing
         flow.submit()
         #expect(!flow.isWorking)
         #expect(flow.failedField == .word(1))
-        #expect(mac.store.session == nil)
+        #expect(mac.store.account == nil)
 
         typeWords()
         await submit()

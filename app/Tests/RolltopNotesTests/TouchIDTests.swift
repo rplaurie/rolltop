@@ -73,6 +73,7 @@ import Testing
         #expect(titles(next) == ["A note"])
         #expect(next.flow.account.session == session("signed in"))
         #expect(next.flow.account.isLockOn && next.flow.account.isTouchIDOn)
+        #expect(next.keys.operations == ["loadNextKey()", "loadKey()"])
 
         // Lock Now, and the password still works.
         try next.flow.account.lockNow()
@@ -450,7 +451,7 @@ import Testing
 
     @Test func theFileIsPrivateAndNotInBackups() throws {
         let directory = try TemporaryDirectory()
-        let file = TouchIDFile(url: directory.url.appending(path: "touch-id.json"))
+        let file = PrivateFile(url: directory.url.appending(path: "touch-id.json"))
         #expect(try file.load() == nil)
         try file.delete()
         for text in ["first", "second"] {

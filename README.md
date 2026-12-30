@@ -384,7 +384,7 @@ If only the Worker has changed, `bun run deploy` is enough. It needs the package
 
 The app is only signed ad hoc, so macOS sees each version as a new app. Updates work, but:
 
-- After each update, macOS asks for the login password before Rolltop can read "Rolltop vault key", and again for "Rolltop account" if someone is signed in. Always Allow lasts until the next update. After Deny, Rolltop shows an error with Try Again, and the notes stay as they are.
+- After each update, macOS asks for the login password before Rolltop can read "Rolltop vault key", which also opens the saved account once the notes are unlocked. Always Allow lasts until the next update. After Deny, Rolltop shows an error with Try Again, and the notes stay as they are.
 - So the user installs each update by hand. Sparkle doesn't offer to do it silently.
 - The app can't have the hardened runtime, because it would refuse to load Sparkle.
 
@@ -532,11 +532,15 @@ Print… in the File menu prints the open note or letter as it looks in the edit
 
 The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`, encrypted with a random key it makes on first launch. The key is in the login keychain as "Rolltop vault key" (service `com.rolltop.app`). Without that key the notes can't be read, so back up both or neither.
 
-Signing up for an account keeps that key, and stores it on the server encrypted. Signing in on another Mac encrypts the notes there again with the account's key. Meanwhile the new key is also in the keychain as "Rolltop next vault key"; if the app is interrupted, the next launch finishes or undoes the change. The signed-in account is the item "Rolltop account". Signing out removes that item and keeps the notes and their key.
+Signing up for an account keeps that key, and stores it on the server encrypted. Signing in on another Mac encrypts the notes there again with the account's key. Meanwhile the new key is also in the keychain as "Rolltop next vault key"; if the app is interrupted, the next launch finishes or undoes the change. Rolltop reads the current key once at launch. Creating or replacing a key also reads it back before relying on it.
+
+The file `account` beside the vault holds the signed-in account, encrypted with a key made from the vault key. Only the user can read it. Each sign-in has a random number inside the encrypted file that must match `account-state`. Both files are excluded from backups. Signing out clears that number and removes the account file. Putting back an old account file alone cannot undo sign-out. Someone who restores both files and has the vault key can still use a token until the server rejects it. Signing out works offline, so the server may not hear about it.
+
+On the first upgrade from an older version, Rolltop tries once to move the “Rolltop account” item out of the login keychain without a second prompt. If macOS refuses access, sign in again. The notes and their key stay where they are.
 
 ### The lock
 
-Someone with an account can make Rolltop ask for their password when it opens. It is off by default, and Settings turns it on. Lock Now (⌘L) in the Rolltop menu locks at once. The "Rolltop vault key" item then holds the key only encrypted with the password (Argon2id at the cost of signing in, with a random salt), and the "Rolltop account" item is encrypted with a key made from the vault key. Unlocking needs no connection. The letter keys are in the vault, so they are locked with it. [`VaultOpener`](app/Sources/RolltopNotes/VaultOpener.swift) documents what happens when a change is interrupted, and [`rolltop_client::lock`](core/rolltop-client/src/lock.rs) the format.
+Someone with an account can make Rolltop ask for their password when it opens. It is off by default, and Settings turns it on. Lock Now (⌘L) in the Rolltop menu locks at once. The "Rolltop vault key" item then holds the key only encrypted with the password (Argon2id at the cost of signing in, with a random salt), so the same lock protects the account file. Turning the lock on or off leaves that file alone. Unlocking needs no connection. The letter keys are in the vault, so they are locked with it. [`VaultOpener`](app/Sources/RolltopNotes/VaultOpener.swift) documents what happens when a change is interrupted, and [`rolltop_client::lock`](core/rolltop-client/src/lock.rs) the format.
 
 The password is the account's. A new one set on this Mac, or used here to sign in, also becomes the lock's. If it was changed on another Mac, the old one unlocks until then. A forgotten password takes the recovery key and a connection.
 

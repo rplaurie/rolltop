@@ -102,6 +102,12 @@ public struct VaultOpener: Sendable {
         self.wrapper = wrapper
     }
 
+    func forLaunch() -> VaultOpener {
+        VaultOpener(vaultURL: vaultURL, keyStore: LaunchKeys(keyStore), wrapper: wrapper)
+    }
+
+    func forgetKeys() { (keyStore as? LaunchKeys)?.forget() }
+
     /// The vault in Application Support, with its key in the Keychain.
     public static var standard: VaultOpener {
         VaultOpener(

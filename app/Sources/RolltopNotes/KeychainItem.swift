@@ -27,6 +27,17 @@ struct KeychainItem {
         ]
     }
 
+    /// Only for retiring the old account item. The login keychain uses the file-based
+    /// implementation. Its interaction setting is process-wide, so keep this synchronous
+    /// on the serial Keychain queue and restore the previous setting even on denial.
+    func withoutPrompt<T>(_ work: () throws -> T) throws -> T {
+        var allowed = DarwinBoolean(false)
+        try check(SecKeychainGetUserInteractionAllowed(&allowed))
+        try check(SecKeychainSetUserInteractionAllowed(false))
+        defer { _ = SecKeychainSetUserInteractionAllowed(allowed.boolValue) }
+        return try work()
+    }
+
     /// The contents, or nil if there is no such item.
     func load() throws -> Data? {
         var query = query

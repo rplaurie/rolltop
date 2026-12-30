@@ -24,6 +24,8 @@ public final class AppModel {
     @ObservationIgnored private(set) var vault: Vault? {
         didSet { changeCount += 1 }
     }
+    /// Only the key that actually opened the notes. Cleared whenever they close.
+    @ObservationIgnored private(set) var openKey: Data?
     /// Set while the vault is open and the local lock is on.
     private(set) var lock: LockedKey? {
         didSet { changeCount += 1 }
@@ -70,7 +72,7 @@ public final class AppModel {
 
     /// Without `touchID`, nothing offers it.
     public init(opener: VaultOpener, touchID: TouchIDUnlock? = nil) {
-        self.opener = opener
+        self.opener = opener.forLaunch()
         self.touchID = touchID
     }
 
@@ -133,6 +135,7 @@ public final class AppModel {
     }
 
     private func show(_ opened: OpenedVault) {
+        openKey = opened.key
         vault = opened.vault
         lock = opened.lock
         let notes = NotesModel(vault: contents(opened.vault))
@@ -148,7 +151,9 @@ public final class AppModel {
         lock = nil
         switch error {
         case .locked(let name), .wrongPassword(let name): state = .locked(name: name)
-        default: state = .failed(error)
+        default:
+            opener.forgetKeys()
+            state = .failed(error)
         }
         // A wrong password changes nothing.
         if case .wrongPassword = error { return }
@@ -157,18 +162,11 @@ public final class AppModel {
     }
 
     /// The key of the notes on this Mac, for a new account.
-    func vaultKey() async throws(AccountFailure) -> Data {
-        // Without open notes, the stored key may be a wrong one.
+    func vaultKey() throws(AccountFailure) -> Data {
         if case .failed(let error) = state { throw .vault(error) }
         if let lockedName { throw .vault(.locked(name: lockedName)) }
-        if let lock { return lock.key }
-        guard notes != nil else { throw .vault(.missingKey) }
-        let opener = opener
-        switch await keychain.read({ Result { () throws(VaultOpenError) in try opener.currentKey() } }) {
-        case .success(let key?): return key
-        case .success(nil): throw .vault(.missingKey)
-        case .failure(let error): throw .vault(error)
-        }
+        guard let openKey else { throw .vault(.missingKey) }
+        return openKey
     }
 
     /// Moves the notes on this Mac to an account's vault key. The notes close while that
@@ -187,7 +185,7 @@ public final class AppModel {
         isChangingKey = true
         defer { isChangingKey = false }
         if let notes {
-            if (try? await vaultKey()) == key {
+            if openKey == key {
                 guard lock != nil, let newLock else { return nil }
                 do {
                     return try await setLock(newLock)
@@ -201,6 +199,7 @@ public final class AppModel {
         let oldLock = lock
         // The lock screen stays until the notes open.
         if lockedName == nil { state = .opening }
+        openKey = nil
         vault = nil
         let opener = opener
         let (change, opening) = await keychain.change {
@@ -238,6 +237,7 @@ public final class AppModel {
     /// notes still open, if the note can't be saved.
     func closeAndLock() -> Bool {
         guard let lock, let notes, !isChangingKey, !isChangingLock, notes.closeVault() else { return false }
+        openKey = nil
         vault = nil
         self.lock = nil
         state = .locked(name: lock.name)
@@ -280,7 +280,7 @@ public final class AppModel {
     }
 
     /// Changes the password of the lock. Returns what `VaultOpener.setLock` does.
-    private func setLock(_ lock: LockedKey) async throws(VaultOpenError) -> String? {
+    func setLock(_ lock: LockedKey) async throws(VaultOpenError) -> String? {
         try await changeLock { opener, old -> (lock: LockedKey?, result: Result<String?, VaultOpenError>) in
             let result = Result { () throws(VaultOpenError) in try opener.setLock(lock, replacing: old) }
             if case .failure = result { return (old, result) }

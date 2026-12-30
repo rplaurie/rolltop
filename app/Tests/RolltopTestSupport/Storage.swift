@@ -1,6 +1,6 @@
 import Foundation
 import RolltopCore
-import RolltopNotes
+@testable import RolltopNotes
 import Synchronization
 
 /// A new directory that is deleted with this object.
@@ -80,7 +80,10 @@ final class MemoryKeyStore: VaultKeyStore, @unchecked Sendable {
     /// What the next launch finds.
     func relaunched() -> MemoryKeyStore { MemoryKeyStore(key: key, nextKey: nextKey) }
 
-    private func call<T>(_ body: () throws -> T) throws -> T {
+    private(set) var operations: [String] = []
+
+    private func call<T>(_ operation: String = #function, _ body: () throws -> T) throws -> T {
+        operations.append(operation)
         if Thread.isMainThread { mainThreadCalls += 1 }
         slowAnswer?.wait()
         if isDenied || hasCrashed { throw Denied() }
@@ -151,19 +154,31 @@ final class MemoryAccountStore: AccountStore, @unchecked Sendable {
         set { account = newValue.map(StoredAccount.open) }
     }
 
-    func load() throws -> StoredAccount? {
+    func load(in queue: KeychainQueue, vaultKey: () -> Data?) throws -> AccountSession? {
         begin()
         if isDenied { throw MemoryKeyStore.Denied() }
-        return account
+        guard let key = vaultKey() else { return nil }
+        switch account {
+        case .open(let session):
+            try save(session, vaultKey: key)
+            return session
+        case .sealed(let sealed): return SavedAccount.open(sealed, vaultKey: key)
+        case nil: return nil
+        }
     }
 
-    func save(_ account: StoredAccount) throws {
+    func opened(with key: Data) -> AccountSession? {
+        guard case .sealed(let sealed) = account else { return nil }
+        return SavedAccount.open(sealed, vaultKey: key)
+    }
+
+    func save(_ session: AccountSession, vaultKey: Data) throws {
         begin()
         if isDenied || losesNextSave {
             losesNextSave = false
             throw MemoryKeyStore.Denied()
         }
-        self.account = account
+        self.account = try SavedAccount.seal(session, vaultKey: vaultKey)
     }
 
     func delete() throws {

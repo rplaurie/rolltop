@@ -364,7 +364,7 @@ import Testing
         #expect(sync.state == .problem(.signedOut))
         #expect(sync.state?.needsSignIn == true)
         // It stays until the user does something, also after a relaunch.
-        #expect(mac.store.session != nil)
+        #expect(mac.store.account != nil)
         try mac.write("Note")
         sync.syncNow()
         sync.serverDidChange()
@@ -554,7 +554,7 @@ import Testing
         await #expect(throws: AccountFailure.self) {
             try await account.signIn(name: "Ada", address: "address", password: "password")
         }
-        #expect(mac.store.session == nil)
+        #expect(mac.store.account == nil)
         #expect(account.signedInName == nil)
         #expect(sync.state == nil)
         sync.macDidWake()
@@ -687,7 +687,7 @@ import Testing
         await #expect(throws: AccountFailure.unsavedNote) {
             try await account.signIn(name: "Ada", address: "address", password: "password")
         }
-        #expect(mac.store.session == session("token"))
+        #expect(mac.store.opened(with: try #require(mac.keys.key)) == session("token"))
         #expect(account.signedInName == "Ada")
     }
 

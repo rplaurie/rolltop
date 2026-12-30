@@ -62,7 +62,7 @@ public struct TouchIDUnlock: Sendable {
     public static func beside(_ vaultURL: URL) -> TouchIDUnlock {
         TouchIDUnlock(
             enclave: SecureEnclaveFingerprints(),
-            store: TouchIDFile(url: vaultURL.deletingLastPathComponent().appending(path: "touch-id.json"))
+            store: PrivateFile(url: vaultURL.deletingLastPathComponent().appending(path: "touch-id.json"))
         )
     }
 
@@ -198,52 +198,7 @@ public protocol TouchIDStore: Sendable {
     func delete() throws
 }
 
-/// Keeps it in a file that only the user can read, and that backups leave out.
-struct TouchIDFile: TouchIDStore {
-    let url: URL
-    /// Has a new copy until it is complete.
-    private var newURL: URL { url.deletingLastPathComponent().appending(path: ".new-\(url.lastPathComponent)") }
-
-    func load() throws -> Data? {
-        do {
-            return try Data(contentsOf: url)
-        } catch CocoaError.fileReadNoSuchFile {
-            return nil
-        }
-    }
-
-    func save(_ copy: Data) throws {
-        try remove(newURL)
-        var new = newURL
-        guard FileManager.default.createFile(atPath: new.path, contents: nil, attributes: [.posixPermissions: 0o600]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        do {
-            var values = URLResourceValues()
-            values.isExcludedFromBackup = true
-            try new.setResourceValues(values)
-            let file = try FileHandle(forWritingTo: new)
-            try file.write(contentsOf: copy)
-            try file.close()
-            guard rename(new.path, url.path) == 0 else { throw POSIXError(.init(rawValue: errno) ?? .EIO) }
-        } catch {
-            try? remove(newURL)
-            throw error
-        }
-    }
-
-    func delete() throws {
-        // There is one only after a crash.
-        try? remove(newURL)
-        try remove(url)
-    }
-
-    private func remove(_ url: URL) throws {
-        do {
-            try FileManager.default.removeItem(at: url)
-        } catch CocoaError.fileNoSuchFile {}
-    }
-}
+extension PrivateFile: TouchIDStore {}
 
 // MARK: The Secure Enclave
 
