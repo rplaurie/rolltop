@@ -23,6 +23,7 @@ use rolltop_wire::{ApiError, Identity};
 use serde_json::{Value, json};
 use tungstenite::Message;
 
+mod admin;
 mod common;
 
 // ---- The app's part ----

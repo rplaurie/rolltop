@@ -45,7 +45,7 @@ use rolltop_wire::vault::Storage;
 use worker::Env;
 
 use crate::api::{ApiResult, Server};
-use crate::db::CurrentSession;
+use crate::db::{CurrentSession, Sizes};
 use crate::rate_limit::{ByteLimit, DAY, HOUR};
 
 const FIRST_QUOTA: u64 = 2_000_000;
@@ -56,9 +56,9 @@ const MAX_QUOTA: u64 = 100_000_000;
 /// so both are settings in `cloudflare.config.ts`, which explains them.
 pub struct Limits {
     /// `DATABASE_MAX_BYTES`.
-    database: u64,
+    pub database: u64,
     /// `VAULTS_MAX_BYTES`.
-    vaults: u64,
+    pub vaults: u64,
 }
 
 impl Limits {
@@ -74,6 +74,11 @@ impl Limits {
             database: setting("DATABASE_MAX_BYTES", 500_000_000),
             vaults: setting("VAULTS_MAX_BYTES", 4_000_000_000),
         }
+    }
+
+    /// Whether there is no room for a new account, or for its notes.
+    pub fn refuse_sign_ups(&self, sizes: &Sizes) -> bool {
+        is_full_for(0, sizes.database, self.database) || is_full_for(0, sizes.vaults, self.vaults)
     }
 }
 
@@ -130,10 +135,7 @@ impl Server {
 
     /// Fails if there is no room for a new account, or for its notes.
     pub async fn check_room_for_sign_up(&self) -> ApiResult<()> {
-        let (sizes, limits) = (self.db.sizes().await?, &self.limits);
-        if is_full_for(0, sizes.database, limits.database)
-            || is_full_for(0, sizes.vaults, limits.vaults)
-        {
+        if self.limits.refuse_sign_ups(&self.db.sizes().await?) {
             return Err(ApiError::ServerFull.into());
         }
         Ok(())

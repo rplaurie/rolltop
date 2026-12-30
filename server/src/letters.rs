@@ -327,7 +327,10 @@ pub async fn send(
     let listed = listed_numbers(&read(&account.device_list)?);
     let counted = server.count_letter(&session, letter.stored_size()).await?;
     let delivery = server.mailboxes.deliver(&to, listed, letter).await?;
-    if delivery != Delivery::Queued {
+    if delivery == Delivery::Queued {
+        // Not for a repeated letter, so it counts once.
+        server.count_sent_letter(&session);
+    } else {
         server.give_back_letter(&session, counted).await;
     }
     match delivery {

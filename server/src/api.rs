@@ -63,7 +63,7 @@ pub struct Server {
     pub network: Network,
     pub limits: Limits,
     /// For work that goes on after the answer.
-    context: Context,
+    pub context: Context,
 }
 
 impl Server {

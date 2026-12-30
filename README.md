@@ -94,7 +94,7 @@ For the first deploy, use the Cloudflare account that has the `rolltop.dev` zone
    bun run deploy --dry-run
    ```
 
-5. Deploy. This also creates the `Mailbox` and `Vault` Durable Object classes, the hourly job that deletes the vaults of deleted accounts, and the DNS record and certificate for the domain. It fails, instead of creating another database, if the `id` is missing:
+5. Deploy. This also creates the `Mailbox` and `Vault` Durable Object classes, the hourly job that deletes the vaults of deleted accounts and [counts letters](#the-page-for-admins), and the DNS record and certificate for the domain. It fails, instead of creating another database, if the `id` is missing:
 
    ```sh
    bun run deploy
@@ -114,7 +114,7 @@ Whenever `server/migrations/` has new `.sql` files, apply them before deploying:
 
 ### How much the server stores
 
-Each account's encrypted notes are in a `Vault` Durable Object of its own, and letters that wait for a Mac are in the account's `Mailbox`. The D1 database has the rest: accounts, devices, prekeys and rate limits. Two settings in `server/cloudflare.config.ts` say how much there may be of what all accounts share:
+Each account's encrypted notes are in a `Vault` Durable Object of its own, and letters that wait for a Mac are in the account's `Mailbox`. The D1 database has the rest: accounts, devices, prekeys, rate limits and [how many letters are sent](#the-page-for-admins). Two settings in `server/cloudflare.config.ts` say how much there may be of what all accounts share:
 
 | Setting | For | Free plan | Paid plan |
 |---|---|---|---|
@@ -186,6 +186,63 @@ Do this once, from the repository root:
    ```sh
    rm ~/rolltop-secrets.env
    ```
+
+### The page for admins
+
+`https://rolltop.dev/admin` shows how many users there are, how much they store, how full the server is, and how many letters were sent on each of the last 30 days. It only shows, and changes nothing. Until it is [turned on](#turn-on-the-page-for-admins), and for everyone who isn't an admin, the path answers "Page not found".
+
+An admin doesn't get to see what one user does. There is no list of users, and no name, id or hash. For storage and letters per user there are only the average, the median, and how many users are in each range:
+
+- Each range has at least 5 users. Smaller ones are merged with the next, so they can't be worked out from the total either.
+- With fewer than 10 users there are only totals.
+- Today's letters show once the day is over, in UTC. Otherwise reloading the page would show when letters are sent.
+
+**What is counted.** While a day lasts, the database has a counter for each account that has sent something, under a key that changes every day and that nobody can link to the account without `LOOKUP_PEPPER`. The hourly job makes the counters of a finished day into a total and those ranges, and deletes them. After 30 days that goes too. A letter counts once, however many Macs it goes to and however often the app has to try. **What isn't:** whom a letter was for, at what time it was sent, and how many letters an account has sent over more than a day.
+
+Counting never holds up a letter. If the tables are missing or the database fails, letters go out uncounted, and the page says which days are missing or were counted only in part.
+
+This is about the page. Whoever can query the database itself, which takes access to the Cloudflare account, sees more: `vault_sizes` has the size of each vault, by the random id of its account. [`admin.rs`](server/src/admin.rs) and the files in `server/src/admin/` have the details.
+
+### Turn on the page for admins
+
+[Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) asks admins to sign in. The Worker checks that itself with each request, by the signature of the token that Access adds, so a mistake in these settings can hide the page but not open it. Cloudflare sometimes renames its menus.
+
+1. Apply the migrations, if `0006_letter_counts.sql` isn't applied yet. If [publishing](#set-up-publishing) is set up, also [approve them](#migrations):
+
+   ```sh
+   (cd server && bunx cf d1 migrations apply <uuid>)
+   ```
+
+2. In the [Cloudflare dashboard](https://dash.cloudflare.com), open Zero Trust. The first time, it asks for a team name and a plan. Settings then shows the team domain, such as `<team>.cloudflareaccess.com`.
+
+3. Under Integrations > Identity providers, add One-time PIN, unless there is another way to sign in already. It sends a code by email.
+
+4. Under Access controls > Applications, choose Create new application > Self-hosted and private > Add public hostname:
+
+   - Domain `rolltop.dev`, no subdomain, **path `admin`**. Without the path, Access would stand in front of the whole server, and the app and the download page would stop working for everyone.
+   - A policy with the action Allow that includes only your own address, with the selector Emails.
+
+5. Edit the application and copy its Application Audience (AUD) Tag from Additional settings.
+
+6. Put both into `server/cloudflare.config.ts` and commit it. Neither is a secret:
+
+   ```ts
+   ACCESS_TEAM_DOMAIN: bindings.text("https://<team>.cloudflareaccess.com"),
+   ACCESS_AUDIENCE: bindings.text("<AUD tag>"),
+   ```
+
+7. Deploy, with `bun run deploy` or by pushing to `main`.
+
+8. Check that a stranger is sent to the sign-in page, and that the app's server still answers. The first prints a 302 to `<team>.cloudflareaccess.com`, and the second `"status":"ok"`:
+
+   ```sh
+   curl -sI https://rolltop.dev/admin
+   curl https://rolltop.dev/health
+   ```
+
+9. Open https://rolltop.dev/admin and sign in. The first letters show the day after.
+
+If it says "Page not found" after signing in, the Worker's log in the dashboard says what is wrong with the token, such as another AUD tag. To turn the page off, empty both settings and deploy. If you delete the Access application, a new one gets another AUD tag.
 
 ## Releases
 

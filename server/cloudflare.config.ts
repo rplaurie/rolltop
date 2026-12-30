@@ -38,8 +38,14 @@ export default defineConfig({
       // 5 GB, and this leaves 1 GB of that for the mailboxes. The paid plan has no limit,
       // but each GB above 5 costs $0.20 a month. There, this is what you want to pay for.
       VAULTS_MAX_BYTES: bindings.text("4000000000"),
+      // The Cloudflare Access application in front of /admin: the team's address, as in
+      // "https://<team>.cloudflareaccess.com", and the application's AUD tag. Neither is a
+      // secret. Without them /admin doesn't exist. README.md says where to find them.
+      ACCESS_TEAM_DOMAIN: bindings.text(""),
+      ACCESS_AUDIENCE: bindings.text(""),
     },
-    // Deletes the vaults of deleted accounts, every hour.
+    // Every hour: deletes the vaults of deleted accounts, and makes the letters that were
+    // counted on a finished day into anonymous numbers.
     triggers: [triggers.scheduled({ schedule: "17 * * * *" })],
     exports: {
       Mailbox: exports.durableObject({ storage: "sqlite" }),

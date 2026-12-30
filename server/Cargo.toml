@@ -24,6 +24,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1.0.157"
 sha2 = "0.10.9"
 subtle = { version = "2.6.1", default-features = false }
+# WebCrypto, for the check in src/admin/access.rs. `worker` uses the same crate.
+web-sys = { version = "0.3", features = ["Crypto", "CryptoKey", "SubtleCrypto"] }
 worker = { version = "0.10", features = ["d1"] }
 
 # For the integration tests, which play the app's part.

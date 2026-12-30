@@ -39,12 +39,14 @@ database="00000000-0000-4000-8000-000000000000"
 
 # A project that uses the real configuration and build, but has its own state. The second
 # argument is the largest size of its database, and of all its vaults, instead of the
-# configured ones.
+# configured ones. The third is the address of the Cloudflare Access team whose members may
+# see /admin. Without it, nobody can, whatever cloudflare.config.ts says.
 make_project() {
-  local project="$temp/$1" limits=""
+  local project="$temp/$1" limits="" access
   if [[ -n "${2:-}" ]]; then
     limits="DATABASE_MAX_BYTES: bindings.text(\"$2\"), VAULTS_MAX_BYTES: bindings.text(\"$2\"),"
   fi
+  access="ACCESS_TEAM_DOMAIN: bindings.text(\"${3:-}\"), ACCESS_AUDIENCE: bindings.text(\"${3:+page}\"),"
   mkdir "$project"
   ln -s "$server/build" "$server/public" "$server/node_modules" "$project/"
   cp "$server/package.json" "$project/"
@@ -54,7 +56,7 @@ import config from "$server/cloudflare.config.ts";
 const { worker } = config;
 const DB = bindings.d1({ name: "test", id: "$database" });
 const entrypoint = "worker.js";
-export default { ...config, worker: { ...worker, entrypoint, env: { ...worker.env, DB, $limits } } };
+export default { ...config, worker: { ...worker, entrypoint, env: { ...worker.env, DB, $limits $access } } };
 TS
   # cf's local tools can run SQL in a Durable Object only if it extends `DurableObject`,
   # which one made by worker-build doesn't. The tests need it to let time pass and to see
@@ -117,6 +119,20 @@ address_of() {
   return 1
 }
 
+# A stand-in for the Access team.
+bun "$server/tests/access-team.ts" > "$temp/access-team.log" 2>&1 &
+pids+=($!)
+for _ in $(seq 1 100); do
+  team="$(sed -n 's/^Ready on //p' "$temp/access-team.log")"
+  [[ -z "$team" ]] || break
+  sleep 0.1
+done
+if [[ -z "$team" ]]; then
+  echo "error: the stand-in for Cloudflare Access didn't start:" >&2
+  cat "$temp/access-team.log" >&2
+  exit 1
+fi
+
 make_project full
 make_project without-secrets
 cargo run --quiet --manifest-path "$server/Cargo.toml" --locked --example new-secrets > "$temp/full/.dev.vars"
@@ -132,8 +148,8 @@ cp "$temp/full/.dev.vars" "$temp/restarts/"
 mkdir -p "$temp/restarts/.cloudflare/state/v3"
 cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/restarts/.cloudflare/state/v3/"
 
-# For the tests of a server that is almost full.
-make_project small 4000000
+# For the tests of a server that is almost full, and of /admin.
+make_project small 4000000 "$team"
 cp "$temp/full/.dev.vars" "$temp/small/"
 mkdir -p "$temp/small/.cloudflare/state/v3"
 cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/small/.cloudflare/state/v3/"
@@ -141,13 +157,14 @@ cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/small/.cloudflare/state/v3/"
 start_server full
 start_server without-secrets
 start_server small
-url="$(address_of full "${pids[0]}")"
-url_without_secrets="$(address_of without-secrets "${pids[1]}")"
-url_small="$(address_of small "${pids[2]}")"
+url="$(address_of full "${pids[1]}")"
+url_without_secrets="$(address_of without-secrets "${pids[2]}")"
+url_small="$(address_of small "${pids[3]}")"
 
 export ROLLTOP_TEST_SERVER="$url"
 export ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets"
 export ROLLTOP_TEST_SMALL_SERVER="$url_small"
+export ROLLTOP_TEST_ACCESS_TEAM="$team"
 export ROLLTOP_TEST_DATABASE="$database"
 export ROLLTOP_TEST_PROJECT="$temp/restarts"
 export ROLLTOP_TEST_LOG="$temp/full.log"

@@ -12,6 +12,7 @@ use serde::Serialize;
 use worker::*;
 
 mod accounts;
+mod admin;
 mod api;
 mod db;
 mod letters;
@@ -112,6 +113,8 @@ async fn fetch(req: Request, env: Env, context: Context) -> Result<Response> {
             api::with_session_and_limit(req, ctx, MAX_ACKNOWLEDGE_BODY, letters::acknowledge)
         })
         .get_async(live::PATH, api::live_connection)
+        // Not `get_async`: then the router's answer to a POST would show that there is a page.
+        .or_else_any_method_async("/admin", admin::show)
         // Everything that isn't an API route. `/*path` doesn't match `/` itself.
         .or_else_any_method_async("/", static_file)
         .or_else_any_method_async("/*path", static_file)
@@ -122,12 +125,16 @@ async fn fetch(req: Request, env: Env, context: Context) -> Result<Response> {
 /// Every hour; see `triggers` in cloudflare.config.ts.
 #[event(scheduled)]
 async fn scheduled(_: ScheduledEvent, env: Env, _: ScheduleContext) {
-    let run = async {
+    let vaults = async {
         let (db, vaults) = (db::Db::new(&env)?, vault_object::Vaults::new(&env)?);
         vault_object::delete_vaults(&db, &vaults).await
     };
-    if let Err(api::Failure::Internal(message)) = run.await {
+    if let Err(api::Failure::Internal(message)) = vaults.await {
         console_error!("the vaults of deleted accounts: {message}");
+    }
+    let letters = async { admin::finish_days(&db::Db::new(&env)?).await };
+    if let Err(api::Failure::Internal(message)) = letters.await {
+        console_error!("counting letters: {message}");
     }
 }
 

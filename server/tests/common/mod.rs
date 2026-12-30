@@ -39,7 +39,8 @@ pub fn server() -> String {
 }
 
 /// Makes the rest of this thread's requests go to the server whose database can only have
-/// 4 MB, and all its vaults together too. It isn't shared, so use it in only one test.
+/// 4 MB, and all its vaults together too. It isn't shared, so only one test may use it at a
+/// time: one in `space.rs`, and those in `admin/`, which take turns.
 pub fn use_small_server() {
     SERVER.set("ROLLTOP_TEST_SMALL_SERVER");
 }
