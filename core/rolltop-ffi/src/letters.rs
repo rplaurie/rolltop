@@ -16,7 +16,7 @@ use rolltop_wire::{ApiError, Identity};
 use zeroize::Zeroizing;
 
 use crate::account::{AccountClient, AccountError, AccountSession, in_background, token_of};
-use crate::sync::{ObservedVault, SyncObserver};
+use crate::sync::{ObservedVault, SyncObserver, VaultChanges};
 use crate::vault::{Note, Vault, VaultError};
 
 // ---- What is in the vault ----
@@ -674,9 +674,13 @@ impl Letters {
             if result.is_ok() && is_turned_on() {
                 self.client.master_key.clear();
             }
-            if !(report.received.is_empty() && report.sent.is_empty() && report.contacts.is_empty())
-            {
-                observer.vault_changed();
+            let changes = VaultChanges {
+                letters: !(report.received.is_empty() && report.sent.is_empty()),
+                contacts: !report.contacts.is_empty(),
+                ..Default::default()
+            };
+            if changes != VaultChanges::default() {
+                observer.vault_changed(changes);
             }
             LettersReport {
                 error: result.err().map(LettersError::from),
@@ -772,7 +776,7 @@ mod tests {
     }
 
     impl SyncObserver for Observer {
-        fn vault_changed(&self) {
+        fn vault_changed(&self, _: VaultChanges) {
             panic!("nothing changes");
         }
 

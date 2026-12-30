@@ -122,7 +122,7 @@ public final class MailboxModel {
 
     /// Called after the user changed something that other Macs should know.
     @ObservationIgnored var onChange: () -> Void = {}
-    /// Called after a sync may have changed letters or contacts.
+    /// Called after a sync may have changed contacts, and with them the keys that the user trusts.
     @ObservationIgnored var onSync: () -> Void = {}
     /// The letters that haven't been sent, oldest first. Call `reloadWaiting` when they change.
     @ObservationIgnored var waiting: () -> [WaitingLetter] = { [] }
@@ -138,15 +138,7 @@ public final class MailboxModel {
     }
 
     /// Reads the drafts again, after the user has changed one.
-    func reloadDrafts() {
-        do {
-            update(\.drafts, to: try vault.drafts())
-        } catch VaultError.Closed {
-        } catch {
-            errorMessage = NotesModel.describe(error)
-        }
-        showRows()
-    }
+    func reloadDrafts() { reload(VaultChanges(drafts: true)) }
 
     /// Shows what has changed in the letters that haven't been sent.
     func reloadWaiting() { if shown == .sent { showRows() } }
@@ -155,15 +147,19 @@ public final class MailboxModel {
 
     func hasLetter(_ id: UUID) -> Bool { inbox.contains { $0.id == id } || sent.contains { $0.id == id } }
 
-    /// Reads the letters, drafts and contacts again. An open letter that was deleted on another Mac
-    /// closes.
-    func reload() {
+    /// Reads again what has changed of the letters, drafts and contacts. An open letter that was
+    /// deleted on another Mac closes.
+    func reload(_ changes: VaultChanges = .everything) {
+        guard changes.letters || changes.drafts || changes.contacts else { return }
         do {
-            update(\.inbox, to: try vault.letters(mailbox: .inbox))
-            update(\.sent, to: try vault.letters(mailbox: .sent))
-            update(\.drafts, to: try vault.drafts())
-            update(\.contacts, to: try vault.contacts())
-            update(\.unreadCount, to: Int(try vault.unreadLetters()))
+            // The names on letters and drafts, and the warning about them, come from the contacts.
+            if changes.letters || changes.contacts {
+                update(\.inbox, to: try vault.letters(mailbox: .inbox))
+                update(\.sent, to: try vault.letters(mailbox: .sent))
+            }
+            if changes.drafts || changes.contacts { update(\.drafts, to: try vault.drafts()) }
+            if changes.contacts { update(\.contacts, to: try vault.contacts()) }
+            if changes.letters { update(\.unreadCount, to: Int(try vault.unreadLetters())) }
         } catch VaultError.Closed {
             // The notes are moving to another key, and a new model comes after that.
         } catch {

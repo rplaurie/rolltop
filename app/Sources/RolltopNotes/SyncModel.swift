@@ -291,8 +291,9 @@ public final class SyncModel {
     private func syncOnce() async {
         guard let session = account.session, let vault = app.vault else { return }
         let changesBefore = changeCount
-        let result: Result<SyncReport, SyncError>? = await request.run(for: session) { [weak self] in
-            self?.app.notes?.takeInSyncedChanges()
+        let result: Result<SyncReport, SyncError>? = await request.run(for: session) { [app] changes in
+            // Notes that have opened since were read after this sync had to stop.
+            if vault === app.vault { app.notes?.takeInSyncedChanges(changes) }
         } _: { [client] observer in
             do {
                 return .success(try await client.sync(vault: vault, session: session, observer: observer))

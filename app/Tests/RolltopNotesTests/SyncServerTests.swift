@@ -148,6 +148,53 @@ struct SyncServerTests {
         #expect(try contents(second) == contents(first))
     }
 
+    /// One Mac moves a draft to the desk and then deletes the note. Another was offline and has
+    /// changed the draft, so it comes back. The third has had the note open all the time.
+    @Test func anOpenNoteBecomesADraftAgain() async throws {
+        let client = try AccountClient.withServer(url: #require(server)), offline = try Connection(url: #require(server))
+        let first = try TestMac(client: client), second = try TestMac(client: offline), third = try TestMac(client: client)
+        for mac in [first, second, third] { mac.scheduler = ManualScheduler() }
+        let account = first.flow.account, name = "Drafts \(UUID().uuidString)"
+        _ = first.sync
+        try await account.startSignUp(name: name, address: address, password: "first password")
+        try await account.finishSignUp()
+        try await first.wait { first.sync.state == .synced }
+        let saved = try first.app.vault?.saveDraft(id: nil, loadedBody: "", title: "One", body: "# One", answers: nil)
+        let id = try #require(saved).draft.entry.id
+        try await sync(first)
+        for mac in [second, third] {
+            _ = mac.sync
+            try await mac.flow.account.signIn(name: name, address: address, password: "first password")
+            try await mac.wait { mac.sync.state == .synced }
+            #expect(try notes(mac).mailbox.drafts.map(\.id) == [id])
+        }
+
+        offline.isOnline.withLock { $0 = false }
+        _ = try second.app.vault?.saveDraft(id: id, loadedBody: "# One", title: "Two", body: "# Two", answers: nil)
+        _ = try first.app.vault?.moveDraft(id: id, parentId: nil, loadedBody: "# One", title: "One", body: "# One")
+        try await sync(first)
+        try await sync(third)
+        #expect(try notes(third).mailbox.drafts.isEmpty)
+        try notes(third).openNote(id)
+        #expect(try notes(third).text == "# One")
+        try first.app.vault?.delete(id: id)
+        try await sync(first)
+        offline.isOnline.withLock { $0 = true }
+        try await sync(second)
+        try await sync(third)
+        #expect(try notes(third).isOpenNoteDeleted && notes(third).notes.isEmpty)
+        #expect(try notes(third).mailbox.drafts.map(\.title) == ["Two"])
+
+        // Typing makes a note of it once more. The other text stays a draft.
+        try write("# Three", on: third)
+        #expect(try !notes(third).isOpenNoteDeleted && notes(third).title(of: id) == "Three")
+        let drafts = try notes(third).mailbox.drafts
+        #expect(drafts.map(\.title) == ["Two"] && drafts[0].id != id)
+        try await sync(third)
+        try await sync(second)
+        #expect(try notes(second).title(of: id) == "Three" && notes(second).mailbox.drafts == drafts)
+    }
+
     @Test func whatOneMacWritesAppearsOnTheOther() async throws {
         let client = try AccountClient.withServer(url: #require(server))
         let macs = try [TestMac(client: client), TestMac(client: client)]

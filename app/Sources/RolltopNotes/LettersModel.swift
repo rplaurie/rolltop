@@ -287,7 +287,7 @@ public final class LettersModel {
         let isThisMac = macs.contains { $0.number == number && $0.isThisMac }
         var failure: LettersError?
         do {
-            try await current.letters.removeMac(number: number, password: password, observer: VaultObserver {})
+            try await current.letters.removeMac(number: number, password: password, observer: VaultObserver { _ in })
             // Only if this is still about the same account.
             if current.session == account.session {
                 if isThisMac { problem = .NeedsPassword }
@@ -522,7 +522,7 @@ public final class LettersModel {
         // Whoever asked until now gets this one. If the account is changing by now, it asks again.
         isNextWanted = false
         guard canExchange(for: nil), let current = currentLetters() else { return }
-        let report = await request.run(for: current.session) { [weak self] in
+        let report = await request.run(for: current.session) { [weak self] _ in
             self?.hasNewLetters = true
             self?.refresh()
         } _: { await current.letters.exchange(observer: $0) }

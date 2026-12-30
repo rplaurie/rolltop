@@ -18,7 +18,7 @@ pub use letters::{
 };
 pub use live::{LiveConnection, LiveUpdate};
 pub use lock::{LockError, lock_vault_key, open_session, seal_session, unlock_vault_key};
-pub use sync::{AccountStorage, SyncError, SyncObserver, SyncReport, SyncStatus};
+pub use sync::{AccountStorage, SyncError, SyncObserver, SyncReport, SyncStatus, VaultChanges};
 pub use vault::{Entry, EntryKind, Note, SavedNote, Vault, VaultError};
 
 uniffi::setup_scaffolding!();

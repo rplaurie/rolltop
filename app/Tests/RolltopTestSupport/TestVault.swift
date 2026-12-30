@@ -1,6 +1,7 @@
 import Foundation
 import RolltopCore
 @testable import RolltopNotes
+import Synchronization
 
 /// A real vault that counts note updates and can be told to fail. Its letters and contacts are
 /// made up, because only an exchange can put real ones into a vault.
@@ -24,8 +25,19 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     var answeredContact: UUID?
     /// Thrown when these notes are read.
     var noteErrors: [UUID: any Error] = [:]
+    private let reads = Mutex<[String]>([])
 
     init(_ vault: Vault) { self.vault = vault }
+
+    /// What has been read since the last call, in that order.
+    func takeReads() -> [String] {
+        reads.withLock { reads in
+            defer { reads = [] }
+            return reads
+        }
+    }
+
+    private func didRead(_ part: String) { reads.withLock { $0.append(part) } }
 
     func updateNote(id: UUID, title: String, body: String) throws -> Note {
         if let updateError { throw updateError }
@@ -48,7 +60,10 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         try vault.delete(id: id)
     }
 
-    func entries() throws -> [Entry] { try vault.entries().map(dated) }
+    func entries() throws -> [Entry] {
+        didRead("entries")
+        return try vault.entries().map(dated)
+    }
     func children(parentId: UUID?) throws -> [Entry] { try vault.children(parentId: parentId).map(dated) }
     func createFolder(parentId: UUID?, title: String) throws -> Entry { try vault.createFolder(parentId: parentId, title: title) }
     func createNote(parentId: UUID?, title: String, body: String) throws -> Note { try vault.createNote(parentId: parentId, title: title, body: body) }
@@ -59,6 +74,7 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         return try vault.moveEntry(id: id, parentId: parentId)
     }
     func note(id: UUID) throws -> Note {
+        didRead("note")
         onNote(id)
         if let error = noteErrors[id] { throw error }
         var note = try vault.note(id: id)
@@ -78,7 +94,8 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     func changeKey(newKey: Data) throws { try vault.changeKey(newKey: newKey) }
     func close() { vault.close() }
     func letters(mailbox: LetterMailbox) throws -> [LetterEntry] {
-        mail.lazy.map(\.entry).filter { $0.mailbox == mailbox }.sorted { $0.date > $1.date }
+        didRead(mailbox == .inbox ? "inbox" : "sent")
+        return mail.lazy.map(\.entry).filter { $0.mailbox == mailbox }.sorted { $0.date > $1.date }
     }
     func letter(id: UUID) throws -> Letter {
         guard let letter = mail.first(where: { $0.entry.id == id }) else { throw VaultError.NotFound(id: id) }
@@ -93,10 +110,17 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         guard let index = mail.firstIndex(where: { $0.entry.id == id }) else { throw VaultError.NotFound(id: id) }
         mail.remove(at: index)
     }
-    func unreadLetters() throws -> UInt32 { UInt32(mail.count { $0.entry.mailbox == .inbox && !$0.entry.isRead }) }
-    func drafts() throws -> [DraftEntry] { try vault.drafts() }
+    func unreadLetters() throws -> UInt32 {
+        didRead("unread")
+        return UInt32(mail.count { $0.entry.mailbox == .inbox && !$0.entry.isRead })
+    }
+    func drafts() throws -> [DraftEntry] {
+        didRead("drafts")
+        return try vault.drafts()
+    }
     /// The core finds the contact by the account, which is made up here.
     func draft(id: UUID) throws -> Draft {
+        didRead("draft")
         onDraft(id)
         var draft = try vault.draft(id: id)
         if let answeredContact { draft.entry.answers?.contact = answeredContact }
@@ -119,7 +143,10 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         if let deleteError { throw deleteError }
         return try vault.deleteDraft(id: id, knownBody: knownBody)
     }
-    func contacts() throws -> [Contact] { people }
+    func contacts() throws -> [Contact] {
+        didRead("contacts")
+        return people
+    }
 
     private func dated(_ entry: Entry) -> Entry {
         var entry = entry

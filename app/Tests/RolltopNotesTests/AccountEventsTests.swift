@@ -48,7 +48,7 @@ import Testing
             guard let gate else { return false }
             await gate.wait()
             let didWrite = (try? vault.createNote(parentId: nil, title: "Late", body: "Late")) != nil
-            if didWrite { observer.vaultChanged() }
+            if didWrite { observer.vaultChanged(changes: VaultChanges(notes: true)) }
             add("late \(name) \(didWrite ? "wrote" : "stopped")")
             return true
         }

@@ -215,15 +215,18 @@ struct PerformanceTests {
 
     /// As many letters as there are notes. `TestVault` gives them to the app in place of the core, which
     /// has them in memory too.
-    @Test func aBigMailbox() async throws {
-        let mail = (0..<5000).map { i in
+    private static func manyLetters() -> [Letter] {
+        (0..<5000).map { i in
             let isSent = i % 5 < 2, title = i % 3 == 0 ? "" : "Letter \(i)"
             return letter(
                 title, from: "Person \(i % 300)", in: isSent ? .sent : .inbox, body: "Dear Ada, this is letter \(i). It rained again.",
                 isRead: i % 2 == 0, date: .now.addingTimeInterval(-3600 * Double(i))
             )
         }
-        let app = try await TestApp(hasAccount: true, mail: mail)
+    }
+
+    @Test func aBigMailbox() async throws {
+        let app = try await TestApp(hasAccount: true, mail: Self.manyLetters())
         defer { app.close() }
         let model = app.model, mailbox = model.mailbox, vault = try #require(app.madeUp)
         try await app.measure("open the Inbox, 3,000 letters", limit: 45, before: { _ in model.selectSidebar(.allNotes) }) { _ in
@@ -249,6 +252,42 @@ struct PerformanceTests {
             mailbox.requestDeletion(of: mailbox.rows[$0 * 10])
             mailbox.confirmDeletion()
         }
+    }
+
+    /// Another Mac's changes arrive while the user types, and the text isn't saved yet.
+    @Test func syncingWhileWriting() async throws {
+        let app = try await TestApp(hasAccount: true, mail: Self.manyLetters())
+        defer { app.close() }
+        let model = app.model, vault = try #require(app.madeUp)
+        model.openNote(app.sample.notes[1])
+        try await app.settle()
+        let editor = try app.editor()
+        try app.moveCursor(to: 50)
+        func addNote(_ i: Int) { _ = try? vault.add("# Synced \(i)") }
+        func addDraft(_ i: Int) {
+            _ = try? app.vault.saveDraft(id: nil, loadedBody: "", title: "Draft \(i)", body: "# Draft \(i)", answers: nil)
+        }
+        func addLetter(_ i: Int) { vault.mail.insert(letter("New \(i)", date: .now), at: 0) }
+        func addContact(_ i: Int) { vault.people.append(Contact(id: UUID(), name: "Person \(i)", isNameConfirmed: true)) }
+        let kinds: [(String, VaultChanges, Double, (Int) -> Void)] = [
+            ("a note", VaultChanges(notes: true), 45, addNote),
+            ("a draft", VaultChanges(drafts: true), 16, addDraft),
+            ("a letter", VaultChanges(letters: true), 25, addLetter),
+            ("a contact", VaultChanges(contacts: true), 20, addContact),
+            ("all of them", .everything, 60, { i in
+                addNote(100 + i)
+                addDraft(100 + i)
+                addLetter(100 + i)
+                addContact(100 + i)
+            }),
+        ]
+        for (name, changes, limit, change) in kinds {
+            try await app.measure("type while a sync brings \(name)", limit: limit, before: change) { _ in
+                editor.insertText("x", replacementRange: editor.selectedRange())
+                model.takeInSyncedChanges(changes)
+            }
+        }
+        #expect(model.save())
     }
 
     @Test func writingLetters() async throws {

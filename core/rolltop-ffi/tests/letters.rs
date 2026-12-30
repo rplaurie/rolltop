@@ -1,8 +1,7 @@
 //! Letters as Swift uses them, against the Worker in `cf dev`: two accounts, one of them on
 //! two Macs. Run it with `scripts/test-server.sh`. `rolltop-letters/tests/` has the rest.
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 
 use futures_executor::block_on;
 use rolltop_ffi::*;
@@ -13,12 +12,12 @@ const PASSWORD: &str = "correct horse battery staple";
 
 #[derive(Default)]
 struct Observer {
-    changes: AtomicU32,
+    changes: Mutex<Vec<VaultChanges>>,
 }
 
 impl SyncObserver for Observer {
-    fn vault_changed(&self) {
-        self.changes.fetch_add(1, Ordering::Relaxed);
+    fn vault_changed(&self, changes: VaultChanges) {
+        self.changes.lock().unwrap().push(changes);
     }
 
     fn should_stop(&self) -> bool {
@@ -77,10 +76,12 @@ impl Mac {
     fn try_exchange(&self) -> LettersReport {
         let observer = Arc::new(Observer::default());
         let report = block_on(self.letters.clone().exchange(observer.clone()));
+        // Once, and a contact comes only with a letter.
+        let changes = observer.changes.lock().unwrap();
         let is_changed = !(report.received.is_empty() && report.sent.is_empty());
-        assert_eq!(
-            observer.changes.load(Ordering::Relaxed),
-            u32::from(is_changed)
+        assert_eq!(changes.len(), usize::from(is_changed));
+        assert!(
+            (changes.iter()).all(|changes| changes.letters && !changes.notes && !changes.drafts)
         );
         report
     }
@@ -98,11 +99,20 @@ impl Mac {
         report
     }
 
-    fn sync(&self) {
+    /// Returns which parts of the vault that changed.
+    fn sync(&self) -> VaultChanges {
         let observer = Arc::new(Observer::default());
-        let sync = (self.client).sync(self.vault.clone(), self.session.clone(), observer);
+        let sync = (self.client).sync(self.vault.clone(), self.session.clone(), observer.clone());
         let report = block_on(sync).unwrap();
         assert_eq!((report.status.waiting, report.status.unreadable), (0, 0));
+        let mut all = VaultChanges::default();
+        for changes in observer.changes.lock().unwrap().iter() {
+            all.notes |= changes.notes;
+            all.drafts |= changes.drafts;
+            all.letters |= changes.letters;
+            all.contacts |= changes.contacts;
+        }
+        all
     }
 
     fn write(&self, to: LetterRecipient, title: &str) {
@@ -215,7 +225,8 @@ fn two_people_write_to_each_other() {
     // Deleting is for one's own Macs only.
     ben.vault.delete_letter(entry.id).unwrap();
     ben.sync();
-    ben2.sync();
+    let changes = ben2.sync();
+    assert!(changes.letters && !changes.notes && !changes.drafts);
     assert_eq!(ben2.inbox(), [unread("To both")]);
     assert_eq!(ada.list(LetterMailbox::Sent).len(), 2);
 

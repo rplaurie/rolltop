@@ -101,12 +101,52 @@ pub struct AccountStorage {
     pub server_is_full: bool,
 }
 
+/// Which parts of the vault have changed. All that shows one of them has to be read again: other
+/// records of that part can look different too, such as what was in a folder that is gone.
+///
+/// A record that becomes another kind has changed both, as when a draft is moved to the desk.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, uniffi::Record)]
+pub struct VaultChanges {
+    /// Notes or folders. The open note may be one of them.
+    #[uniffi(default = false)]
+    pub notes: bool,
+    #[uniffi(default = false)]
+    pub drafts: bool,
+    #[uniffi(default = false)]
+    pub letters: bool,
+    /// Letters and drafts show the names of these.
+    #[uniffi(default = false)]
+    pub contacts: bool,
+}
+
+impl From<Changes> for VaultChanges {
+    fn from(changes: Changes) -> Self {
+        // `changed` or `drafts` have these three too.
+        let Changes {
+            changed,
+            deleted,
+            drafts,
+            letters,
+            contacts,
+            rewritten: _,
+            conflicts: _,
+            lost_names: _,
+        } = changes;
+        Self {
+            notes: !(changed.is_empty() && deleted.is_empty()),
+            drafts: !drafts.is_empty(),
+            letters: !letters.is_empty(),
+            contacts: !contacts.is_empty(),
+        }
+    }
+}
+
 /// Follows a sync. The methods are called on the sync's thread.
 #[uniffi::export(with_foreign)]
 pub trait SyncObserver: Send + Sync {
-    /// Another Mac's changes are in the vault: read the folders, notes and the open note
-    /// again. Can be called several times, also before the sync fails.
-    fn vault_changed(&self);
+    /// Another Mac's changes are in the vault: read these parts again. Can be called several
+    /// times, also before the sync fails.
+    fn vault_changed(&self, changes: VaultChanges);
     /// Asked before each step, with the vault locked, so don't use the vault here. After `true`, the sync leaves the vault alone, sends
     /// nothing more and fails with `Stopped`. It may still wait for an answer first.
     fn should_stop(&self) -> bool;
@@ -167,7 +207,7 @@ fn run(
         vault,
         observer: observer.clone(),
     };
-    let on_change = |_: Changes| observer.vault_changed();
+    let on_change = |changes: Changes| observer.vault_changed(changes.into());
     let report = core::sync(&observed, &server, &session.account_id, on_change)?;
     Ok(SyncReport {
         status: SyncStatus {
@@ -208,18 +248,25 @@ impl Vault {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::HashSet;
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::Mutex;
     use std::sync::atomic::{AtomicU32, Ordering};
     use std::thread;
+    use std::time::SystemTime;
 
     use futures_executor::block_on;
+    use rolltop_vault::local::Commit;
+    use rolltop_vault::mail::{Mailbox, NewContact, NewLetter};
     use rolltop_wire::ApiError;
     use rolltop_wire::account::SessionToken;
-    use rolltop_wire::vault::{Ciphertext, PullResponse, Record, RecordId, VaultId};
+    use rolltop_wire::letters::PublicKey;
+    use rolltop_wire::vault::{Ciphertext, PullResponse, PushResult, Record, RecordId, VaultId};
     use tempfile::TempDir;
 
     use super::*;
+    use crate::letters::LetterMailbox;
 
     /// Wants to stop after this many steps.
     struct Observer {
@@ -227,7 +274,7 @@ mod tests {
     }
 
     impl SyncObserver for Observer {
-        fn vault_changed(&self) {}
+        fn vault_changed(&self, _: VaultChanges) {}
         fn should_stop(&self) -> bool {
             let next = |left: u32| left.checked_sub(1);
             let result = (self.steps_left).fetch_update(Ordering::Relaxed, Ordering::Relaxed, next);
@@ -243,7 +290,7 @@ mod tests {
     }
 
     impl SyncObserver for Late {
-        fn vault_changed(&self) {}
+        fn vault_changed(&self, _: VaultChanges) {}
         fn should_stop(&self) -> bool {
             assert!(self.vault.is_locked());
             self.stops && self.requests.load(Ordering::Relaxed) > 0
@@ -252,18 +299,24 @@ mod tests {
 
     /// Answers every request the same. Returns its address and how many it got.
     fn server(status: u16, body: &str) -> (String, Arc<AtomicU32>) {
+        server_with(vec![(status, body.to_owned())])
+    }
+
+    /// Gives these answers in turn, and then the last one again and again.
+    fn server_with(answers: Vec<(u16, String)>) -> (String, Arc<AtomicU32>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
-        let answer = format!(
-            "HTTP/1.1 {status} Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
-            body.len()
-        );
         let count = Arc::new(AtomicU32::new(0));
         let counter = count.clone();
         thread::spawn(move || {
             for stream in listener.incoming() {
                 let mut stream = stream.unwrap();
-                counter.fetch_add(1, Ordering::Relaxed);
+                let number = counter.fetch_add(1, Ordering::Relaxed) as usize;
+                let (status, body) = &answers[number.min(answers.len() - 1)];
+                let answer = format!(
+                    "HTTP/1.1 {status} Status\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{body}",
+                    body.len()
+                );
                 // A pull is short enough to come in one piece.
                 let _ = stream.read(&mut [0; 4096]);
                 let _ = stream.write_all(answer.as_bytes());
@@ -362,5 +415,203 @@ mod tests {
             assert_eq!(sync_observed(&url, &vault, observer), Err(expected));
             assert_eq!(requests.load(Ordering::Relaxed), 1);
         }
+    }
+
+    /// Another Mac, whose changes a page brings here.
+    struct OtherMac {
+        vault: Arc<Vault>,
+        cursor: u64,
+    }
+
+    impl OtherMac {
+        fn with<T>(&self, work: impl FnOnce(&mut vault::Vault) -> vault::Result<T>) -> T {
+            work(self.vault.lock_any().as_mut().unwrap()).unwrap()
+        }
+
+        /// The page with everything that it has changed since the last one.
+        fn page(&mut self, more: bool) -> (u16, String) {
+            let account = AccountId::from_bytes([1; 16]);
+            self.with(|vault| vault.start_sync(&account));
+            let push = self
+                .with(|vault| vault.next_push(&account, &HashSet::new(), None))
+                .request
+                .unwrap();
+            let results: Vec<_> = (1..=push.records.len() as u64)
+                .map(|n| PushResult::Accepted {
+                    seq: self.cursor + n,
+                })
+                .collect();
+            self.with(|vault| vault.finish_push(&account, &push, &results));
+            self.cursor += push.records.len() as u64;
+            let records = push.records.into_iter().map(|record| Record {
+                id: record.id,
+                version: record.version,
+                deleted: record.deleted,
+                ciphertext: record.ciphertext,
+            });
+            let page = PullResponse {
+                vault_id: VaultId::from_bytes([3; 16]),
+                at_cursor: None,
+                records: records.collect(),
+                cursor: self.cursor,
+                more,
+                storage: None,
+            };
+            (200, serde_json::to_string(&page).unwrap())
+        }
+    }
+
+    /// Notes what it is told.
+    #[derive(Default)]
+    struct Listener(Mutex<Vec<VaultChanges>>);
+
+    impl SyncObserver for Listener {
+        fn vault_changed(&self, changes: VaultChanges) {
+            self.0.lock().unwrap().push(changes);
+        }
+        fn should_stop(&self) -> bool {
+            false
+        }
+    }
+
+    #[test]
+    fn a_sync_says_which_parts_it_has_changed() {
+        const NOTHING: VaultChanges = VaultChanges {
+            notes: false,
+            drafts: false,
+            letters: false,
+            contacts: false,
+        };
+        const NOTES: VaultChanges = VaultChanges {
+            notes: true,
+            ..NOTHING
+        };
+        const DRAFTS: VaultChanges = VaultChanges {
+            drafts: true,
+            ..NOTHING
+        };
+        const LETTERS: VaultChanges = VaultChanges {
+            letters: true,
+            ..NOTHING
+        };
+        const CONTACTS: VaultChanges = VaultChanges {
+            contacts: true,
+            ..NOTHING
+        };
+        let dir = TempDir::new().unwrap();
+        let open = |name: &str| {
+            let path = dir.path().join(name).to_string_lossy().into_owned();
+            Vault::open(path, vec![7; 32]).unwrap()
+        };
+        let here = open("here");
+        let mut other = OtherMac {
+            vault: open("there"),
+            cursor: 0,
+        };
+        let there = other.vault.clone();
+        let ben = AccountId::from_bytes([2; 16]);
+        let key = |byte: u8| PublicKey::new(vec![byte; 33]).unwrap();
+        let sync = |answers: Vec<(u16, String)>| {
+            let listener = Arc::new(Listener::default());
+            let (url, _) = server_with(answers);
+            let result = sync_observed(&url, &here, listener.clone());
+            (result, listener.0.lock().unwrap().clone())
+        };
+        let expect = |other: &mut OtherMac, changes: VaultChanges| {
+            let (result, told) = sync(vec![other.page(false)]);
+            assert_eq!(result.unwrap().status.waiting, 0);
+            assert_eq!(told, [changes]);
+        };
+
+        let folder = there.create_folder(None, "Folder".into()).unwrap().id;
+        expect(&mut other, NOTES);
+        let note = there.create_note(Some(folder), "T".into(), "B".into());
+        let note = note.unwrap().id;
+        expect(&mut other, NOTES);
+        let draft = |body: &str| {
+            let saved = there.save_draft(None, String::new(), String::new(), body.into(), None);
+            saved.unwrap().draft.entry.id
+        };
+        let moved = draft("Moved");
+        expect(&mut other, DRAFTS);
+        let letter = |source: &str| Commit {
+            letter: Some(NewLetter {
+                mailbox: Mailbox::Inbox,
+                account: ben.clone(),
+                name: "Ben".into(),
+                title: "Hello".into(),
+                body: "# Hello".into(),
+                date: SystemTime::now(),
+                from_removed_device: false,
+                source: source.into(),
+            }),
+            ..Commit::default()
+        };
+        let received = other
+            .with(|vault| vault.commit(letter("1")))
+            .letter
+            .unwrap();
+        expect(&mut other, LETTERS);
+        other.with(|vault| {
+            vault.commit(Commit {
+                contact: Some(NewContact {
+                    account: ben.clone(),
+                    name: "Ben".into(),
+                    is_name_confirmed: true,
+                    key: key(5),
+                }),
+                ..Commit::default()
+            })
+        });
+        expect(&mut other, CONTACTS);
+        // The name is on the letter too.
+        let shown = &here.letters(LetterMailbox::Inbox).unwrap()[0];
+        assert!(shown.is_name_confirmed && shown.contact.is_some());
+
+        // Only the key that the user trusts, which no list shows.
+        let contact = there.contacts().unwrap()[0].id;
+        other.with(|vault| vault.change_contact_key(contact, &key(6)));
+        expect(&mut other, CONTACTS);
+        there.mark_letter_read(received).unwrap();
+        expect(&mut other, LETTERS);
+        there.delete_letter(received).unwrap();
+        expect(&mut other, LETTERS);
+        there
+            .move_draft(moved, None, "Moved".into(), "Moved".into(), "Moved".into())
+            .unwrap();
+        let both = VaultChanges {
+            notes: true,
+            ..DRAFTS
+        };
+        expect(&mut other, both);
+        there.delete(note).unwrap();
+        expect(&mut other, NOTES);
+        let gone = draft("Gone");
+        expect(&mut other, DRAFTS);
+        assert!(there.delete_draft(gone, None).unwrap());
+        expect(&mut other, DRAFTS);
+
+        // Everything in one page.
+        there.rename_folder(folder, "Renamed".into()).unwrap();
+        draft("Another");
+        other.with(|vault| vault.commit(letter("2")));
+        let mixed = VaultChanges {
+            letters: true,
+            ..both
+        };
+        expect(&mut other, mixed);
+
+        // Two pages, and then the server has a problem.
+        draft("Third");
+        let first = other.page(true);
+        there.delete(folder).unwrap();
+        let second = other.page(true);
+        let broken = serde_json::to_string(&ApiError::Unavailable).unwrap();
+        let (result, told) = sync(vec![first, second.clone(), (503, broken)]);
+        assert_eq!(result, Err(SyncError::Unavailable));
+        assert_eq!(told, [DRAFTS, NOTES]);
+        // The same once more is no news.
+        let (result, told) = sync(vec![second]);
+        assert_eq!((result.is_err(), told), (true, vec![]));
     }
 }

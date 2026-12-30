@@ -134,7 +134,7 @@ impl Network {
 struct Observer;
 
 impl SyncObserver for Observer {
-    fn vault_changed(&self) {}
+    fn vault_changed(&self, _: VaultChanges) {}
     fn should_stop(&self) -> bool {
         false
     }

@@ -158,7 +158,7 @@ import Testing
         try await launch()
         client.onSync = { vault, _, observer in
             _ = try vault.createNote(parentId: nil, title: "Synced", body: "Synced")
-            observer.vaultChanged()
+            observer.vaultChanged(changes: VaultChanges(notes: true))
             throw SyncError.Offline(message: "")
         }
         sync.serverDidChange()
@@ -173,7 +173,7 @@ import Testing
         let gate = Gate()
         client.onSync = { vault, _, observer in
             _ = try vault.createNote(parentId: nil, title: "Synced", body: "Synced")
-            observer.vaultChanged()
+            observer.vaultChanged(changes: VaultChanges(notes: true))
             await gate.wait()
             return report()
         }

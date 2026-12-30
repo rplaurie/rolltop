@@ -434,8 +434,10 @@ public final class NotesModel {
             isOpenNoteDeleted = false
             onChange()
             if result.conflictCopy != nil || tree[openNoteID] == nil {
-                // There is another note now: a conflict copy, or this one again.
+                // There is another note now: a conflict copy, or this one again, which may have
+                // been a draft.
                 refreshWhenPossible()
+                mailbox.reloadDrafts()
                 return true
             }
             // The list is sorted again when the user returns to it.
@@ -499,14 +501,16 @@ public final class NotesModel {
 
     // MARK: Syncing
 
-    /// Shows what a sync has changed in the vault. What the user is doing goes on: typing,
-    /// naming something, or reading. The cursor and the highlight stay where they were.
-    public func takeInSyncedChanges() {
-        takeInOpenNote()
-        takeInDraft()
-        refreshWhenPossible()
-        mailbox.reload()
-        mailbox.onSync()
+    /// Shows what a sync has changed in the vault, and reads only those parts of it again. What
+    /// the user is doing goes on: typing, naming something, or reading. The cursor and the
+    /// highlight stay where they were.
+    public func takeInSyncedChanges(_ changes: VaultChanges = .everything) {
+        // These two can save what was typed, which changes the lists.
+        if changes.notes { takeInOpenNote() }
+        if changes.drafts { takeInDraft() }
+        if changes.notes { refreshWhenPossible() }
+        mailbox.reload(changes)
+        if changes.contacts { mailbox.onSync() }
     }
 
     /// Shows the letters and contacts that `LettersModel` has put into the vault. The user's
