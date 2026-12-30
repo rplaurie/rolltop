@@ -31,7 +31,7 @@ env:
 # Actions are pinned to a commit, because a tag can be moved to other code.
 jobs:
   test:
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -70,7 +70,7 @@ jobs:
   # Compiles the app, from scratch: without caches, secrets or the right to change anything.
   build:
     if: github.event_name == 'push' && github.repository == 'rplaurie/rolltop' && vars.RELEASES != 'paused'
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 60
     outputs:
       state: ${{ steps.version.outputs.state }}
@@ -114,7 +114,7 @@ jobs:
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
       github.repository == 'rplaurie/rolltop' && needs.build.outputs.state == 'new'
     environment: signing
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
@@ -190,7 +190,7 @@ jobs:
     needs: [build, release]
     if: >-
       !cancelled() && needs.release.result == 'success' && needs.release.outputs.released == 'true'
-    runs-on: macos-26
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 60
     # Its secrets are only for main; see README.md.
     environment: release
