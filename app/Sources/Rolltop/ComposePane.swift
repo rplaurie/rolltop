@@ -97,7 +97,7 @@ struct LetterBar: View {
         HStack(spacing: 8) {
             button("Discard", help: "Discard the letter (⇧⌘⌫)") { composer.requestDiscard() }
             button("Save Draft", help: "Save the letter in Drafts and close it (⌘S)") { composer.saveDraft() }
-            button("Send", help: "Choose whom to send it to (⌘↩)") { composer.askToSend() }
+            button("Send…", help: "Choose whom to send it to (⌘↩)") { composer.askToSend() }
                 .keyboardShortcut(.return)
                 .popover(isPresented: isAsking, arrowEdge: .top) {
                     SendPopover(composer: composer, account: account, settings: settings)

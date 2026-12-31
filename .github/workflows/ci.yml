@@ -152,7 +152,8 @@ jobs:
     if: >-
       !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' &&
       (needs.build.outputs.state != 'new' || needs.sign.result == 'success')
-    runs-on: ubuntu-24.04
+    # Verify the downloaded artifact with macOS before creating a public release.
+    runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 15
     permissions:
       contents: write

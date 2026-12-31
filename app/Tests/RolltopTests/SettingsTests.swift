@@ -31,6 +31,36 @@ import Testing
         item?.attributedTitle?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont
     }
 
+    /// Stand in for the macOS 15 Settings scene, which can open behind another window
+    /// and leave it there on the next request.
+    @Test func settingsComesForwardOnFirstOpenAndOnReuse() async throws {
+        final class Window: NSWindow {
+            var requests = 0
+            override func makeKeyAndOrderFront(_ sender: Any?) { requests += 1 }
+        }
+
+        let window = Window(
+            contentRect: NSRect(x: -20_000, y: -20_000, width: 460, height: 300),
+            styleMask: [.titled], backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.animationBehavior = .none
+        defer { window.close() }
+        SettingsWindow.open {
+            window.contentView = NSHostingView(rootView: Color.clear.background(SettingsWindow()))
+            window.orderBack(nil)
+        }
+        try await mac.wait { window.requests == 1 }
+        SettingsWindow.open {}
+        try await mac.wait { window.requests == 2 }
+
+        // Closing Settings before the queued request runs must leave it closed.
+        SettingsWindow.open {}
+        window.orderOut(nil)
+        await withCheckedContinuation { next in DispatchQueue.main.async { next.resume() } }
+        #expect(window.requests == 2)
+    }
+
     @Test func theFontListShowsEachNameInItsFont() async throws {
         settings.font = .plexSans
         let (window, button) = try await openFormatting()

@@ -58,6 +58,17 @@ cd "$temp/clone"
 git checkout --quiet -B main
 mkdir -p core app/Resources server/migrations .github/workflows
 cp -R "$root/scripts" .
+# The signing tests exercise the real verifier. Here we check that each publishing
+# path calls it for the files about to be uploaded, without a local testing flag.
+cat > scripts/verify-downloads.sh <<'VERIFY'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $# == 2 && -f "$2/Rolltop-$1.dmg" && -f "$2/Rolltop-$1.zip" ]]
+if [[ -n "${REJECT_DOWNLOADS:-}" ]]; then
+  echo "invalid downloads" >&2
+  exit 1
+fi
+VERIFY
 cp "$root/app/Resources/release-notes.md" app/Resources/
 printf 'version = "0.1.0"\n' > core/Cargo.toml
 echo "create table a;" > server/migrations/0001.sql
@@ -85,6 +96,8 @@ release() { scripts/github-release.sh "$1" "$temp/files" 2>/dev/null; }
 commit "Start"
 version_is "the first release has the repository's version" new 0.1.0
 package 0.1.0
+REJECT_DOWNLOADS=1 fails release 0.1.0 >/dev/null
+[[ ! -e "$FAKE_RELEASES.log" ]] || fail "contacted GitHub with invalid downloads"
 equal "the first release" "$(release 0.1.0)" "released=true"
 contains "its notes" "$(cat "$FAKE_RELEASES/v0.1.0/notes")" "The first release."
 equal "its files" "$(cd "$FAKE_RELEASES/v0.1.0" && echo Rolltop*)" \
@@ -242,8 +255,30 @@ contains "a deploy without a zip" "$(fails scripts/build-site.sh)" "Rolltop-$ver
 ROLLTOP_WITHOUT_DOWNLOAD=1 scripts/build-site.sh 2>/dev/null
 [[ ! -d server/public/download ]] || fail "a page without the download has a part of it"
 echo "the update" > "build/Rolltop-$version.zip"
+REJECT_DOWNLOADS=1 fails scripts/build-site.sh >/dev/null
+[[ ! -e server/public/download ]] || fail "staged invalid downloads"
+ROLLTOP_WITHOUT_DOWNLOAD=1 scripts/build-site.sh 2>/dev/null
+[[ ! -e server/public/download ]] || fail "staged local packages in a dry run"
 scripts/build-site.sh
 equal "the files for download" "$(cd server/public/download && echo *)" "Rolltop-$version.dmg Rolltop-$version.zip"
 contains "the link on the page" "$(cat server/public/index.html)" "href=\"/download/Rolltop-$version.dmg\""
+
+# A local deploy must run the build hook, even with old build output on disk.
+cat > "$temp/bin/bun" <<'BUN'
+#!/usr/bin/env bash
+echo "$*" >> "$FAKE_RELEASES.deploy"
+BUN
+chmod +x "$temp/bin/bun"
+fails scripts/deploy.sh --prebuilt >/dev/null
+fails scripts/deploy.sh --prebuilt=true >/dev/null
+fails scripts/deploy.sh public >/dev/null
+ROLLTOP_WITHOUT_DOWNLOAD=1 fails scripts/deploy.sh >/dev/null
+[[ ! -e "$FAKE_RELEASES.deploy" ]] || fail "bypassed the download check"
+scripts/deploy.sh
+scripts/deploy.sh --secrets-file "a file"
+ROLLTOP_WITHOUT_DOWNLOAD=1 scripts/deploy.sh --dry-run
+equal "local deploys" "$(cat "$FAKE_RELEASES.deploy")" "run --cwd server cf deploy --no-provision
+run --cwd server cf deploy --no-provision --secrets-file a file
+run --cwd server cf deploy --no-provision --dry-run"
 
 echo "ok      releases"

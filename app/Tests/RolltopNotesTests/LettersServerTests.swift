@@ -100,6 +100,19 @@ struct LettersServerTests {
         try await second.letters.turnOffHere(password: "Ada's password")
         #expect(!second.letters.isTurnedOn)
         try await second.flow.account.signOut()
+
+        // From Sent, Ada writes a new letter to Ben without making another note.
+        ada.composer.start(.blank)
+        ada.composer.edit("See you on Sunday.", generation: ada.composer.generation)
+        ada.composer.recipient = .contact(try #require(adasNotes.mailbox.contacts.first?.id))
+        try await send(from: ada)
+        try await ben.wait { ben.letters.unreadCount == 1 }
+        bensNotes.selectSidebar(.inbox)
+        bensNotes.mailbox.open(try #require(bensNotes.mailbox.rows.first(where: \.isUnread)?.id))
+        #expect(bensNotes.mailbox.openLetter?.body == "See you on Sunday.")
+        adasNotes.selectSidebar(.allNotes)
+        #expect(adasNotes.notes.map(\.id) == [note] && adasNotes.mailbox.drafts.isEmpty)
+
         for mac in [ada, ben] { try await mac.flow.account.signOut() }
     }
 }

@@ -5,7 +5,7 @@ cd "$(dirname "$0")/.."
 temp="$(mktemp -d "${TMPDIR:-/tmp}/rolltop-sign-test.XXXXXX")"
 trap 'rm -rf "$temp"' EXIT
 mkdir "$temp"/{bin,build,scripts,core}
-cp scripts/{package-app,signing,app-version,sign-release}.sh "$temp/scripts/"
+cp scripts/{package-app,signing,app-version,sign-release,verify-downloads}.sh "$temp/scripts/"
 cd "$temp"
 export PATH="$temp/bin:$PATH" LOG="$temp/log" IDS="$temp/identities"
 fail() { echo "FAILED  $*" >&2; exit 1; }
@@ -24,7 +24,9 @@ case "$1" in
     [[ "$*" != *--deep* && "$*" == *"--sign $CHOICE "* && "$*" == *" --timestamp "* ]] || exit 1
     [[ "$*" == *.dmg || "$*" == *"--options runtime"* ]] || exit 1
     echo "sign $(basename "${!#}")" >> "$LOG" ;;
-  --verify) echo "verify $(basename "${!#}")" >> "$LOG" ;;
+  --verify)
+    [[ "${!#}" != *"${UNSIGNED:-none}"* ]] || exit 1
+    echo "verify $(basename "${!#}")" >> "$LOG" ;;
   --display)
     if [[ "$2" == --extract-certificates=* ]]; then echo "${CHAIN:-G2}" > "${2#*=}1"; exit; fi
     echo 'CodeDirectory v=20500 flags=0x10000(runtime)'
@@ -45,6 +47,9 @@ if [[ "$1" == notarytool ]]; then
   echo "{\"status\":\"$status\",\"id\":\"test\"}"
 elif [[ "$2" == staple ]]; then
   if [[ -d "$3" ]]; then touch "$3/ticket"; else echo ticket >> "$3"; fi
+elif [[ "$2" == validate ]]; then
+  [[ "$3" != *"${UNTICKETED:-none}"* ]] || exit 1
+  if [[ -d "$3" ]]; then [[ -f "$3/ticket" ]]; else grep -q ticket "$3"; fi
 fi
 SH
 cat > bin/spctl <<'SH'
@@ -65,6 +70,7 @@ set -eu
 source scripts/signing.sh
 [[ "$1" == --identity && "$2" == "$CHOICE" ]]
 mkdir -p build/Rolltop.app/Contents
+echo '{"CFBundleIdentifier":"com.rolltop.app","CFBundleVersion":"1.2.3"}' > build/Rolltop.app/Contents/Info.plist
 rm -f build/Rolltop.app/ticket
 sign_sparkle build/Rolltop.app "$2"
 sign_code "$2" build/Rolltop.app
@@ -125,6 +131,7 @@ notarytool submit Rolltop-1.2.3.dmg
 stapler staple Rolltop-1.2.3.dmg
 stapler validate Rolltop-1.2.3.dmg
 verify Rolltop-1.2.3.dmg
+stapler validate Rolltop-1.2.3.dmg
 assess Rolltop-1.2.3.dmg
 verify Rolltop.app
 stapler validate Rolltop.app
@@ -137,6 +144,20 @@ ORDER
 diff -u "$temp/expected" "$LOG"
 unzip -Z1 build/Rolltop-1.2.3.zip | grep -x 'Rolltop.app/ticket' >/dev/null
 grep -q ticket build/Rolltop-1.2.3.dmg
+
+# Rechecking the public files must require all three signatures and tickets,
+# regardless of the arguments or identity used for local packaging.
+verify=(scripts/verify-downloads.sh 1.2.3 build)
+for part in .dmg update/Rolltop.app volume/Rolltop.app; do
+  UNSIGNED="$part" reject "${verify[@]}"
+  UNTICKETED="$part" reject "${verify[@]}"
+done
+TEAM=OTHER reject "${verify[@]}"
+DENIED=1 reject "${verify[@]}"
+cp build/Rolltop-1.2.3.dmg build/Rolltop-1.2.4.dmg
+cp build/Rolltop-1.2.3.zip build/Rolltop-1.2.4.zip
+reject scripts/verify-downloads.sh 1.2.4 build
+grep -q 'Expected Rolltop 1.2.4' "$temp/out" || fail "missed mismatched version"
 
 # Exercise the CI wrapper with a fake keychain, pinned certificate and API key. Never
 # let this test use the login keychain, even when testing a failure.
@@ -173,7 +194,6 @@ elif [[ "$2" == staple && -d "$3" ]]; then
 fi
 SH
 chmod +x bin/*
-echo '{"CFBundleVersion":"1.2.3"}' > build/Rolltop.app/Contents/Info.plist
 rm -f build/Rolltop.app/ticket
 ditto -c -k --keepParent build/Rolltop.app build/compiled.zip
 rm -rf build/Rolltop.app

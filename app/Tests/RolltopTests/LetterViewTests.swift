@@ -220,17 +220,47 @@ import Testing
         try await mac.wait { notes.mailbox.openLetter?.row.title == "Hello" }
     }
 
+    @Test func aClickOnNewLetterLeavesTheSelectedLetterUnread() async throws {
+        try await signIn()
+        let window = try await openMailbox()
+        defer { window.close() }
+        notes.mailbox.moveSelection(by: 1)
+        // At the right of the Inbox heading.
+        try await window.click(at: NSPoint(x: 590, y: window.contentLayoutRect.maxY - 74))
+        #expect(mac.composer.source == .blank && mac.composer.recipient == .person)
+        #expect(notes.mailbox.openLetter == nil && notes.mailbox.unreadCount == 1)
+    }
+
     @Test func withoutAnAccountTheMailboxOffersOne() async throws {
         vault.mail = []
         notes.takeInSyncedChanges()
         let window = try await openMailbox()
         defer { window.close() }
+        try await window.press(.tab) // New Letter
         try await window.press(.tab)
         try await window.press(.space)
         try await mac.wait { mac.flow.screen == .signUp }
     }
 
     // MARK: Writing
+
+    @Test(arguments: [SidebarItem.inbox, .drafts, .sent])
+    func aNewLetterStartsInTheMailboxWithoutAnAccount(_ item: SidebarItem) async throws {
+        let model = try #require(mac.app.notes)
+        model.selectSidebar(item)
+        let window = try await openMainWindow()
+        defer { window.close() }
+        #expect(window.toolbar?.items.contains { $0.label == "New Letter" && $0.isVisible } == true)
+        try await window.press(.tab)
+        try await window.press(.return)
+        try await mac.wait { mac.composer.source == .blank && window.firstResponder is MarkdownTextView }
+        try await type("Dear Ben,", in: window) { mac.composer.text == "Dear Ben," }
+        mac.composer.saveDraft()
+        #expect(model.sidebarSelection == item && model.openNoteID == nil)
+        #expect(model.mailbox.drafts.map(\.preview) == ["Dear Ben,"])
+        model.selectSidebar(.allNotes)
+        #expect(model.notes.isEmpty)
+    }
 
     @Test func sendingANoteWithTheKeyboard() async throws {
         try await signIn()

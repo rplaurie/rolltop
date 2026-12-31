@@ -42,6 +42,9 @@ for name in "Rolltop-$version.dmg" "Rolltop-$version.zip"; do
   files+=("$folder/$name" "$folder/$name.sha256")
 done
 
+# Checksums alone don't establish who signed an app or whether Apple accepted it.
+scripts/verify-downloads.sh "$version" "$folder" >&2
+
 notes="$(mktemp "${TMPDIR:-/tmp}/rolltop-notes.XXXXXX")"
 trap 'rm -f "$notes"' EXIT
 scripts/release-notes.sh "$version" > "$notes"

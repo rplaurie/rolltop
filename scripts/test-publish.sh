@@ -9,7 +9,7 @@ temp="$(mktemp -d "${TMPDIR:-/tmp}/rolltop-test-publish.XXXXXX")"
 trap 'rm -rf "$temp"' EXIT
 export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
 export GIT_AUTHOR_NAME=Test GIT_AUTHOR_EMAIL=test@example.com GIT_COMMITTER_NAME=Test GIT_COMMITTER_EMAIL=test@example.com
-unset ROLLTOP_SAME_VERSION
+unset ROLLTOP_SAME_VERSION ROLLTOP_WITHOUT_DOWNLOAD ROLLTOP_UNSIGNED_UPDATE
 
 fail() { echo "FAILED  $*" >&2; [[ ! -f "$temp/output" ]] || cat "$temp/output" >&2; exit 1; }
 equal() { [[ "$2" == "$3" ]] || fail "$1: expected \"$3\", got \"$2\""; }
@@ -121,7 +121,7 @@ echo "more" >> notes.txt
 echo "new" > staged.txt
 git add staged.txt
 publish --secrets-file "a file"
-steps "package at 0.1.3${nl}deploy --secrets-file a file at 0.1.3"
+steps "package --notarize rolltop at 0.1.3${nl}deploy --secrets-file a file at 0.1.3"
 committed 0.1.3
 equal "$what: other changes stay" "$(git status --porcelain)" " M notes.txt${nl}A  staged.txt"
 publish
@@ -134,6 +134,18 @@ unchanged
 publish_fails --identity
 publish_fails --notarize --dry-run
 publish_fails --notarize "My Profile" --dry-run
+
+begin "signing options cannot skip notarization"
+publish --sign
+steps "package --sign --notarize rolltop at 0.1.3${nl}deploy at 0.1.3"
+begin "an explicit identity still requires notarization"
+publish --identity AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
+steps "package --identity AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA --notarize rolltop at 0.1.3${nl}deploy at 0.1.3"
+begin "local-only options cannot publish"
+ROLLTOP_WITHOUT_DOWNLOAD=1 publish_fails
+ROLLTOP_UNSIGNED_UPDATE=1 publish_fails
+steps ""
+unchanged
 
 begin "notarization uses the local profile"
 publish --notarize "My Profile"
@@ -171,7 +183,7 @@ unchanged
 
 begin "a named version"
 publish 0.2.0
-steps "package at 0.2.0${nl}deploy at 0.2.0"
+steps "package --notarize rolltop at 0.2.0${nl}deploy at 0.2.0"
 committed 0.2.0
 
 begin "a named version that isn't higher"
@@ -192,7 +204,7 @@ begin "a failed package"
 echo fail > "$FAKE/package"
 publish_fails
 said "Nothing was deployed"
-steps "package at 0.1.3"
+steps "package --notarize rolltop at 0.1.3"
 unchanged
 
 begin "a failed deploy"
@@ -226,7 +238,7 @@ begin "a package that ends well in spite of an interruption"
 echo finish > "$FAKE/package"
 interrupt
 equal "$what: the status" "$status" 130
-steps "package at 0.1.3"
+steps "package --notarize rolltop at 0.1.3"
 unchanged
 
 begin "a deploy that ends well in spite of an interruption"

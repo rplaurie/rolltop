@@ -28,10 +28,15 @@ struct MailboxView: View {
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 4) {
                     VStack(alignment: .leading, spacing: 16) {
-                        Text(title)
-                            .font(Font(font.font(.bold, size: 28)))
-                            .foregroundStyle(Color(nsColor: Palette.text))
-                            .accessibilityAddTraits(.isHeader)
+                        HStack {
+                            Text(title)
+                                .font(Font(font.font(.bold, size: 28)))
+                                .foregroundStyle(Color(nsColor: Palette.text))
+                                .accessibilityAddTraits(.isHeader)
+                            Spacer()
+                            PaperButton(title: "New Letter", font: font, size: 14) { actions.compose(.blank) }
+                                .help("Write a new letter (⌥⌘N)")
+                        }
                         ForEach(notices(hasRows: !rows.isEmpty), id: \.self) { NoticeView(notice: $0, actions: actions, font: font) }
                     }
                     .padding(.horizontal, NoteRow.inset)
@@ -69,7 +74,7 @@ struct MailboxView: View {
         }
     }
 
-    /// The empty list explains by itself that letters need an account. Drafts don't.
+    /// The empty list explains by itself that sending and receiving need an account.
     private func notices(hasRows: Bool) -> [LettersNotice] {
         let shown: LetterMailbox
         switch mailbox.shown {
@@ -83,17 +88,17 @@ struct MailboxView: View {
     @ViewBuilder private var empty: some View {
         VStack(spacing: 20) {
             if mailbox.shown == .drafts {
-                EmptyMessage(headline: "No drafts", hint: "Letters you haven’t sent yet will be here.", font: font)
+                EmptyMessage(headline: "No drafts", hint: "If you close a letter before you send it, you can finish it here.", font: font)
             } else if !letters.hasAccount {
                 EmptyMessage(
-                    headline: "Letters need an account",
-                    hint: "With one, you can send a note to someone as a letter, and get letters from people who know your name and address. Only the two of you can read them.",
+                    headline: "Send and receive letters",
+                    hint: "You can write a draft now. Sign up or sign in to send and receive letters. Only you and the person you write to can read them.",
                     font: font
                 )
                 PaperButton(title: "Sign Up…", font: font) { actions.openAccount(.signUp) }
                 PaperButton(title: "I already have an account", font: font, size: 14, isQuiet: true) { actions.openAccount(.signIn) }
             } else if mailbox.shown == .sent {
-                EmptyMessage(headline: "No letters yet", hint: "Letters you send will be here. To send one, open a note and choose Send….", font: font)
+                EmptyMessage(headline: "No letters yet", hint: "Letters you send will be here. To send a copy of a note, open it on your desk and choose Send.", font: font)
             } else {
                 EmptyMessage(headline: "No letters yet", hint: "Letters you receive will be here. People can write to you if they know the name and address of your account.", font: font)
             }

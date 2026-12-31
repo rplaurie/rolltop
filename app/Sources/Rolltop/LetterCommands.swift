@@ -10,6 +10,9 @@ struct LetterCommands: Commands {
 
     var body: some Commands {
         CommandGroup(before: .saveItem) {
+            Button("New Letter") { actions.compose(.blank) }
+                .keyboardShortcut("n", modifiers: [.command, .option])
+                .disabled(app.notes == nil || parts.composer.isSending)
             Button("Send…") {
                 if isWriting { parts.composer.askToSend() } else if let source { actions.compose(source) }
             }

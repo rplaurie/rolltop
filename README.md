@@ -31,8 +31,8 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 |---|---|
 | `bun run dev` | Builds the app and opens it. If Rolltop is already open, it quits that copy first, which saves the open note. |
 | `bun run build` | Builds a release `build/Rolltop.app`. Quit Rolltop first if you opened it from there. See [Developer ID and notarization](#developer-id-and-notarization) for signed builds. |
-| `bun run deploy` | Deploys the Worker, with the app that was last packaged as the download. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
-| `bun run publish` | Raises the version, packages the app, does the same as `bun run deploy`, and then commits the new version. See [Release an update by hand](#release-an-update-by-hand). With `--dry-run`, it uploads and commits nothing, and puts the version back. |
+| `bun run deploy` | Verifies the signed, notarized downloads and deploys the Worker with them. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
+| `bun run publish` | Raises the version, signs and notarizes the app and disk image, deploys them and commits the new version. See [Release an update by hand](#release-an-update-by-hand). With `--dry-run`, it skips notarization, leaves downloads out of the site, uploads and commits nothing, and puts the version back. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
 | `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) scripts, of `bun run publish` and of the [disk image](#the-disk-image), then `swift build`, the tests of updates and `swift test` for the app. CI runs the same script. |
 | `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. |
@@ -45,7 +45,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `cd server && bun install --frozen-lockfile` | Installs Cloudflare's `cf` CLI at the pinned version. Run it once before deploying or using `cf`. |
 | `cd server && bunx cf dev` | Builds the Worker and runs it locally, with a local D1 database and Durable Objects. Open `localhost:8787` for the download page, or try `curl localhost:8787/health`. Accounts need [two more steps](#accounts-in-cf-dev). |
 
-`bun run deploy` and `cf dev` fail if `build/Rolltop-<version>.dmg` or `build/Rolltop-<version>.zip` is missing. Run `scripts/package-app.sh` first, or for `cf dev` and dry runs put `ROLLTOP_WITHOUT_DOWNLOAD=1` before the command to go without the download.
+`bun run deploy` and `cf dev` fail if `build/Rolltop-<version>.dmg` or `build/Rolltop-<version>.zip` is missing. Prepare both with `scripts/package-app.sh --notarize rolltop`. For `cf dev` and deploy dry runs, set `ROLLTOP_WITHOUT_DOWNLOAD=1` to omit downloads even when local packages exist.
 
 Letters are encrypted with Signal's [libsignal](https://github.com/signalapp/libsignal), which Cargo fetches from GitHub at a pinned release. Its build needs `protoc`, so the first build of `core/` also downloads a pinned one into `core/target/tools`. To use your own, set `PROTOC` to its path. `core/rolltop-protocol/src/lib.rs` describes the protocol.
 
@@ -86,11 +86,11 @@ For the first deploy, use the Cloudflare account that has the `rolltop.dev` zone
 
 3. In `server/cloudflare.config.ts`, change the `DB` binding to `bindings.d1({ name, id: "<uuid>" })` and commit it.
 
-4. Go back to the repository root. Package the app and check the deploy, without uploading anything. If you have `build/Rolltop.app` open, quit it first, because this replaces it:
+4. Go back to the repository root. Set up the [notarization profile](#developer-id-and-notarization), submit the app and disk image to Apple, and check the Worker deployment without uploading it to Cloudflare. If you have `build/Rolltop.app` open, quit it first, because this replaces it:
 
    ```sh
    cd ..
-   scripts/package-app.sh
+   scripts/package-app.sh --notarize rolltop
    bun run deploy --dry-run
    ```
 
@@ -251,7 +251,7 @@ Each push to `main` that passes the tests becomes a new version, without a perso
 1. **test** runs `scripts/test.sh`. Pull requests stop here.
 2. **build** compiles the app from scratch while the tests run. It transfers the bundle in a ZIP made with `ditto`. Neither job receives signing secrets.
 3. **sign** runs only for a new release after both jobs succeed. It [signs and notarizes](#developer-id-and-notarization) the app and disk image, checks both downloads and makes their checksums.
-4. **release** makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
+4. **release** verifies the downloads again on macOS, makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
 5. **publish** builds the Worker and download page with those same files, [applies new D1 migrations](#migrations), then deploys the Worker and offers the zip to installed apps. It is skipped, with a message, until it is [set up](#set-up-publishing).
 
 **Versions.** The next version is the last tag's with the last number raised, such as `v0.1.4` after `v0.1.3`. The workflow never commits it: `main` keeps the version in `core/Cargo.toml`, which only says how low the next one may be. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
@@ -360,16 +360,18 @@ Only while [publishing on GitHub](#set-up-publishing) isn't set up:
 
 1. Run `git pull`, which also gets the tags of the releases on GitHub.
 2. Say what is new in `app/Resources/release-notes.md`, which the update window shows.
-3. Run `bun run publish --notarize rolltop` with the [local profile](#developer-id-and-notarization). macOS asks whether `generate_appcast` may use the key. It stops before the deploy if installed apps wouldn't accept the update.
+3. Run `bun run publish` with the [local profile](#developer-id-and-notarization) set up. macOS asks whether `generate_appcast` may use the key. It stops before the deploy if installed apps wouldn't accept the update.
 4. Push the commit "Release <version>" that it made.
 
-`bun run publish` takes the highest of the version in `core/Cargo.toml`, the published one and the last tag, and raises its last number, also if you have just raised it yourself. To choose a higher version, name it first: `bun run publish 0.2.0`. Signing and notarization options go to the packager. Other arguments go to the deploy.
+`bun run publish` takes the highest of the version in `core/Cargo.toml`, the published one and the last tag, and raises its last number, also if you have just raised it yourself. To choose a higher version, name it first: `bun run publish 0.2.0`. Every real publish uses the `rolltop` Keychain profile by default. To use another, pass `--notarize PROFILE`. Neither `--sign` nor `--identity` skips notarization.
 
 It commits only the files with the version, on the current branch, and only after the deploy. It never pushes or tags. If something fails, or you press Ctrl-C, it puts those files back. A deploy that seems to have failed may have gone through; just run the command again.
 
-If only the Worker has changed, `bun run deploy` is enough. It needs the packaged files of the version in `core/Cargo.toml`, which a dry run or a failed publish replaces. To make them again, run `scripts/package-app.sh`, or `ROLLTOP_SAME_VERSION=1 scripts/package-app.sh` if that version is published already.
+If only the Worker has changed, `bun run deploy` is enough. It needs the packaged files of the version in `core/Cargo.toml`, which a dry run or a failed publish replaces. To make them again, run `scripts/package-app.sh --notarize rolltop`, or `ROLLTOP_SAME_VERSION=1 scripts/package-app.sh --notarize rolltop` if that version is published already.
 
 ### Developer ID and notarization
+
+Every public download requires a Developer ID signature and a stapled Apple notarization ticket. [The verifier](scripts/verify-downloads.sh) checks the disk image and the app inside both the image and the update ZIP. GitHub Releases and Worker builds reject packages that fail verification, including previously built files. Local deploys always rebuild the Worker so they cannot reuse unchecked assets.
 
 Ordinary builds and tests sign ad hoc and need no Apple account. With a Developer ID Application certificate and its private key in the login keychain, run these from the repository root.
 
@@ -387,7 +389,7 @@ For public distribution, set up a local Keychain profile once, following the pro
 ```sh
 xcrun notarytool store-credentials rolltop
 scripts/package-app.sh --notarize rolltop
-bun run publish --notarize rolltop
+bun run publish
 ```
 
 `--notarize` implies signing and also accepts `--identity FINGERPRINT`. It uploads to Apple, so it cannot be combined with a publish dry run. The scripts [sign from the inside out](https://developer.apple.com/documentation/xcode/creating-distribution-signed-code-for-the-mac), submit a temporary ZIP, require Apple to accept it, and staple the ticket to the app. Both downloads come from that app. The disk image then gets its own signature, timestamp, [notarization and ticket](https://developer.apple.com/documentation/security/notarizing-macos-software-before-distribution). The scripts verify the signature, team, runtime, timestamp, ticket and Gatekeeper assessment of each app copy and check the disk image before signing the update feed.
@@ -411,7 +413,7 @@ bun run publish --notarize rolltop
 
 Keep the existing Sparkle EdDSA key through the change of signing identity. The first signed version may prompt for the login password to read “Rolltop vault key”. After a denial, allow access and choose Try Again. If the old account item couldn't be migrated, sign in again. Later versions signed by the same team should retain access. Sparkle still lets the user choose when to install.
 
-Run `scripts/test-signing.sh` for the packaging order and failure cases without credentials. With the identity installed, `scripts/test-updates.ts --developer-id` tests both transitions in temporary stand-in apps. Before removing the first-open instructions from `server/index.template.html`, download the notarized disk image in a browser on a clean Mac, drag the app to Applications and open it. In a disposable macOS user account, start with an ad hoc version, sign in with a disposable account and make a note. Install the signed update through Sparkle, check the note and sign-in after any Keychain prompt, quit and reopen. Repeat with a second signed update. Keep real vaults out of these tests.
+Run `scripts/test-signing.sh` for the packaging order and failure cases without credentials. With the identity installed, `scripts/test-updates.ts --developer-id` tests both transitions in temporary stand-in apps. To test the first public release, download the notarized disk image in a browser on a clean Mac, drag the app to Applications and open it. In a disposable macOS user account, start with an ad hoc version, sign in with a disposable account and make a note. Install the signed update through Sparkle, check the note and sign-in after any Keychain prompt, quit and reopen. Repeat with a second signed update. Keep real vaults out of these tests.
 
 An app that was opened in the disk image, or in the Downloads folder without being moved, can't update itself, because it runs from a read-only place. "Check for Updates…" then says so, and to move it to the Applications folder. The daily check says nothing.
 
@@ -432,6 +434,7 @@ Drag a note, a draft or a folder onto a folder to move it there, or onto All Not
 | ↑, ↓ and Return | Choose and open a note in the list |
 | ⌘[ | Close the note |
 | ⌘N, ⇧⌘N | New note, new folder |
+| ⌥⌘N | New letter |
 | ⌘⌫ | Delete the note or letter, or the folder if the navigation pane has the focus |
 | ⌘F | Search all notes; Return or ↓ goes to the results |
 | ⇧⌘D, ⌘R | Write a letter from the note, answer the letter |
@@ -510,9 +513,11 @@ The open note takes in a synced text as one step for undo, with the cursor and t
 
 ## Letters
 
-"Send…" on a note copies its text into a new letter, with the note's title as a heading. The letter opens in place of the note and looks like one, with three buttons at the bottom right. Changing it never changes the note. Unlike in a note, its first line is ordinary text: a letter that starts with a heading has that as its title, and without one it has no title. The lists then show how its text starts.
+Choose "New Letter" in the Inbox, Drafts or Sent to start with a blank page. File > New Letter (⌥⌘N) works from the desk too. To start with a note, choose "Send…" on it. This copies its text into a letter with the note's title as a heading. Changing the letter never changes the note.
 
-- **Send** (⌘↩) asks whom it's for: a name and an address, or someone you've written to before. An answer goes to whoever wrote the letter. If letters are off on this Mac, it asks for the password too. Then the letter closes and is in Sent, where one that is still waiting shows why. If nobody has the name and address, a notice says so, whatever the user is doing by then, and opens the letter again to correct them.
+The letter opens in the main pane with three buttons at the bottom right. Its first line is ordinary text unless you make it a heading. The lists show that heading as the title, or the start of the text if there’s no heading.
+
+- **Send…** (⌘↩) lets you address the letter before sending it. Enter a name and an address or choose someone you've written to before. An answer goes to whoever wrote the letter. If letters are off on this Mac, it asks for the password too. Then the letter closes and is in Sent, where one that is still waiting shows why. If nobody has the name and address, a notice says so, whatever the user is doing by then, and opens the letter again to correct them.
 - **Save Draft** (⌘S) puts it in Drafts. Going elsewhere, locking or quitting does the same with a changed letter.
 - **Discard** (⇧⌘⌫) deletes it with its draft, and asks first if the user has typed something.
 

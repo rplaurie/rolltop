@@ -5,9 +5,9 @@ import RolltopEditor
 
 /// Writing a letter: its text, and whom it goes to.
 ///
-/// A letter starts as a copy of a note, which stays as it is, as a reply or as a draft. Once the
-/// user has changed the text, a draft keeps it until it's sent, so going elsewhere never
-/// loses it. Without a change there is nothing to keep.
+/// A letter starts blank, as a copy of a note, as a reply or as a draft. Once the user has
+/// changed the text, a draft keeps it until it's sent, so going elsewhere never loses it.
+/// Without a change there is nothing to keep.
 ///
 /// Sending closes the letter at once. From then on it is in Sent, and `LettersModel.returned`
 /// says if it can't be delivered.
@@ -18,6 +18,7 @@ import RolltopEditor
 @Observable
 public final class LetterComposer {
     public enum Source: Equatable, Sendable {
+        case blank
         case note(UUID)
         case draft(UUID)
         case reply(LetterEntry)
@@ -128,11 +129,12 @@ public final class LetterComposer {
 
     /// Starts a letter. One that wasn't sent makes room for it, unless its text would be lost.
     public func start(_ source: Source) {
-        if source == self.source { return }
+        if source != .blank && source == self.source { return }
         guard leave() else { return }
         do {
             guard let notes = app.notes else { return }
             switch source {
+            case .blank: text = ""
             case .note(let id): text = Self.copy(of: try notes.currentText(of: id))
             case .draft(let id):
                 let stored = try notes.vault.draft(id: id)
@@ -151,6 +153,7 @@ public final class LetterComposer {
         }
         keptText = text
         switch source {
+        case .blank: break
         case .note(let id):
             if let addressee = addressees.removeValue(forKey: id) { address(to: addressee) }
         case .draft(let id):

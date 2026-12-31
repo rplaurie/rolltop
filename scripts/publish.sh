@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: bun run publish [<version>] [--sign | --identity FINGERPRINT] [--notarize PROFILE] [--dry-run] [<other options for the deploy>]
 #
+# Real releases always sign and notarize, using the rolltop Keychain profile by default.
 # Raises the app's version, packages the app and deploys it. Then commits the new version on
 # the current branch, as "Release <version>", and never pushes or tags. If anything fails
 # before that, the version stays as it was.
@@ -45,13 +46,18 @@ while (($#)); do
     --dry-run) dry_run=1 ;;
     # With these, the deploy would succeed without uploading what was just packaged.
     -h | --help) usage; exit ;;
-    -v | --version | --prebuilt*) fail "$argument doesn't work here. Use it with: bun run deploy" ;;
+    -v | --version | --prebuilt*) fail "$argument doesn't work here." ;;
     --dry-run=* | --dryRun* | --no-dry*) fail "write $argument as --dry-run, or leave it out." ;;
   esac
 done
 [[ -z "$dry_run" || -z "$notarize" ]] || fail "--notarize uploads to Apple. Use --sign for a dry run."
+if [[ -z "$dry_run" ]]; then
+  [[ -n "$notarize" ]] || package+=(--notarize rolltop)
+  [[ "${ROLLTOP_UNSIGNED_UPDATE:-}" != 1 && "${ROLLTOP_WITHOUT_DOWNLOAD:-}" != 1 ]] ||
+    fail "A release requires the signed downloads and update feed."
+fi
 [[ "${ROLLTOP_SAME_VERSION:-}" != 1 ]] || fail "this always raises the version, so ROLLTOP_SAME_VERSION=1 doesn't work here." \
-  "To package the published version again, use: ROLLTOP_SAME_VERSION=1 scripts/package-app.sh" \
+  "To package the published version again, use: ROLLTOP_SAME_VERSION=1 scripts/package-app.sh --notarize rolltop" \
   "Then deploy it with: bun run deploy"
 
 # The files that scripts/set-version.sh changes.
@@ -118,11 +124,13 @@ scripts/package-app.sh ${package[@]+"${package[@]}"}
 stop_if_interrupted
 
 stage=deploy
+# Dry runs build local packages but keep them out of the Worker's public assets.
+if [[ -n "$dry_run" ]]; then export ROLLTOP_WITHOUT_DOWNLOAD=1; fi
 bun run deploy ${deploy[@]+"${deploy[@]}"}
 
 if [[ -n "$dry_run" ]]; then
   echo "This was a dry run: $version was packaged, but not deployed. build/ still has it."
-  echo "To deploy $old instead, package it first with scripts/package-app.sh."
+  echo "To deploy $old instead, package it first with scripts/package-app.sh --notarize rolltop."
   exit
 fi
 

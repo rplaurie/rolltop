@@ -57,6 +57,35 @@ import Testing
         composer.address = "221B Baker Street"
     }
 
+    @Test func aNewLetterGoesStraightToTheRecipient() async throws {
+        composer.start(.blank)
+        #expect(composer.text.isEmpty && composer.recipient == .person)
+        #expect(composer.leave())
+        #expect(drafts.isEmpty)
+
+        composer.start(.blank)
+        composer.edit("Dear Ben,", generation: composer.generation)
+        #expect(composer.save())
+        #expect(drafts == ["Dear Ben,"])
+        address()
+        try await send()
+        #expect(mail.written == [.init(recipient: .person(name: " Ben ", address: "221B Baker Street"), title: "", body: "Dear Ben,")])
+        #expect(composer.source == nil && drafts.isEmpty && titles.isEmpty)
+    }
+
+    @Test func anotherNewLetterKeepsTheFirstAsADraft() throws {
+        composer.start(.blank)
+        let first = composer.generation
+        composer.edit("Dear Ben,", generation: first)
+        address()
+        composer.start(.blank)
+        composer.edit("Late edit", generation: first)
+        #expect(composer.text.isEmpty && composer.name.isEmpty && composer.address.isEmpty)
+        #expect(drafts == ["Dear Ben,"])
+        composer.start(.draft(try #require(listed.first?.id)))
+        #expect(composer.text == "Dear Ben," && composer.name == " Ben ")
+    }
+
     @Test func aNoteGoesOutAsACopy() async throws {
         let id = try composeNote()
         #expect(composer.text == "# Hello\n\nBen")

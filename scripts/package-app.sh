@@ -48,16 +48,7 @@ else
 fi
 
 temp="$(mktemp -d "$root/build/.package.XXXXXX")"
-volume="$temp/volume"
-mounted=""
-clean_up() {
-  if [[ -n "$mounted" ]] && ! hdiutil detach -quiet "$volume"; then
-    echo "Couldn't unmount $volume. Leaving the temporary folder in place." >&2
-    return
-  fi
-  rm -rf "$temp"
-}
-trap clean_up EXIT
+trap 'rm -rf "$temp"' EXIT
 
 update_key="$(scripts/update-key.sh)"
 sign="${update_key:+1}"
@@ -77,14 +68,6 @@ notarize() {
   xcrun stapler validate "$target"
 }
 
-check_copy() {
-  verify_app "$1"
-  if [[ -n "$profile$ci" ]]; then
-    xcrun stapler validate "$1"
-    spctl --assess --type execute --verbose=2 "$1"
-  fi
-}
-
 if [[ -n "$profile$ci" ]]; then
   ditto -c -k --sequesterRsrc --keepParent "$app" "$temp/submission.zip"
   notarize "$temp/submission.zip" "$app"
@@ -97,20 +80,12 @@ ditto -c -k --sequesterRsrc --keepParent "$app" "$zip"
 scripts/make-dmg.sh "$app" "$dmg"
 if [[ "$identity" != - ]]; then
   codesign --force --sign "$identity" --timestamp "$dmg"
-  if [[ -n "$profile$ci" ]]; then notarize "$dmg" "$dmg"; fi
-  codesign --verify --strict "$dmg"
-  verify_signature "$dmg"
   if [[ -n "$profile$ci" ]]; then
-    spctl --assess --type open --context context:primary-signature --verbose=2 "$dmg"
+    notarize "$dmg" "$dmg"
+    scripts/verify-downloads.sh "$version" "$temp"
+  else
+    scripts/verify-downloads.sh "$version" "$temp" --signed-only
   fi
-  ditto -x -k "$zip" "$temp/update"
-  check_copy "$temp/update/Rolltop.app"
-  mkdir "$volume"
-  hdiutil attach -quiet -readonly -nobrowse -noautoopen -mountpoint "$volume" "$dmg"
-  mounted=1
-  check_copy "$volume/Rolltop.app"
-  hdiutil detach -quiet "$volume"
-  mounted=""
 fi
 
 if [[ -n "$sign" ]]; then

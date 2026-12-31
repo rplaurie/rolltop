@@ -7,7 +7,7 @@
 # Fails if build/Rolltop-<version>.dmg or .zip is missing, so a deploy can't publish a dead
 # download link. If there is a public key for updates, it also fails if installed apps
 # wouldn't accept build/appcast.xml and the zip. For local runs and tests,
-# ROLLTOP_WITHOUT_DOWNLOAD=1 allows the files to be missing.
+# ROLLTOP_WITHOUT_DOWNLOAD=1 omits the downloads even if local builds exist.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -26,19 +26,25 @@ missing=()
 [[ -z "$update_key" || -f "$feed" ]] || missing+=("$feed is missing, so installed apps would find no updates.")
 
 rm -rf "$public/download"
-if ((${#missing[@]} == 0)); then
-  mkdir "$public/download"
+if [[ "${ROLLTOP_WITHOUT_DOWNLOAD:-}" == 1 ]]; then
+  echo "Skipping downloads for local development." >&2
+elif ((${#missing[@]} == 0)); then
+  # Check the exact files that will go live. Another packaging run can
+  # replace the originals in build/ while the checks are running.
+  staging="$(mktemp -d "$root/server/.download.XXXXXX")"
+  trap 'rm -rf "$staging"' EXIT
+  cp "$dmg" "$zip" "$staging/"
+  scripts/verify-downloads.sh "$version" "$staging"
   if [[ -n "$update_key" ]]; then
-    scripts/check-update.ts "$update_key" "$version" "$zip" "$feed"
-    cp "$feed" "$public/download/"
+    cp "$feed" "$staging/"
+    scripts/check-update.ts "$update_key" "$version" "$staging/${zip##*/}" "$staging/appcast.xml"
   fi
-  cp "$dmg" "$zip" "$public/download/"
-elif [[ "${ROLLTOP_WITHOUT_DOWNLOAD:-}" == 1 ]]; then
-  printf 'warning: %s\n' "${missing[@]}" >&2
+  mv "$staging" "$public/download"
+  trap - EXIT
 else
   printf 'error: %s\n' "${missing[@]}" >&2
   echo "To package and deploy a new version, use: bun run publish" >&2
-  echo "To only package $version, use: scripts/package-app.sh" >&2
+  echo "To only package $version, use: scripts/package-app.sh --notarize rolltop" >&2
   echo "If $version is published already, put ROLLTOP_SAME_VERSION=1 before that." >&2
   echo "To run the Worker locally without the download, set ROLLTOP_WITHOUT_DOWNLOAD=1." >&2
   exit 1

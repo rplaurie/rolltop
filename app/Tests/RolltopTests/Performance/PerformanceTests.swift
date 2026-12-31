@@ -210,6 +210,9 @@ struct PerformanceTests {
             model.selectSidebar(.drafts)
         }
         try await app.measure("arrow key in Drafts", limit: 12, runs: 24) { _ in model.mailbox.moveSelection(by: 1) }
+        try await app.measure("start a new letter in Drafts", limit: 45, before: { _ in composer.stop() }) { _ in
+            composer.start(.blank)
+        }
         let ids = model.mailbox.drafts.map(\.id)
         try await app.measure("open a draft", limit: 45, before: { _ in composer.stop() }) { composer.start(.draft(ids[$0 * 10])) }
     }

@@ -378,11 +378,16 @@ struct MainWindow: View {
             .disabled(isWriting)
         }
         .hidden(model.openNoteID == nil)
+        let newLetter = model.isMailboxShown && model.openNoteID == nil && letters != nil
         ToolbarItem {
-            Button { model.createNote(in: model.selectedFolder) } label: {
-                Label("New Note", systemImage: "square.and.pencil")
+            Button {
+                if newLetter { letterActions?.compose(.blank) }
+                else { model.createNote(in: model.selectedFolder) }
+            } label: {
+                Label(newLetter ? "New Letter" : "New Note", systemImage: "square.and.pencil")
             }
-            .help("New note (⌘N)")
+            .help(newLetter ? "Write a new letter (⌥⌘N)" : "New note (⌘N)")
+            .disabled(newLetter && letters?.composer.isSending == true)
         }
     }
 }

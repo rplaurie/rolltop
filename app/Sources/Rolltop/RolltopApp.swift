@@ -25,7 +25,6 @@ struct RolltopApp: App {
         .commands {
             AboutCommands()
             UpdateCommands(updates: appDelegate.updates)
-            AccountCommands(flow: appDelegate.account, sync: appDelegate.sync, lockNow: appDelegate.lockNow)
             NotesCommands(app: appDelegate.app)
             LetterCommands(app: appDelegate.app, parts: appDelegate.letterParts)
             PrintCommands(printer: appDelegate.printer)
@@ -45,6 +44,14 @@ struct RolltopApp: App {
         .commandsRemoved()
         Settings {
             SettingsView(settings: appDelegate.settings, account: appDelegate.account, export: appDelegate.export)
+                .background {
+                    if #unavailable(macOS 26) { SettingsWindow() }
+                }
+        }
+        // Replace the command on the scene that supplies it, or the menu gets two Settings items.
+        .commands {
+            if #unavailable(macOS 26) { SettingsCommands() }
+            AccountCommands(flow: appDelegate.account, sync: appDelegate.sync, lockNow: appDelegate.lockNow)
         }
     }
 }

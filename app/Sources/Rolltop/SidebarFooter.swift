@@ -11,7 +11,7 @@ struct SidebarFooter: View {
         HStack(spacing: 0) {
             // As wide as what Settings leaves.
             syncStatus.frame(maxWidth: .infinity, alignment: .leading)
-            SettingsButton { openSettings() }
+            SettingsButton { SettingsWindow.open { openSettings() } }
                 .padding(.vertical, 8)
                 .padding(.trailing, 8)
         }
