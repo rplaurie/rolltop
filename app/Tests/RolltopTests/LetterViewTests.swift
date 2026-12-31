@@ -96,6 +96,26 @@ import Testing
         }
     }
 
+    /// The name and the address that can be typed at the top of the letter.
+    private func fields(in window: NSWindow) -> [PrivateTextView] { views(PrivateTextView.self, in: window) }
+
+    private func field(_ label: String, in window: NSWindow) -> PrivateTextView? {
+        fields(in: window).first { $0.accessibilityLabel() == label }
+    }
+
+    /// Letters are off on this Mac until the user types the password.
+    private func turnOffLetters() async throws {
+        mac.mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
+        mac.letters.macDidWake()
+        try await mac.wait { mac.letters.needsPassword && mac.letters.isIdle }
+    }
+
+    /// ⌘↩
+    private func pressSend(in window: KeyWindow) async throws {
+        #expect(window.performKeyEquivalent(with: try key("\r", 36, .command)))
+        try await window.settle()
+    }
+
     /// Puts the cursor at the end of the letter.
     private func editLetter(in window: KeyWindow) async throws -> MarkdownTextView {
         try await mac.wait { editors(in: window).count == 1 }
@@ -283,38 +303,28 @@ import Testing
         #expect(!focusMode.isOn)
         #expect(editors(in: window).map(\.string) == ["Hello\n\nBen"])
         #expect(!editors(in: window).contains(noteEditor))
-        // It looks like the note, at the same place.
+        // It looks like the note, below whom it goes to.
         let editor = try #require(editors(in: window).first)
         try await mac.wait { window.firstResponder === editor }
         let letterPlace = try await firstLine(of: editor, in: window)
-        #expect(letterPlace == place)
+        #expect(letterPlace.x == place.x && letterPlace.y < place.y)
+        #expect(fields(in: window).map(\.string) == ["", ""])
 
-        #expect(popover(of: window) == nil)
-        #expect(window.performKeyEquivalent(with: try key("\r", 36, .command)))
-        try await mac.wait { popover(of: window) != nil }
-        #expect(mac.composer.isAskingToSend && mac.mail.written.isEmpty)
-        // Escape goes back to the text.
-        mac.composer.stopAskingToSend()
-        try await mac.wait { popover(of: window) == nil }
-        #expect(window.firstResponder === editor && mac.composer.source != nil)
-
-        mac.composer.askToSend()
-        (mac.composer.name, mac.composer.address) = ("Ben", "221B Baker Street")
-        mac.composer.send()
+        // Nobody gets it yet.
+        try await pressSend(in: window)
+        #expect(mac.composer.failedField == .name && mac.mail.written.isEmpty)
+        #expect(window.firstResponder === field("Name", in: window))
+        try await type("Ben Jonson", in: window) { mac.composer.name == "Ben Jonson" }
+        try await window.press(.tab)
+        #expect(mac.composer.failure == nil)
+        try await type("221B Baker Street", in: window) { mac.composer.address == "221B Baker Street" }
+        try await pressSend(in: window)
         // The note goes on where it was.
-        try await mac.wait { mac.composer.source == nil && popover(of: window) == nil }
+        try await mac.wait { mac.composer.source == nil }
         try await mac.wait { window.firstResponder === noteEditor }
         #expect(editors(in: window) == [noteEditor])
         #expect(noteEditor.selectedRange().location == 4)
         #expect(main.openNoteID == note && main.notes.count == 1)
-    }
-
-    /// The popover's window can't be in front in a test, so this opens its contents alone.
-    private func openSendPopover() async throws -> KeyWindow {
-        mac.composer.askToSend()
-        return try await KeyWindow.open(
-            SendPopover(composer: mac.composer, account: mac.flow, settings: settings), width: 500, height: 500
-        )
     }
 
     private func key(_ characters: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = [], isRepeat: Bool = false) throws -> NSEvent {
@@ -322,10 +332,6 @@ import Testing
             with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0,
             context: nil, characters: characters, charactersIgnoringModifiers: characters, isARepeat: isRepeat, keyCode: code
         ))
-    }
-
-    private func popover(of window: NSWindow) -> NSWindow? {
-        window.childWindows?.first { NSStringFromClass(Swift.type(of: $0)).contains("Popover") }
     }
 
     /// Where a text begins in the window.
@@ -337,62 +343,240 @@ import Testing
 
     @Test func addressingWithTheKeyboard() async throws {
         try await signIn()
-        _ = try composeNote()
-        let window = try await openSendPopover()
+        mac.composer.start(.blank)
+        let window = try await openMainWindow()
         defer { window.close() }
-        // Nothing may offer or remember an address.
-        let fields = views(NSTextField.self, in: window).filter(\.isEditable)
-        #expect(fields.count == 2 && fields.allSatisfy { $0.contentType == nil && !$0.isAutomaticTextCompletionEnabled })
-        try await mac.wait { window.firstResponder is NSTextView }
-        try await type("Ben", in: window) { mac.composer.name == "Ben" }
-        try await window.press(.tab)
-        try await type("221B Baker Street", in: window) { mac.composer.address == "221B Baker Street" }
-        // Return in a field mustn't send something that can't be taken back.
+        let name = try #require(field("Name", in: window)), address = try #require(field("Address", in: window))
+        #expect(window.firstResponder === name)
+        try await type("Ben Jonson", in: window) { mac.composer.name == "Ben Jonson" }
         try await window.press(.return)
+        #expect(window.firstResponder === address && mac.composer.name == "Ben Jonson")
+        try await type("221B Baker Street", in: window) { mac.composer.address == "221B Baker Street" }
+        let height = address.frame.height
+        try await window.press(.return)
+        try await type("London", in: window) { mac.composer.address == "221B Baker Street\nLondon" }
+        #expect(address.frame.height > height * 1.5)
+        try await window.press(.tab)
+        let letter = try #require(editors(in: window).first)
+        #expect(window.firstResponder === letter && mac.composer.address == "221B Baker Street\nLondon")
+        try await type("Dear Ben,", in: window) { mac.composer.text == "Dear Ben," }
+
+        // And back again.
+        window.sendEvent(try key("\u{19}", 48, .shift))
+        try await window.settle()
+        #expect(window.firstResponder === address)
+        window.sendEvent(try key("\u{19}", 48, .shift))
+        try await window.settle()
+        #expect(window.firstResponder === name && mac.composer.text == "Dear Ben,")
         #expect(mac.mail.written.isEmpty)
-        #expect(window.performKeyEquivalent(with: try key("\r", 36, .command)))
+        try await pressSend(in: window)
         try await mac.wait { mac.composer.source == nil }
-        #expect(mac.mail.written.map(\.recipient) == [.person(name: "Ben", address: "221B Baker Street")])
+        #expect(mac.mail.written.map(\.recipient) == [.person(name: "Ben Jonson", address: "221B Baker Street\nLondon")])
+    }
+
+    /// Whatever the user has turned on for all other texts.
+    @Test func nothingLearnsOrSuggestsAnAddress() async throws {
+        try await signIn()
+        mac.composer.start(.blank)
+        let window = try await openMainWindow()
+        defer { window.close() }
+        #expect(fields(in: window).count == 2)
+        for field in fields(in: window) {
+            for action in [
+                #selector(NSTextView.toggleContinuousSpellChecking(_:)), #selector(NSTextView.toggleGrammarChecking(_:)),
+                #selector(NSTextView.toggleAutomaticSpellingCorrection(_:)), #selector(NSTextView.toggleAutomaticTextReplacement(_:)),
+                #selector(NSTextView.showGuessPanel(_:)), #selector(NSTextView.orderFrontSubstitutionsPanel(_:)),
+            ] {
+                #expect(!field.validateUserInterfaceItem(NSMenuItem(title: "", action: action, keyEquivalent: "")))
+            }
+            field.isContinuousSpellCheckingEnabled = true
+            field.isAutomaticTextReplacementEnabled = true
+            #expect(!field.isContinuousSpellCheckingEnabled && !field.isGrammarCheckingEnabled)
+            #expect(!field.isAutomaticSpellingCorrectionEnabled && !field.isAutomaticTextReplacementEnabled)
+            #expect(!field.isAutomaticTextCompletionEnabled && !field.isAutomaticDataDetectionEnabled && !field.isAutomaticLinkDetectionEnabled)
+            #expect(!field.isAutomaticQuoteSubstitutionEnabled && !field.isAutomaticDashSubstitutionEnabled)
+            #expect(field.contentType == nil && field.inlinePredictionType == .no && field.mathExpressionCompletionType == .no)
+            #expect(field.writingToolsBehavior == .none && field.enabledTextCheckingTypes == 0)
+            let menu = try #require(field.menu(for: try key("", 0)))
+            #expect(menu.items.map(\.title) == ["Cut", "Copy", "Paste"])
+        }
+    }
+
+    @Test func whatIsPastedIsPlainText() async throws {
+        try await signIn()
+        mac.composer.start(.blank)
+        let window = try await openMainWindow()
+        defer { window.close() }
+        let name = try #require(field("Name", in: window)), address = try #require(field("Address", in: window))
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        let rich = NSAttributedString(string: "221B Baker Street\r\nLondon\n", attributes: [.font: NSFont.boldSystemFont(ofSize: 40)])
+        pasteboard.clearContents()
+        pasteboard.declareTypes([.rtf, .string], owner: nil)
+        pasteboard.setData(rich.rtf(from: NSRange(location: 0, length: rich.length)), forType: .rtf)
+        pasteboard.setString(rich.string, forType: .string)
+        #expect(address.readSelection(from: pasteboard))
+        #expect(name.readSelection(from: pasteboard))
+        try await window.settle()
+        #expect(mac.composer.address == "221B Baker Street\nLondon" && mac.composer.name == "221B Baker Street London")
+        #expect((address.textStorage?.attribute(.font, at: 0, effectiveRange: nil) as? NSFont)?.pointSize == CGFloat(settings.textSize))
+        #expect(address.textStorage?.string == "221B Baker Street\nLondon")
+        address.undoManager?.undo()
+        #expect(mac.composer.address.isEmpty)
+        // It would only hold up the app.
+        address.insertText(String(repeating: "x", count: 100_000), replacementRange: address.selectedRange())
+        #expect(mac.composer.address.isEmpty)
+    }
+
+    @Test func aHeldDownKeyDoesNotSend() async throws {
+        try await signIn()
+        _ = try composeNote()
+        (mac.composer.name, mac.composer.address) = ("Ben Jonson", "221B Baker Street")
+        LetterBar.send(mac.composer, for: try key("\r", 36, .command, isRepeat: true))
+        #expect(mac.composer.source != nil && !mac.composer.isSending)
+        LetterBar.send(mac.composer, for: try key("\r", 36, .command))
+        try await mac.wait { mac.composer.source == nil }
+        #expect(mac.mail.written.count == 1)
+    }
+
+    @Test func aContactIsChosenAtTheName() async throws {
+        try await mac.flow.account.signIn(name: "Ada", address: "address", password: "password")
+        _ = mac.letters
+        let people = [
+            Contact(id: UUID(), name: "Ben", isNameConfirmed: true), Contact(id: UUID(), name: "Cleo", isNameConfirmed: false),
+            Contact(id: UUID(), name: "", isNameConfirmed: false),
+        ]
+        mac.app.contents = {
+            let vault = TestVault($0)
+            vault.people = people
+            return vault
+        }
+        try await mac.flow.account.turnOnLock(password: "password")
+        try mac.flow.account.lockNow()
+        #expect(await mac.unlock(password: "password") == nil)
+        try await mac.wait { mac.letters.isIdle }
+        mac.composer.start(.blank)
+        let window = try await openMainWindow()
+        defer { window.close() }
+        window.sendEvent(try key("\u{19}", 48, .shift))
+        try await window.settle()
+        #expect(!(window.firstResponder is NSTextView))
+
+        let menu = ContactsMenu(composer: mac.composer) { mac.composer.choose($0) }
+        #expect(menu.items.map(\.title) == ["Someone New", "", "Ben", "Cleo (what they call themselves)", "Someone without a name"])
+        #expect(menu.items.map(\.state) == [.on, .off, .off, .off, .off])
+        menu.performActionForItem(at: 3)
+        #expect(mac.composer.recipient == .contact(people[1].id) && !mac.composer.isRecipientNameConfirmed)
+        try await window.settle()
+        // Nobody knows their address here.
+        #expect(fields(in: window).isEmpty)
+        let letter = try await editLetter(in: window)
+        try await type("Dear Cleo", in: window) { mac.composer.text == "Dear Cleo" }
+        window.sendEvent(try key("\u{19}", 48, .shift))
+        try await window.settle()
+        #expect(window.firstResponder !== letter)
+        try await pressSend(in: window)
+        #expect(mac.mail.written.map(\.recipient) == [.contact(id: people[1].id)])
     }
 
     @Test func aReplyOnlySaysWhomItGoesTo() async throws {
         try await signIn()
         mac.composer.start(.reply(vault.mail[0].entry))
-        mac.composer.edit("# Hi", generation: mac.composer.generation)
-        let window = try await openSendPopover()
+        let window = try await openMainWindow()
         defer { window.close() }
-        #expect(views(NSTextField.self, in: window).filter(\.isEditable).isEmpty)
-        // The focus is on Send.
-        try await window.press(.return)
+        #expect(fields(in: window).isEmpty)
+        #expect(window.firstResponder === editors(in: window).first)
+        try await pressSend(in: window)
         try await mac.wait { mac.composer.source == nil }
         #expect(mac.mail.written.map(\.recipient) == [.reply(letter: vault.mail[0].entry.id)])
     }
 
     @Test func thePasswordIsAskedForOnlyWhileLettersAreOff() async throws {
         try await signIn()
-        mac.mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
-        mac.letters.macDidWake()
-        try await mac.wait { mac.letters.needsPassword }
+        try await turnOffLetters()
         mac.composer.start(.reply(vault.mail[0].entry))
-        let window = try await openSendPopover()
+        let window = try await openMainWindow()
         defer { window.close() }
-        #expect(views(NSSecureTextField.self, in: window).count == 1)
-        try await mac.wait { window.firstResponder is NSTextView }
+        // The text would move if this came while the user writes.
+        #expect(views(NSSecureTextField.self, in: window).isEmpty)
+        try await pressSend(in: window)
+        #expect(mac.composer.failedField == .password && mac.mail.passwords.isEmpty)
+        let password = try #require(views(NSSecureTextField.self, in: window).first)
+        try await mac.wait { password.currentEditor() != nil && window.firstResponder === password.currentEditor() }
         mac.mail.passwordError = .WrongPassword
         try await type("wrong", in: window) { mac.composer.password == "wrong" }
-        mac.composer.send()
-        try await mac.wait { mac.composer.failedField == .password }
+        try await pressSend(in: window)
+        try await mac.wait { mac.composer.failedField == .password && mac.mail.passwords == ["wrong"] }
         #expect(mac.composer.source != nil && mac.mail.written.isEmpty)
+
+        // Escape stops the next try, and then closes the letter.
+        let gate = Gate()
+        mac.mail.passwordError = nil
+        mac.mail.onTurnOn = { await gate.wait() }
+        try await pressSend(in: window)
+        try await mac.wait { mac.mail.passwords.count == 2 }
+        #expect(mac.composer.isSending)
+        try await window.press(.escape)
+        #expect(!mac.composer.isSending && mac.composer.source != nil)
+        try await window.press(.escape)
+        #expect(mac.composer.source == nil)
+        gate.open()
+        try await window.settle()
+        #expect(mac.mail.written.isEmpty)
     }
 
-    @Test func withoutAnAccountSendOffersOne() async throws {
+    @Test func withoutAnAccountTheLetterOffersOne() async throws {
         _ = try composeNote()
-        let window = try await openSendPopover()
+        let window = try await openMainWindow()
         defer { window.close() }
-        #expect(views(NSTextField.self, in: window).filter(\.isEditable).isEmpty)
+        #expect(fields(in: window).isEmpty && window.firstResponder === editors(in: window).first)
+        try await pressSend(in: window)
+        #expect(mac.composer.failedField == .account)
         try await window.press(.space)
         try await mac.wait { mac.flow.screen == .signUp }
-        #expect(!mac.composer.isAskingToSend && mac.composer.source != nil)
+        #expect(mac.composer.source != nil)
+        try await signIn()
+        try await window.settle()
+        #expect(fields(in: window).count == 2 && mac.composer.failure == nil)
+    }
+
+    /// Whatever is typed above or below.
+    @Test func theAddressAndTheTextLeaveEachOtherAlone() async throws {
+        try await signIn()
+        _ = try composeNote()
+        let window = try await openMainWindow()
+        defer { window.close() }
+        let letter = try await editLetter(in: window), address = try #require(field("Address", in: window))
+        let frame = letter.convert(letter.bounds, to: nil)
+        for i in 1...5 { try await type("x", in: window) { mac.composer.text.hasSuffix(String(repeating: "x", count: i)) } }
+        #expect(letter.convert(letter.bounds, to: nil) == frame)
+        window.makeFirstResponder(address)
+        try await type("221B Baker Street", in: window) { mac.composer.address == "221B Baker Street" }
+        #expect(letter.convert(letter.bounds, to: nil) == frame)
+        #expect(field("Address", in: window) === address && editors(in: window) == [letter])
+    }
+
+    /// With everything that can be above it.
+    @Test(arguments: [12.0, 17, 28]) func aLongAddressLeavesRoomForTheText(textSize: Double) async throws {
+        settings.textSize = textSize
+        try await signIn()
+        try await turnOffLetters()
+        _ = try composeNote()
+        (mac.composer.name, mac.composer.address) = ("Ben Jonson", (1...30).map { "Line \($0)" }.joined(separator: "\n"))
+        mac.app.notes?.sidebar.isShown = false
+        let window = try await openMainWindow(width: 380, height: 360)
+        defer { window.close() }
+        try await pressSend(in: window)
+        let letter = try #require(editors(in: window).first?.enclosingScrollView), address = try #require(field("Address", in: window))
+        #expect(letter.frame.height >= 360 * 0.3)
+        // The cursor stays in sight.
+        window.makeFirstResponder(address)
+        address.setSelectedRange(NSRange(location: address.string.utf16.count, length: 0))
+        try await type("\nEngland", in: window) { mac.composer.address.hasSuffix("England") }
+        try await mac.wait { address.visibleRect.maxY > address.bounds.maxY - 3 }
+        let cursor = window.convertFromScreen(address.firstRect(forCharacterRange: address.selectedRange(), actualRange: nil))
+        let bottom = letter.convert(letter.bounds, to: nil).maxY
+        #expect(cursor.height > 0 && cursor.minY >= bottom - 1 && cursor.maxY <= 360)
     }
 
     @Test(arguments: [NSSize(width: 380, height: 360), NSSize(width: 1000, height: 700)], [12.0, 17, 28])
@@ -447,8 +631,8 @@ import Testing
         try await window.settle()
         #expect(window.firstResponder === focused)
         mac.composer.start(.waiting(try #require(mac.letters.returned)))
-        try await mac.wait { popover(of: window) != nil }
-        #expect(mac.composer.failedField == .name && mac.composer.address == "221B Baker Street")
+        try await mac.wait { window.firstResponder === field("Name", in: window) && window.firstResponder != nil }
+        #expect(mac.composer.failedField == .name && field("Address", in: window)?.string == "221B Baker Street")
     }
 
     @Test func theCopyIsEditedAndTheNoteIsNot() async throws {
@@ -467,11 +651,10 @@ import Testing
         #expect(mac.composer.text == "# Hello\n\n**Ben**!")
         // A failure leaves the editor as it is, with its undo steps.
         mac.mail.writeError = .TooLarge
-        mac.composer.askToSend()
+        (mac.composer.name, mac.composer.address) = ("Ben", "221B Baker Street")
         mac.composer.send()
         #expect(mac.composer.isSending)
         try await mac.wait { mac.composer.failure != nil }
-        mac.composer.stopAskingToSend()
         try await mac.wait { window.firstResponder === editor && editor.isEditable }
         #expect(editor.undoManager?.canUndo == true)
         #expect(mac.app.notes?.text == "# Hello\n\nBen")

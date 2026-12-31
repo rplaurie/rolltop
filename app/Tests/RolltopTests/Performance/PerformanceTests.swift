@@ -341,6 +341,17 @@ struct PerformanceTests {
             try await app.settle()
             try app.focusLetter()
             try await app.measureWriting(name, typing: typing, saving: saving) { composer.save() }
+
+            // The text below it must not be laid out again for a letter of the address.
+            let address = try app.focusAddress()
+            try await app.settle()
+            try await app.measure("type in the address of \(name)", limit: 12, runs: 24) { _ in
+                address.insertText("x", replacementRange: address.selectedRange())
+            }
+            // The text moves down here.
+            try await app.measure("press Return in the address of \(name)", limit: 25, runs: 6) { _ in
+                address.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            }
         }
     }
 
@@ -708,6 +719,14 @@ private final class TestApp {
         }
         let letter = editors(in: window.contentView!).first { $0.isEditable }
         window.makeFirstResponder(try #require(letter))
+    }
+
+    /// Puts the cursor in the address above the letter.
+    func focusAddress() throws -> PrivateTextView {
+        func fields(in view: NSView) -> [PrivateTextView] { (view as? PrivateTextView).map { [$0] } ?? view.subviews.flatMap(fields) }
+        let address = try #require(fields(in: window.contentView!).first { $0.accessibilityLabel() == "Address" })
+        window.makeFirstResponder(address)
+        return address
     }
 
     /// Checks what marking misspelled words takes, which happens once typing pauses.

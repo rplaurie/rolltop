@@ -25,6 +25,10 @@ public final class MarkdownEditorController {
     /// it, such as closing the emoji list. Returns whether it did something.
     @ObservationIgnored public var onEscape: () -> Bool = { false }
 
+    /// Called for Shift-Tab where there is nothing to move to the left. Returns whether it put the
+    /// focus somewhere else.
+    @ObservationIgnored public var onBacktab: () -> Bool = { false }
+
     public init() {}
 
     /// Puts the keyboard focus in the text.
@@ -115,6 +119,7 @@ public struct MarkdownEditor: NSViewRepresentable {
         textView.setSelectedRange(NSRange(location: 0, length: 0))
         controller?.textView = textView
         textView.onEscape = { [weak controller] in controller?.onEscape() ?? false }
+        textView.onBacktab = { [weak controller] in controller?.onBacktab() ?? false }
         textView.takesFocusInWindow = takesFocus
         return EditorCanvas(scrollView: scrollView, textView: textView)
     }

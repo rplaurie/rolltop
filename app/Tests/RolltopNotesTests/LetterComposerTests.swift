@@ -39,7 +39,6 @@ import Testing
     }
 
     private func send() async throws {
-        composer.askToSend()
         composer.send()
         try await mac.wait { !composer.isSending }
     }
@@ -96,7 +95,7 @@ import Testing
         #expect(composer.sentCount == 1)
         #expect(mail.written == [.init(recipient: .person(name: " Ben ", address: "221B Baker Street"), title: "Hi", body: "# Hi\n\nBen")])
         // It closes at once.
-        #expect(composer.source == nil && composer.address.isEmpty && !composer.isAskingToSend)
+        #expect(composer.source == nil && composer.address.isEmpty)
         #expect(titles == ["Hello"] && drafts.isEmpty)
         #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nBen")
     }
@@ -348,6 +347,7 @@ import Testing
 
     @Test func aWrongNameOrAddressCanBeCorrected() async throws {
         _ = try composeNote()
+        address()
         mail.writeError = .Recipient(problem: .TooShort(field: .address, min: 12))
         try await send()
         #expect(composer.failedField == .address)
@@ -356,9 +356,12 @@ import Testing
         #expect(composer.failedField == .name)
         #expect(mail.waiting.isEmpty)
 
-        #expect(composer.isAskingToSend && composer.source != nil)
-        // The failure is about the last try.
-        composer.stopAskingToSend()
+        // It's there until the user has changed what it is about.
+        composer.didEdit(.address)
+        composer.edit("# Hello\n\nBen!", generation: composer.generation)
+        #expect(composer.source != nil && composer.failedField == .name)
+        composer.edit("# Hello\n\nBen", generation: composer.generation)
+        composer.didEdit(.name)
         #expect(composer.failure == nil && composer.failedField == nil)
 
         mail.writeError = nil
@@ -373,7 +376,7 @@ import Testing
         composer.start(.waiting(returned))
         #expect(mac.letters.returned == nil)
         #expect(composer.text == "# Hello\n\nBen")
-        #expect(composer.isAskingToSend && composer.failedField == .name)
+        #expect(composer.failedField == .name)
         #expect(composer.failure?.hasPrefix("Nobody has this name and address") == true)
         #expect(composer.name == "Ben" && composer.address == "221B Baker Street")
         mail.onExchange = { _, _ in lettersReport(.Offline(message: "")) }
@@ -421,6 +424,36 @@ import Testing
         composer.start(.waiting(try #require(mac.letters.returned)))
         #expect(composer.recipient == .contact(lettersContact))
         #expect(composer.failure?.hasPrefix("“Ben” can’t get letters any more") == true && composer.failedField == .recipient)
+    }
+
+    @Test func whatIsMissingIsSaidInOrder() async throws {
+        composer.start(.blank)
+        for (name, address, text, missing) in [
+            ("", "", "", LetterComposer.Field.name), (" \n", "221B Baker Street", "Dear Ben", .name), ("Ben", " \n ", "", .address),
+            ("Ben", "221B Baker Street", "", .text),
+        ] {
+            (composer.name, composer.address) = (name, address)
+            composer.edit(text, generation: composer.generation)
+            let count = composer.failureCount
+            try await send()
+            #expect(composer.failedField == missing && composer.failureCount == count + 1 && mail.written.isEmpty)
+        }
+        // This one isn't in the way of anything.
+        composer.edit("Dear Ben", generation: composer.generation)
+        #expect(composer.failure == nil)
+        try await send()
+        #expect(mail.written.count == 1)
+    }
+
+    @Test func choosingAContactForgetsWhatWasWrongWithTheAddress() async throws {
+        _ = try composeNote()
+        composer.name = "Ben"
+        try await send()
+        #expect(composer.failedField == .address)
+        composer.choose(.contact(lettersContact))
+        #expect(composer.failure == nil)
+        try await send()
+        #expect(mail.written.map(\.recipient) == [.contact(id: lettersContact)])
     }
 
     @Test func aWaitingLetterCanGoToSomeoneElse() async throws {
@@ -481,11 +514,9 @@ import Testing
         try await mac.wait { mac.letters.isIdle }
         _ = try composeNote()
         address()
+        #expect(!composer.asksForPassword)
         try await send()
-        #expect(composer.failedField == .password)
-        composer.password = "wrong"
-        composer.stopAskingToSend()
-        #expect(composer.password.isEmpty)
+        #expect(composer.failedField == .password && composer.asksForPassword)
         composer.password = "wrong"
         mail.passwordError = .WrongPassword
         try await send()
@@ -521,7 +552,7 @@ import Testing
     }
 
     /// Checking the password can take a while.
-    @Test func goingBackToTheTextStopsSending() async throws {
+    @Test func goingBackToWritingStopsSending() async throws {
         mail.onExchange = { _, _ in lettersReport(.NeedsPassword) }
         mac.letters.macDidWake()
         try await mac.wait { mac.letters.needsPassword && mac.letters.isIdle }
@@ -529,12 +560,12 @@ import Testing
         mail.onTurnOn = { await gate.wait() }
         _ = try composeNote()
         address()
-        composer.askToSend()
         composer.password = "password"
         composer.send()
         try await mac.wait { !mail.passwords.isEmpty }
         #expect(!composer.canEdit)
-        composer.stopAskingToSend()
+        composer.escape()
+        #expect(composer.source != nil)
         #expect(composer.canEdit && composer.password.isEmpty)
         gate.open()
         for _ in 0..<20 { await Task.yield() }
@@ -551,7 +582,6 @@ import Testing
         mail.onTurnOn = { await gate.wait() }
         composer.start(.reply(letter("Hello").entry))
         composer.edit("# Re: Hello\n\nHi", generation: composer.generation)
-        composer.askToSend()
         composer.password = "password"
         composer.send()
         try await mac.wait { !mail.passwords.isEmpty }
@@ -584,7 +614,7 @@ import Testing
         #expect(composer.text.isEmpty)
         composer.edit(text, generation: composer.generation)
         try await send()
-        #expect(composer.failure == "There’s nothing in this letter yet." && composer.failedField == nil)
+        #expect(composer.failure == "There’s nothing in this letter yet." && composer.failedField == .text)
         #expect(mail.written.isEmpty)
     }
 
@@ -593,11 +623,10 @@ import Testing
         let id = try composeNote()
         #expect(composer.canEdit)
         composer.edit("# Hello\n\nBen, half", generation: composer.generation)
-        composer.askToSend()
         composer.send()
-        #expect(composer.isAskingToSend && !composer.isSending && mail.written.isEmpty)
+        #expect(composer.failedField == .account && !composer.isSending && mail.written.isEmpty)
         composer.saveDraft()
-        #expect(composer.source == nil && !composer.isAskingToSend)
+        #expect(composer.source == nil && composer.failure == nil)
         #expect(listed.count == 1 && drafts == ["# Hello\n\nBen, half"])
         #expect(try mac.app.vault?.note(id: id).body == "# Hello\n\nBen")
     }

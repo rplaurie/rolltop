@@ -59,6 +59,9 @@ open class MarkdownTextView: NSTextView {
     /// it did something.
     var onEscape: (() -> Bool)?
 
+    /// The same for Shift-Tab.
+    var onBacktab: (() -> Bool)?
+
     /// Whether the first line is a `TitleLine`, which stays a heading. Set it before the text.
     var hasTitle = false
 
@@ -464,7 +467,10 @@ open class MarkdownTextView: NSTextView {
     }
 
     open override func insertBacktab(_ sender: Any?) {
-        guard !hasMarkedText(), let edit = document.editIndenting(isOut: true, in: selectedRange()) else { return super.insertBacktab(sender) }
+        guard !hasMarkedText(), let edit = document.editIndenting(isOut: true, in: selectedRange()) else {
+            if hasMarkedText() || onBacktab?() != true { super.insertBacktab(sender) }
+            return
+        }
         make(edit)
     }
 

@@ -301,6 +301,21 @@ mod tests {
         );
     }
 
+    /// The app lets people write an address on several lines, as on an envelope. A comma isn't
+    /// a line break: it is part of the address.
+    #[test]
+    fn line_breaks_are_like_spaces() {
+        let one_line = identity("Ada Lovelace", "12 St James's Square, London SW1Y 4JH");
+        for break_ in [
+            "\n", "\r\n", "\r", "\n\n", " \n ", "\u{2028}", "\u{2029}", "\u{85}",
+        ] {
+            let lines = format!("12 St James's Square,{break_}London{break_}SW1Y 4JH{break_}");
+            assert_eq!(identity("Ada Lovelace", &lines), one_line, "{break_:?}");
+        }
+        let without_comma = identity("Ada Lovelace", "12 St James's Square\nLondon SW1Y 4JH");
+        assert_ne!(without_comma, one_line);
+    }
+
     #[test]
     fn the_separator_keeps_name_and_address_apart() {
         assert_ne!(

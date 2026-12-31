@@ -14,12 +14,15 @@ struct LetterCommands: Commands {
                 .keyboardShortcut("n", modifiers: [.command, .option])
                 .disabled(app.notes == nil || parts.composer.isSending)
             Button("Send…") {
-                if isWriting { parts.composer.askToSend() } else if let source { actions.compose(source) }
+                if let source { actions.compose(source) }
             }
             .keyboardShortcut("d", modifiers: [.command, .shift])
-            .disabled(!isWriting && source == nil)
+            // It only begins a letter. If it also sent one, pressing it twice would do both.
+            .disabled(isWriting || source == nil)
             // Only while they work, so that they keep no keys from the text of a note.
             if isWriting {
+                Button("Send Letter") { LetterBar.send(parts.composer) }
+                    .keyboardShortcut(.return)
                 Button("Save Draft") { parts.composer.saveDraft() }
                     .keyboardShortcut("s")
                 Button("Discard Letter…") { parts.composer.requestDiscard() }

@@ -519,7 +519,9 @@ Choose "New Letter" in the Inbox, Drafts or Sent to start with a blank page. Fil
 
 The letter opens in the main pane with three buttons at the bottom right. Its first line is ordinary text unless you make it a heading. The lists show that heading as the title, or the start of the text if there’s no heading.
 
-- **Send…** (⌘↩) lets you address the letter before sending it. Enter a name and an address or choose someone you've written to before. An answer goes to whoever wrote the letter. If letters are off on this Mac, it asks for the password too. Then the letter closes and is in Sent, where one that is still waiting shows why. If nobody has the name and address, a notice says so, whatever the user is doing by then, and opens the letter again to correct them.
+Whom it goes to always stands above the text, as on paper: the name, and the address below it on as many lines as it needs. Return begins a new one. Rolltop leaves out all spaces and line breaks when it compares addresses, but not commas. “Contacts” at the name offers people from earlier letters. Rolltop doesn't have their addresses, only their accounts. Names marked “(what they call themselves)” are of people the user hasn't written to by name and address yet. An answer shows whose letter it answers. If letters are off on this Mac, Send asks for the password there too, and without an account there is a way to sign up or sign in instead. [`PrivateTextField`](app/Sources/RolltopEditor/View/PrivateTextField.swift) keeps macOS from learning, suggesting or changing anything in the name and address.
+
+- **Send** (⌘↩) sends the letter at once. If something is missing, it says what and puts the cursor there. Then the letter closes and is in Sent, where one that is still waiting shows why. If nobody has the name and address, a notice says so, whatever the user is doing by then, and opens the letter again to correct them.
 - **Save Draft** (⌘S) puts it in Drafts. Going elsewhere, locking or quitting does the same with a changed letter.
 - **Discard** (⇧⌘⌫) deletes it with its draft, and asks first if the user has typed something.
 

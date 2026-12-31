@@ -34,8 +34,11 @@ public final class LetterComposer {
         case sender
     }
 
+    /// What a failure can be about.
     public enum Field: Hashable, Sendable {
-        case recipient, name, address, password
+        case recipient, name, address, password, text
+        /// There is none, and only an account can send letters.
+        case account
     }
 
     /// Whom a letter was for.
@@ -53,8 +56,6 @@ public final class LetterComposer {
             app.takeInDraft = { [weak self] in self?.takeInSyncedDraft() }
         }
     }
-    /// Whether the user is asked whom the letter goes to, and for the password if it's needed.
-    public private(set) var isAskingToSend = false
     /// Whether the user is asked if the letter should really be discarded.
     public var isAskingToDiscard = false
     public var recipient = Recipient.person
@@ -62,6 +63,9 @@ public final class LetterComposer {
     public var address = ""
     /// Asked for only if letters aren't turned on on this Mac.
     public var password = ""
+    /// Whether the user has tried to send the letter while they are off. Asking before that would
+    /// move the text while they write, because letters can be turned off at any time.
+    private var hasAskedForPassword = false
     /// The letter's Markdown. If it starts with a heading, that is the title. Views don't hear
     /// when it changes: only the editor changes it while the user writes, and laying out the
     /// letter again made each key take longer. `generation` says when there is another text.
@@ -119,6 +123,7 @@ public final class LetterComposer {
     }
 
     public var isSending: Bool { task != nil }
+    public var asksForPassword: Bool { hasAskedForPassword && letters.needsPassword }
     /// Empty if the letter has none.
     public var title: String { LetterTitle.title(of: text) }
     public var contacts: [Contact] { app.notes?.mailbox.contacts ?? [] }
@@ -172,7 +177,6 @@ public final class LetterComposer {
         self.source = source
         // What was wrong with it is about whom it went to.
         if case .waiting(let letter) = source, letter.status == .noSuchPerson {
-            askToSend()
             if recipient == .person {
                 fail("Nobody has this name and address, or they haven’t turned on letters. Check both.", in: .name)
             } else {
@@ -247,7 +251,7 @@ public final class LetterComposer {
         task = nil
         clearFailure()
         source = nil
-        isAskingToSend = false
+        hasAskedForPassword = false
         isAskingToDiscard = false
         recipient = .person
         name = ""
@@ -307,6 +311,9 @@ public final class LetterComposer {
         name = ""
         address = ""
         password = ""
+        hasAskedForPassword = false
+        // It can say their name.
+        clearFailure()
         if case .contact = recipient { recipient = .person }
     }
 
@@ -329,6 +336,8 @@ public final class LetterComposer {
     public func edit(_ newText: String, generation: Int) {
         guard source != nil, generation == self.generation, !newText.isIdentical(to: text) else { return }
         text = newText
+        // These are above the text, and don't move it.
+        if failure != nil, failedField == nil || failedField == .text { clearFailure() }
         if saveTimer == nil {
             saveTimer = scheduler.schedule(after: NotesModel.autosaveDeadline) { [weak self] in self?.save() }
         }
@@ -433,33 +442,21 @@ public final class LetterComposer {
 
     // MARK: Sending
 
-    /// Asks whom the letter goes to.
-    public func askToSend() {
-        guard source != nil, !isAskingToSend else { return }
-        clearFailure()
-        isAskingToSend = true
-    }
-
-    /// Goes back to the text. What was typed about the recipient stays, but not the password.
-    public func stopAskingToSend() {
-        guard isAskingToSend else { return }
-        isAskingToSend = false
-        password = ""
-        clearFailure()
-        guard task != nil else { return }
-        // Nothing is sent before the password is checked.
-        task?.cancel()
-        task = nil
-        takeInSyncedDraft()
-    }
-
-    /// Sends the letter as it is shown.
+    /// Sends the letter as it is shown, or says what is still missing. It can't be taken back.
     public func send() {
-        guard !isSending, source != nil, letters.hasAccount else { return }
+        guard !isSending, source != nil else { return }
         clearFailure()
-        guard hasText else { return fail("There’s nothing in this letter yet.") }
-        guard !letters.needsPassword || !password.isEmpty else {
-            return fail("Type your password.", in: .password)
+        guard letters.hasAccount else { return fail("You need an account to send letters.", in: .account) }
+        if recipient == .person {
+            if Self.isBlank(name) { return fail("Write the name of whoever gets the letter.", in: .name) }
+            if Self.isBlank(address) { return fail("Write their address too.", in: .address) }
+        }
+        guard hasText else { return fail("There’s nothing in this letter yet.", in: .text) }
+        if letters.needsPassword {
+            hasAskedForPassword = true
+            if password.isEmpty {
+                return fail("Letters are off on this Mac. Type the password of your account to turn them on and send the letter.", in: .password)
+            }
         }
         task = Task {
             do throws(LettersError) {
@@ -474,10 +471,29 @@ public final class LetterComposer {
         }
     }
 
+    /// Goes back to writing while the password is being checked. Nothing is sent before that. Returns
+    /// whether there was anything to stop.
+    @discardableResult
+    public func stopSending() -> Bool {
+        guard let task else { return false }
+        task.cancel()
+        self.task = nil
+        password = ""
+        takeInSyncedDraft()
+        return true
+    }
+
+    /// What Esc does: first it stops sending, then it closes the letter.
+    public func escape() {
+        if !stopSending() { leave() }
+    }
+
+    private static func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
+
     private func deliver() async throws(LettersError) {
         if letters.needsPassword {
             try await letters.unlock(password: password)
-            // The user has gone back to the text, or closed the letter.
+            // The user has gone back to writing, or closed the letter.
             if Task.isCancelled { return }
             password = ""
         }
@@ -526,7 +542,30 @@ public final class LetterComposer {
         }
     }
 
+    /// Whether that is a name the user has written to, and not only what someone calls themselves.
+    public var isRecipientNameConfirmed: Bool {
+        if recipient == .sender, case .reply(let letter) = source { return letter.isNameConfirmed }
+        let id: UUID? = switch recipient {
+        case .person: nil
+        case .contact(let id): id
+        case .sender: answers?.contact
+        }
+        return contacts.first { $0.id == id }?.isNameConfirmed ?? true
+    }
+
+    /// Takes the user's choice.
+    public func choose(_ recipient: Recipient) {
+        if self.recipient != recipient { self.recipient = recipient }
+        if [.recipient, .name, .address].contains(failedField) { clearFailure() }
+    }
+
     // MARK: Failures
+
+    /// The user has changed a field and left it, so what was wrong with it may not be any more.
+    /// Until then the failure stays, or the fields would move while they type.
+    public func didEdit(_ field: Field) {
+        if failedField == field { clearFailure() }
+    }
 
     private func show(_ error: LettersError) {
         let field: Field? = switch error {
