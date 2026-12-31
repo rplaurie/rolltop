@@ -53,6 +53,16 @@ fi
 source_url="$(scripts/source-url.sh)"
 source_link="${source_url:+ <a href=\"$source_url\">Source code</a>}"
 sed -e "s/{{version}}/$version/g" -e "s|{{source}}|$source_link|" server/index.template.html > "$public/index.html"
+# The app's icon is a list of PNG files in these and other sizes. Each has its type and length
+# before it, and its width at byte 16. Without macOS's `sips`, so that Linux can build this too.
 for size in 64 256 512; do
-  sips -s format png -z "$size" "$size" app/Resources/AppIcon.icns --out "$public/icon-$size.png" >/dev/null
+  size="$size" perl -0777 -ne '
+    for (my $at = 8; $at + 32 <= length; ) {
+      my ($length, $start, $width) = unpack "x$at x4 N a4 x12 N", $_;
+      if ($start eq "\x89PNG" && $width == $ENV{size}) { print substr $_, $at + 8, $length - 8; exit }
+      last if $length < 8;
+      $at += $length;
+    }
+    die "error: app/Resources/AppIcon.icns has no picture of $ENV{size} pixels.\n";
+  ' app/Resources/AppIcon.icns > "$public/icon-$size.png"
 done

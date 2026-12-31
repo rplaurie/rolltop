@@ -34,7 +34,7 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run deploy` | Verifies the signed, notarized downloads and deploys the Worker with them. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Raises the version, signs and notarizes the app and disk image, deploys them and commits the new version. See [Release an update by hand](#release-an-update-by-hand). With `--dry-run`, it skips notarization, leaves downloads out of the site, uploads and commits nothing, and puts the version back. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) scripts, of `bun run publish` and of the [disk image](#the-disk-image), then `swift build`, the tests of updates and `swift test` for the app. CI runs the same script. |
+| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) scripts, of `bun run publish` and of the [disk image](#the-disk-image), then `swift build`, the tests of updates and `swift test` for the app. With `linux` or `mac` after it, it runs only that part, as [CI](#releases) does. `scripts/test.sh linux` also runs on Linux. |
 | `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. |
 | `scripts/test-performance.sh` | Measures how long the app takes to answer in a vault with 5,000 notes, and fails if something takes longer than its limit. `scripts/test.sh` doesn't run it, because the times are right only on a Mac that isn't busy. [AGENTS.md](AGENTS.md) has the rules that keep the app fast. |
 | `scripts/test-updates.ts` | Runs only the tests of [updates](#updates), after a `swift build`: a small app without windows takes Rolltop's place and updates itself from a local feed, with a made-up key. |
@@ -248,7 +248,7 @@ If it says "Page not found" after signing in, the Worker's log in the dashboard 
 
 Each push to `main` that passes the tests becomes a new version, without a person. [`ci.yml`](.github/workflows/ci.yml) does that on GitHub, in this order:
 
-1. **test** runs `scripts/test.sh`. Pull requests stop here.
+1. **test** runs both parts of `scripts/test.sh` at the same time: `linux` on Linux, and `mac`, with the tests that need macOS, on a Mac. Everything after it waits for both. Pull requests stop here.
 2. **build** compiles the app from scratch while the tests run. It transfers the bundle in a ZIP made with `ditto`. Neither job receives signing secrets.
 3. **sign** runs only for a new release after both jobs succeed. It [signs and notarizes](#developer-id-and-notarization) the app and disk image, checks both downloads and makes their checksums.
 4. **release** verifies the downloads again on macOS, makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
@@ -261,6 +261,8 @@ Each push to `main` that passes the tests becomes a new version, without a perso
 **Text.** The titles of the commits are what users read in the update window, without those that `bun run publish` makes, followed by `app/Resources/release-notes.md`. Keep the note about the first signed update through the transition.
 
 **Tools.** `ci.yml` names the runner, Xcode and Rust that the app is built with. Keep them the same as on your Mac. The app needs the macOS 26 SDK.
+
+**Tests on a Mac or on Linux.** Each step in `scripts/test.sh` names its part, and the script stops if one doesn't, or if `ci.yml` leaves out a part. Put a step into `mac` only if it needs macOS: the app, its bundle, disk image and signature, the scripts that run on Macs, and the two crates `rolltop-client`, which asks macOS whether to trust a server, and `rolltop-vault`, which writes to the disk in macOS's own way. All other crates are tested on Linux.
 
 ### The disk image
 
