@@ -8,7 +8,8 @@ import Testing
         ("paper", Palette.paper), ("selection", Palette.selection), ("sidebar", Palette.sidebar), ("panel", Palette.panel),
     ]
 
-    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua])
+    /// Also with macOS's setting for more contrast.
+    @Test(arguments: [NSAppearance.Name.aqua, .darkAqua, .accessibilityHighContrastAqua, .accessibilityHighContrastDarkAqua])
     func textIsReadable(theme: NSAppearance.Name) throws {
         for (name, background) in Self.backgrounds + [("warning", Palette.warning)] {
             // 7:1 is WCAG AAA, 4.5:1 is AA.

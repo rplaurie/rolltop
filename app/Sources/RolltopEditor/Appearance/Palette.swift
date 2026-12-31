@@ -22,7 +22,7 @@ public enum Palette {
     public static let text = color("text", light: 0x2C2823, dark: 0xE6DFD3)
     /// Less important text: section titles, empty messages.
     public static let secondaryText = color("secondaryText", light: 0x655D51, dark: 0xA9A092)
-    /// Bullets and the numbers of a list. Dimmer than the text, but still readable.
+    /// Bullets, the numbers of a list, and small remarks. Dimmer than the text, but still readable.
     public static let syntax = color("syntax", light: 0x7A7061, dark: 0x918878)
     public static let link = color("link", light: 0x2B5F8C, dark: 0x92B9DE)
     /// The line under a link.
