@@ -255,10 +255,17 @@ import Testing
         letters.macDidWake()
         try await mac.wait { reads == before + 1 }
         mail.outboxError = .Stopped
+        // Without this, they would be open again after a few milliseconds.
+        let slow = SlowAnswer()
+        mac.keys.slowAnswer = slow
         let moved = Task { try await mac.app.useVaultKey(Data(repeating: 9, count: 32)) }
-        try await mac.wait { mac.app.vault == nil }
-        #expect(letters.waiting == [letter])
+        try await mac.wait { slow.isAwaited }
+        #expect(mac.app.vault == nil && letters.waiting == [letter])
+        // The look that has begun before ends while they are closed.
         release()
+        try await idle()
+        #expect(mac.app.vault == nil && letters.waiting == [letter])
+        slow.answer()
         _ = try await moved.value
         // The new notes show it at once.
         mac.app.notes?.selectSidebar(.sent)

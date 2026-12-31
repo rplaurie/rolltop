@@ -1,4 +1,5 @@
 import AppKit
+import Observation
 import PDFKit
 @testable import Rolltop
 import RolltopCore
@@ -172,12 +173,16 @@ import Testing
         try await mac.flow.account.signIn(name: "Ada", address: "address", password: "password")
         try await mac.flow.account.turnOnLock(password: "password")
         _ = try open("# Zebra\n\n" + String(repeating: "Words. ", count: 100_000))
-        // Locked while the pages are being made.
-        async let printing: Void = printer.print()
-        try await mac.wait { printer.isPrinting }
-        try mac.flow.account.lockNow()
-        await printing
-        #expect(!printer.isPrinting && !printer.canPrint)
+        // Locked while the pages are being made. Printing goes on only on the main thread, where
+        // the lock has its place in the line first.
+        withObservationTracking { _ = printer.isPrinting } onChange: { [mac, printer] in
+            Task { @MainActor in
+                #expect(printer.isPrinting)
+                try mac.flow.account.lockNow()
+            }
+        }
+        await printer.print()
+        #expect(mac.app.lockedName == "Ada" && !printer.isPrinting && !printer.canPrint)
         await printer.print()
     }
 
