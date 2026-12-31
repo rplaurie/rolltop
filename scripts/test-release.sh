@@ -153,18 +153,81 @@ git checkout --quiet main
 git clone --quiet --depth 1 "file://$FAKE_REMOTE" "$temp/shallow"
 contains "a shallow clone" "$(fails "$temp/shallow/scripts/release-version.sh")" "whole history"
 
-contains "migrations that nobody approved" "$(fails scripts/check-migrations.sh "")" "nothing was deployed"
-approved="$(git rev-parse HEAD:server/migrations)"
-scripts/check-migrations.sh "$approved"
-commit "Change something else"
-scripts/check-migrations.sh "$approved"
+# Compare against the last live version, even after later tags and unrelated commits.
+cat > "$temp/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+while [[ "$1" != -o ]]; do shift; done
+echo '<sparkle:version>0.1.0</sparkle:version>' > "$2"
+echo 200
+CURL
+chmod +x "$temp/bin/curl"
+live="$(scripts/check-version.sh 0.2.1 https://example.com/appcast.xml)"
+equal "version used to compare migrations" "$live" 0.1.0
+equal "first deploy" "$(scripts/check-migrations.sh "")" true
+equal "manual version without a tag" "$(scripts/check-migrations.sh 0.1.8)" true
+equal "same migrations" "$(scripts/check-migrations.sh 0.1.0)" false
+echo "notes" > server/migrations/README.md
+commit "Document the migrations"
+equal "only SQL counts" "$(scripts/check-migrations.sh 0.1.0)" false
 echo "create table b;" > server/migrations/0002.sql
 commit "Add a migration"
-contains "a new migration" "$(fails scripts/check-migrations.sh "$approved")" "--body $(git rev-parse HEAD:server/migrations)"
+git tag v0.2.1
+commit "Change something else"
+equal "the release with new SQL never went live" "$(scripts/check-migrations.sh "$live")" true
+equal "after a successful deploy" "$(scripts/check-migrations.sh 0.2.1)" false
 git rm --quiet server/migrations/0002.sql
+commit "Delete a migration"
+contains "a deleted migration" "$(fails scripts/check-migrations.sh 0.2.1)" "add a new migration"
 echo "create table c;" > server/migrations/0001.sql
 commit "Edit a migration"
-fails scripts/check-migrations.sh "$approved" >/dev/null
+contains "an edited migration" "$(fails scripts/check-migrations.sh 0.1.0)" "add a new migration"
+
+# Stand in for D1. This must never use a real database or Cloudflare credentials.
+cat > server/cloudflare.config.ts <<'TS'
+export default { worker: { env: { DB: { id: "test-database" } } } };
+TS
+cat > "$temp/bin/bunx" <<'CF'
+#!/usr/bin/env bash
+set -euo pipefail
+[[ "$1 $2 $3 $5" == "cf d1 migrations test-database" && -d migrations ]]
+echo "$4" >> "$D1/log"
+case "$4" in
+  list)
+    [[ ! -f "$D1/offline" ]] || exit 1
+    if [[ -f "$D1/invalid" ]]; then echo '{}'; exit; fi
+    if [[ -f "$D1/pending" ]]; then echo '[{"Name":"0002.sql"}]'; else echo '[]'; fi ;;
+  apply)
+    [[ ! -f "$D1/fail" ]] || exit 1
+    if [[ ! -f "$D1/incomplete" ]]; then rm "$D1/pending"; fi ;;
+  *) exit 2 ;;
+esac
+CF
+chmod +x "$temp/bin/bunx"
+(
+  export D1="$temp" CLOUDFLARE_ACCOUNT_ID=test CLOUDFLARE_API_TOKEN=test
+  CLOUDFLARE_API_TOKEN="" fails scripts/apply-migrations.sh >/dev/null
+  [[ ! -e "$D1/log" ]] || fail "contacted D1 without a token"
+  touch "$D1/offline"
+  fails scripts/apply-migrations.sh >/dev/null
+  equal "failed to list migrations" "$(cat "$D1/log")" list
+  rm "$D1/offline"
+  touch "$D1/invalid"
+  fails scripts/apply-migrations.sh >/dev/null
+  equal "unexpected response stops before apply" "$(cat "$D1/log")" $'list\nlist'
+  rm "$D1/invalid"
+  touch "$D1/pending" "$D1/fail"
+  fails scripts/apply-migrations.sh >/dev/null
+  rm "$D1/fail"
+  touch "$D1/incomplete"
+  contains "incomplete application" "$(fails scripts/apply-migrations.sh)" "still has unapplied migrations"
+  rm "$D1/incomplete"
+  : > "$D1/log"
+  scripts/apply-migrations.sh
+  equal "apply and verify" "$(cat "$D1/log")" $'list\napply\nlist'
+  : > "$D1/log"
+  scripts/apply-migrations.sh >/dev/null
+  equal "retry after successful migration" "$(cat "$D1/log")" list
+)
 
 # The download page. There is no key for updates here, so no feed is needed.
 version="$(scripts/app-version.sh)"

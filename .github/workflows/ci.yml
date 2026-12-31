@@ -224,12 +224,6 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Check that the live database has the migrations
-        if: steps.setup.outputs.ready == 'true'
-        env:
-          APPROVED: ${{ vars.MIGRATIONS_APPLIED }}
-        run: scripts/check-migrations.sh "$APPROVED"
-
       - name: Install Rust
         if: steps.setup.outputs.ready == 'true'
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
@@ -247,6 +241,7 @@ jobs:
           no-cache: true
 
       - name: Get the released app
+        id: app
         if: steps.setup.outputs.ready == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
@@ -257,7 +252,9 @@ jobs:
           [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           # Stops an old run that is started again from replacing a newer version. The same
           # version is fine: then this run finishes what an earlier one didn't.
-          ROLLTOP_SAME_VERSION=1 scripts/check-version.sh "$VERSION" https://rolltop.dev/download/appcast.xml
+          published="$(ROLLTOP_SAME_VERSION=1 scripts/check-version.sh "$VERSION" https://rolltop.dev/download/appcast.xml)"
+          migrate="$(scripts/check-migrations.sh "$published")"
+          echo "migrate=$migrate" >> "$GITHUB_OUTPUT"
           scripts/release-notes.sh "$VERSION" > build/release-notes.md
 
       # Only gets Sparkle's tools, at the checksum in Package.swift.
@@ -282,6 +279,13 @@ jobs:
           cd server
           bun install --frozen-lockfile
           bunx cf build
+
+      - name: Apply pending D1 migrations
+        if: steps.app.outputs.migrate == 'true'
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: scripts/apply-migrations.sh
 
       - name: Deploy
         if: steps.setup.outputs.ready == 'true'

@@ -110,7 +110,7 @@ For the first deploy, use the Cloudflare account that has the `rolltop.dev` zone
 
 Later deploys happen with each [release](#releases), once publishing is set up. Until then, they need only `bun run publish`, which [also raises the version](#release-an-update-by-hand). `bun run deploy` is enough if the app hasn't changed. It never raises the version, and it can't tell when the packaged app is older than the code.
 
-Whenever `server/migrations/` has new `.sql` files, apply them before deploying: in `server/`, run `bunx cf d1 migrations apply <uuid>`, which changes the live database. `bunx cf d1 migrations list <uuid>` shows those that haven't been applied. A release [waits for that](#migrations).
+GitHub [applies new migrations automatically](#migrations). For a manual deploy, run `bunx cf d1 migrations list <uuid>` in `server/` and apply any pending files with `bunx cf d1 migrations apply <uuid>` before deploying. These commands use the live database unless you pass `--local`.
 
 ### How much the server stores
 
@@ -207,7 +207,7 @@ This is about the page. Whoever can query the database itself, which takes acces
 
 [Cloudflare Access](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/) asks admins to sign in. The Worker checks that itself with each request, by the signature of the token that Access adds, so a mistake in these settings can hide the page but not open it. Cloudflare sometimes renames its menus.
 
-1. Apply the migrations, if `0006_letter_counts.sql` isn't applied yet. If [publishing](#set-up-publishing) is set up, also [approve them](#migrations):
+1. GitHub [applies migrations](#migrations) during publication. If you deploy by hand and still need `0006_letter_counts.sql`, run this from the repository root.
 
    ```sh
    (cd server && bunx cf d1 migrations apply <uuid>)
@@ -252,7 +252,7 @@ Each push to `main` that passes the tests becomes a new version, without a perso
 2. **build** compiles the app from scratch while the tests run. It transfers the bundle in a ZIP made with `ditto`. Neither job receives signing secrets.
 3. **sign** runs only for a new release after both jobs succeed. It [signs and notarizes](#developer-id-and-notarization) the app and disk image, checks both downloads and makes their checksums.
 4. **release** makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
-5. **publish** puts those same files on the download page, offers the zip to installed apps and deploys the Worker. It is skipped, with a message, until it is [set up](#set-up-publishing).
+5. **publish** builds the Worker and download page with those same files, [applies new D1 migrations](#migrations), then deploys the Worker and offers the zip to installed apps. It is skipped, with a message, until it is [set up](#set-up-publishing).
 
 **Versions.** The next version is the last tag's with the last number raised, such as `v0.1.4` after `v0.1.3`. The workflow never commits it: `main` keeps the version in `core/Cargo.toml`, which only says how low the next one may be. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
 
@@ -291,9 +291,9 @@ Do this once, after the [first deploy](#deploy-the-worker) and after [making the
 
 1. On GitHub, open Settings > Environments and create `release`, or open it if a push has made it already. Under "Deployment branches and tags", choose "Selected branches and tags" and add only the branch `main`. Do this before adding a secret.
 
-2. On Cloudflare, create an API token that has the Workers role Editor for only the Worker `rolltop`, and no other permission. That is enough because the first deploy has attached the domain already. Only a deploy that changes the Worker's domain also needs Zone > Workers Routes > Write, for the zones of the old and the new one. Do that deploy from your Mac instead.
+2. Use one Cloudflare API token for deployment and migrations. Give it the Workers Editor role for the `rolltop` Worker and [D1 Write](https://developers.cloudflare.com/api/d1/methods/query/) for the account that owns the database. If you change the Worker's domain, deploy from your Mac with Zone > Workers Routes > Write for the old and new zones.
 
-3. Add the secrets. `gh` asks for each value, so none ends up in your shell's history:
+3. Add the secrets. `gh` prompts for each value without putting it in your shell history.
 
    ```sh
    gh secret set CLOUDFLARE_API_TOKEN --env release
@@ -303,29 +303,15 @@ Do this once, after the [first deploy](#deploy-the-worker) and after [making the
 
    `SPARKLE_PRIVATE_KEY` is the private key that you saved in your password manager.
 
-4. Say that the live database has the migrations, as described below.
-
 From then on, don't use `bun run publish` or `bun run deploy`. They would replace the released version with the one from your Mac.
 
 ### Migrations
 
-A deploy must not go live before the migrations it needs. So **publish** fails unless someone has approved exactly the files in `server/migrations/`. After adding a migration:
+Add a numbered SQL file to `server/migrations/` and push it with the Worker change. D1 records migrations by filename, so keep existing files unchanged. The current Worker must keep working after the migration, even if the new deployment fails. Add new tables or columns before relying on them.
 
-1. Write it so that the Worker that is live now keeps working with it, for example by only adding tables and columns. It is applied first, and the new Worker comes minutes later.
+The **publish** job compares the SQL files with the Git tag for the version served by the live update feed. If they match, it skips D1. If new files were added, or the feed or tag is unavailable, it checks the configured database for pending migrations after the build. It applies only pending files and verifies that none remain before deploying. Editing or removing a migration from the live tag stops publication.
 
-2. Apply it to the live database, in `server/`:
-
-   ```sh
-   bunx cf d1 migrations apply <uuid>
-   ```
-
-3. Approve it. This saves the hash of the folder as it was last committed:
-
-   ```sh
-   gh variable set MIGRATIONS_APPLIED --env release --body "$(git rev-parse HEAD:server/migrations)"
-   ```
-
-Do that before pushing, or afterwards and then choose "Re-run failed jobs". Until then, the new version is on GitHub, but users don't get it.
+If a migration fails, the old Worker stays live. Fix the cause and retry publication. D1 skips files it already applied, including when the migrations succeeded but deployment failed. No manual approval or GitHub variable update is needed.
 
 ## Updates
 

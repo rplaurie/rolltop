@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Usage: scripts/check-version.sh <version> <address of the update feed>
 #
+# Prints the published version, if known, so CI can compare migrations with that release.
 # Fails unless the version is higher than the one in the published feed. Nobody who has
 # that one would get the update otherwise. To package the published version again anyway,
 # for example because its zip is gone, use: ROLLTOP_SAME_VERSION=1 scripts/package-app.sh
@@ -21,3 +22,4 @@ elif ! is_higher "$version" "$published"; then
   echo "To deploy the Worker with the app that was last packaged, use: bun run deploy" >&2
   exit 1
 fi
+echo "$published"
