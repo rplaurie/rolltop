@@ -10,8 +10,6 @@ use super::{Numbers, Totals};
 
 /// What the page adds to `public/style.css`.
 pub const STYLE: &str = "
-:root { --line: #ddd5c5; }
-@media (prefers-color-scheme: dark) { :root { --line: #403c36; } }
 main { max-width: 42rem; }
 section h2 { font-size: 1.25rem; line-height: 1.3; }
 section p { margin-top: 0.4rem; }

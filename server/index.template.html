@@ -4,18 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Rolltop</title>
-  <meta name="description" content="An app for writing notes, stored encrypted on your Mac.">
+  <meta name="description" content="Simple, secure, shareable notes written on a desktop.">
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#fbf8f1" media="(prefers-color-scheme: light)">
   <meta name="theme-color" content="#211f1c" media="(prefers-color-scheme: dark)">
   <link rel="canonical" href="https://rolltop.dev/">
   <link rel="icon" type="image/png" sizes="64x64" href="/icon-64.png">
   <link rel="preload" href="/fonts/SourceSerif4-Regular.ttf.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/SourceSerif4-Bold.ttf.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="/style.css">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://rolltop.dev/">
   <meta property="og:title" content="Rolltop">
-  <meta property="og:description" content="An app for writing notes, stored encrypted on your Mac.">
+  <meta property="og:description" content="Simple, secure, shareable notes written on a desktop.">
   <meta property="og:image" content="https://rolltop.dev/icon-512.png">
   <meta property="og:image:width" content="512">
   <meta property="og:image:height" content="512">
@@ -23,22 +24,61 @@
   <meta name="twitter:card" content="summary">
 </head>
 <body>
-  <main>
-    <img class="icon" src="/icon-256.png" width="128" height="128" alt="">
-    <h1>Rolltop</h1>
-    <p>An app for writing notes, stored encrypted on your Mac.</p>
-    <p><a class="button" href="/download/Rolltop-{{version}}.dmg">Download Rolltop</a></p>
-    <p class="small">Version {{version}}. Apple silicon, macOS 15 or later.</p>
-    <p class="small">Free software under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPL-3.0 licence</a>.{{source}}</p>
-    <p class="small"><a href="/pricing">Account pricing</a></p>
+  <header class="masthead">
+    <a class="name" href="/" aria-current="page">Rolltop</a>
+    <nav><a href="/pricing">Pricing</a></nav>
+  </header>
+  <main class="page">
+    <div class="hero">
+      <div>
+        <h1>Simple, secure, shareable notes written on a desktop.</h1>
+        <p><a class="button" href="/download/Rolltop-{{version}}.dmg">Download Rolltop</a></p>
+        <p class="small">Version {{version}}. Apple silicon, macOS 15 or later. <a href="#installing">How to install it</a></p>
+      </div>
+      <img src="/icon-512.png" width="288" height="288" alt="">
+    </div>
 
-    <section class="small">
-      <h2>Installing it</h2>
-      <ol>
-        <li>Open the file you downloaded. In the window that appears, drag Rolltop onto the Applications folder. It can only update itself from there.</li>
-        <li>Eject the disk “Rolltop”: click the button next to its name in the Finder sidebar.</li>
-      </ol>
-    </section>
+    <div class="principles">
+      <section>
+        <h2>Rolltop is for writing real, human communication</h2>
+        <p>It’s supposed to be much closer to snail mail than email. It’s not about instantaneous mass communication, it’s not about efficient transfer of information, it’s about sitting down and putting together some deeply personal thoughts and sharing them with yourself, or with one other person at a time.</p>
+      </section>
+      <section>
+        <h2>Rolltop is for words</h2>
+        <p>There are so many places to share images, and images have a way of dominating words.</p>
+      </section>
+      <section>
+        <h2>Rolltop isn’t for mass communication</h2>
+        <div>
+          <p>Letters are between two people. It might support group letters in the future, but they’ll probably be limited to a handful of people, at most.</p>
+          <p>If you want to send out mass communications, email is great! Rolltop implements strict rate limits such that it is utterly unsuitable for anything other than people writing letters to one another.</p>
+        </div>
+      </section>
+      <section>
+        <h2>Rolltop is secure</h2>
+        <div>
+          <p>Rolltop was architected from the ground up to be secure. It’s a place where you can store your most personal thoughts, and nobody else can read them unless you choose. Rolltop implements the latest post-quantum end-to-end encryption algorithms to ensure that your thoughts are secure, now and in the future.</p>
+          <p>Also, Rolltop will always make it easy for you to quickly and easily get all of your data out and take it anywhere you want.</p>
+        </div>
+      </section>
+      <section>
+        <h2>Rolltop isn’t about profit</h2>
+        <div>
+          <p>Rolltop will never have ads, and won’t maintain personal user information, with one exception. If Rolltop scales to more than a thousand users, it will start to have a small (<a href="/pricing">probably $10/year</a>) subscription fee.</p>
+          <p>This serves two purposes. First, it will ensure the longevity of the service and cover infrastructure costs (“if you’re not paying for it, you’re the product”). Second, it will serve as a fraud and spam prevention measure.</p>
+        </div>
+      </section>
+      <section id="installing">
+        <h2>Installing it</h2>
+        <ol>
+          <li>Open the file you downloaded. In the window that appears, drag Rolltop onto the Applications folder. It can only update itself from there.</li>
+          <li>Eject the disk “Rolltop”: click the button next to its name in the Finder sidebar.</li>
+        </ol>
+      </section>
+    </div>
   </main>
+  <footer class="small">
+    <p>Free software under the <a href="https://www.gnu.org/licenses/agpl-3.0.html">AGPL-3.0 licence</a>.{{source}}</p>
+  </footer>
 </body>
 </html>

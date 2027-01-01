@@ -10,21 +10,55 @@
   <link rel="stylesheet" href="/style.css">
 </head>
 <body>
-  <main class="pricing">
-    <a href="/">Rolltop</a>
+  <header class="masthead">
+    <a class="name" href="/">Rolltop</a>
+    <nav><a href="/pricing" aria-current="page">Pricing</a></nav>
+  </header>
+  <main class="page">
     <h1>Planned account pricing</h1>
-    <p>The first 1,000 accounts will be free. After that, each annual plan will let you send up to 100 messages a day.</p>
-    <dl>
-      <dt>$10/year</dt>
-      <dd>100 MB of storage</dd>
-      <dt>$20/year</dt>
-      <dd>1 GB of storage</dd>
-      <dt>$50/year</dt>
-      <dd>1 GB of storage and a thank-you note</dd>
-      <dt>$100/year</dt>
-      <dd>1 GB of storage, a thank-you note and the developers’ undying gratitude</dd>
-    </dl>
-    <p>How much fits in 100 MB? About 50,000 notes if each averages 2 KB including encryption and metadata. Saved letters and folders share that space.</p>
+    <p>The first 1,000 accounts will be free. After that, there will be four annual plans.</p>
+    <table class="plans">
+      <thead>
+        <tr>
+          <td></td>
+          <th scope="col"><span class="price">$10</span> per year</th>
+          <th scope="col"><span class="price">$20</span> per year</th>
+          <th scope="col"><span class="price">$50</span> per year</th>
+          <th scope="col"><span class="price">$100</span> per year</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr>
+          <th scope="row">Storage</th>
+          <td>100 MB</td>
+          <td>1 GB</td>
+          <td>1 GB</td>
+          <td>1 GB</td>
+        </tr>
+        <tr>
+          <th scope="row">Letters a day</th>
+          <td>100</td>
+          <td>100</td>
+          <td>100</td>
+          <td>100</td>
+        </tr>
+        <tr>
+          <th scope="row">A thank-you note</th>
+          <td><span aria-hidden="true">–</span><span class="spoken">Not included</span></td>
+          <td><span aria-hidden="true">–</span><span class="spoken">Not included</span></td>
+          <td><span aria-hidden="true">✓</span><span class="spoken">Included</span></td>
+          <td><span aria-hidden="true">✓</span><span class="spoken">Included</span></td>
+        </tr>
+        <tr>
+          <th scope="row">The developers’ undying gratitude</th>
+          <td><span aria-hidden="true">–</span><span class="spoken">Not included</span></td>
+          <td><span aria-hidden="true">–</span><span class="spoken">Not included</span></td>
+          <td><span aria-hidden="true">–</span><span class="spoken">Not included</span></td>
+          <td><span aria-hidden="true">✓</span><span class="spoken">Included</span></td>
+        </tr>
+      </tbody>
+    </table>
+    <p class="small">How much fits in 100 MB? About 50,000 notes if each averages 2 KB including encryption and metadata. Saved letters and folders share that space.</p>
   </main>
 </body>
 </html>

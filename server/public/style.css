@@ -1,5 +1,5 @@
-/* The page is set like a note in the app. The colours are Palette's and the type
-   sizes are EditorStyle's, both in app/Sources/RolltopEditor. */
+/* The colours are those of the app, from Palette in app/Sources/RolltopEditor. The page for
+   admins uses this file too, and adds to it in server/src/admin/page.rs. */
 
 @font-face {
   font-family: "Source Serif 4";
@@ -20,7 +20,7 @@
   --paper: #fbf8f1;
   --text: #2c2823;
   --secondary-text: #655d51;
-  --syntax: #7a7061;
+  --line: #ddd5c5;
   --link: #2b5f8c;
 }
 
@@ -29,7 +29,7 @@
     --paper: #211f1c;
     --text: #e6dfd3;
     --secondary-text: #a9a092;
-    --syntax: #918878;
+    --line: #403b35;
     --link: #92b9de;
   }
 }
@@ -52,23 +52,10 @@ main {
   padding: clamp(2.5rem, 14vh, 8rem) 1.5rem 3rem;
 }
 
-.icon {
-  display: block;
-  /* The icon file has a clear margin around the artwork. This lines the artwork
-     up with the text. */
-  margin: 0 0 1rem -13px;
-}
-
 h1 {
   font-size: 1.8rem;
   line-height: 1.3;
   margin-bottom: 0.5rem;
-}
-
-/* The mark the editor shows before a note's title, hidden from screen readers. */
-h1::before {
-  content: "# " / "";
-  color: var(--syntax);
 }
 
 a {
@@ -115,23 +102,188 @@ section h2 {
   font-size: 1rem;
 }
 
-section ol {
-  margin-top: 0.5rem;
+/* The public pages: a masthead, and a wide column that lines up with it. */
+
+.masthead,
+.page,
+footer {
+  max-width: 64rem;
+  margin: 0 auto;
+  padding: 1.5rem;
+}
+
+.masthead {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.masthead a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.masthead a:hover,
+.masthead nav [aria-current] {
+  text-decoration: underline;
+  text-underline-offset: 0.25em;
+}
+
+.name {
+  font-size: 1.375rem;
+  font-weight: 700;
+}
+
+.page {
+  padding-top: clamp(2rem, 8vh, 5rem);
+  padding-bottom: 4rem;
+}
+
+.page h1 {
+  font-size: clamp(2.125rem, 5.5vw, 3.5rem);
+  line-height: 1.12;
+  letter-spacing: -0.015em;
+  margin-bottom: 1rem;
+  text-wrap: balance;
+}
+
+.hero {
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: center;
+  gap: 3rem;
+}
+
+.hero img {
+  /* The icon file has a clear margin around the artwork. This lines the artwork up with
+     the edge of the page. */
+  margin-right: -29px;
+}
+
+.principles {
+  margin-top: clamp(3.5rem, 12vh, 7rem);
+}
+
+.principles section {
+  display: grid;
+  grid-template-columns: 19rem minmax(0, 38rem);
+  justify-content: space-between;
+  gap: 0.75rem 3rem;
+  margin: 0;
+  padding: 2.25rem 0;
+  border-top: 1px solid var(--line);
+}
+
+.principles h2 {
+  font-size: 1.5rem;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+
+.principles p + p,
+.principles li + li {
+  margin-top: 0.9rem;
+}
+
+.principles ol {
   padding-left: 1.4rem;
 }
 
-section li {
-  margin-top: 0.4rem;
+footer {
+  padding-bottom: 3rem;
 }
 
-.pricing dl {
-  display: grid;
-  grid-template-columns: max-content 1fr;
-  gap: 0.4rem 1.25rem;
-  margin: 1rem 0;
+.plans {
+  width: 100%;
+  margin: 2.5rem 0 1.5rem;
+  border-collapse: collapse;
+  table-layout: fixed;
 }
 
-.pricing dt {
+.plans th,
+.plans td {
+  padding: 0.9rem 0.5rem;
+  border-bottom: 1px solid var(--line);
+  text-align: center;
+}
+
+.plans thead th {
+  color: var(--secondary-text);
+  font-size: 1rem;
+  font-weight: 400;
+  line-height: 1.3;
+}
+
+.plans thead th,
+.plans thead td {
+  border-bottom-color: var(--secondary-text);
+}
+
+.plans .price {
+  display: block;
   color: var(--text);
+  font-size: 2rem;
   font-weight: 700;
+}
+
+.plans tbody th {
+  padding-left: 0;
+  font-weight: 400;
+  line-height: 1.35;
+  text-align: left;
+}
+
+.plans tr > :first-child {
+  width: 32%;
+}
+
+/* Only for screen readers. */
+.spoken {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 48rem) {
+  .page {
+    padding-top: 1.5rem;
+  }
+
+  .hero {
+    grid-template-columns: 1fr;
+    gap: 1.5rem;
+  }
+
+  .hero img {
+    order: -1;
+    width: 128px;
+    height: 128px;
+    margin: 0 0 0 -13px;
+  }
+
+  .principles section {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@media (max-width: 34rem) {
+  .plans {
+    font-size: 1rem;
+  }
+
+  .plans th,
+  .plans td {
+    padding-inline: 0.2rem;
+  }
+
+  .plans thead th {
+    font-size: 0.875rem;
+  }
+
+  .plans .price {
+    font-size: 1.375rem;
+  }
 }
