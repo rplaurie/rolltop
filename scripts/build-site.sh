@@ -6,7 +6,8 @@
 #
 # Fails if build/Rolltop-<version>.dmg or .zip is missing, so a deploy can't publish a dead
 # download link. If there is a public key for updates, it also fails if installed apps
-# wouldn't accept build/appcast.xml and the zip. For local runs and tests,
+# wouldn't accept build/appcast.xml and the zip. It always checks that Apple has accepted both
+# downloads: scripts/check-downloads.sh says how, on a Mac and on Linux. For local runs and tests,
 # ROLLTOP_WITHOUT_DOWNLOAD=1 omits the downloads even if local builds exist.
 set -euo pipefail
 
@@ -34,7 +35,7 @@ elif ((${#missing[@]} == 0)); then
   staging="$(mktemp -d "$root/server/.download.XXXXXX")"
   trap 'rm -rf "$staging"' EXIT
   cp "$dmg" "$zip" "$staging/"
-  scripts/verify-downloads.sh "$version" "$staging"
+  scripts/check-downloads.sh "$version" "$staging"
   if [[ -n "$update_key" ]]; then
     cp "$feed" "$staging/"
     scripts/check-update.ts "$update_key" "$version" "$staging/${zip##*/}" "$staging/appcast.xml"

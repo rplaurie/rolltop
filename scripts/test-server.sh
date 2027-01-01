@@ -8,8 +8,10 @@
 # same time and nothing is left behind. It never contacts Cloudflare: the database has a
 # made-up id, whatever cloudflare.config.ts says.
 #
+# The app's own tests, `swift test`, use only some of the servers, so only those start for them.
+#
 # It tests the Worker that is in server/build. Build that first, for example with
-# `bun run deploy --dry-run`; scripts/test.sh does.
+# `bun run deploy --dry-run`; `scripts/test.sh worker` does.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,7 +19,7 @@ server="$root/server"
 export CF_SEND_TELEMETRY=false
 
 if [[ ! -f "$server/build/index.js" || ! -d "$server/node_modules" ]]; then
-  echo "error: server/build or server/node_modules is missing. Run scripts/test.sh, which makes both." >&2
+  echo "error: server/build or server/node_modules is missing. Run scripts/test.sh worker, which makes both." >&2
   exit 1
 fi
 
@@ -99,12 +101,14 @@ start_server() {
   # Not `bunx`, which doesn't pass signals on.
   node node_modules/.bin/cf dev --port 0 --inspector-port 0 > "$temp/$1.log" 2>&1 &
   pids+=($!)
+  echo "$!" > "$temp/$1.pid"
   cd "$root"
 }
 
 # Prints the server's address once it answers.
 address_of() {
-  local log="$temp/$1.log" pid="$2" url
+  local log="$temp/$1.log" pid url
+  pid="$(cat "$temp/$1.pid")"
   for _ in $(seq 1 300); do
     url="$(sed -n 's/.*Ready on \(http:[^ ]*\).*/\1/p' "$log" | head -n 1)"
     if [[ -n "$url" ]] && curl -fs -o /dev/null "$url/health"; then
@@ -119,19 +123,9 @@ address_of() {
   return 1
 }
 
-# A stand-in for the Access team.
-bun "$server/tests/access-team.ts" > "$temp/access-team.log" 2>&1 &
-pids+=($!)
-for _ in $(seq 1 100); do
-  team="$(sed -n 's/^Ready on //p' "$temp/access-team.log")"
-  [[ -z "$team" ]] || break
-  sleep 0.1
-done
-if [[ -z "$team" ]]; then
-  echo "error: the stand-in for Cloudflare Access didn't start:" >&2
-  cat "$temp/access-team.log" >&2
-  exit 1
-fi
+# `swift test` needs only the two servers that always start.
+everything=1
+[[ "${1:-}" != swift ]] || everything=""
 
 make_project full
 make_project without-secrets
@@ -142,34 +136,50 @@ cargo run --quiet --manifest-path "$server/Cargo.toml" --locked --example new-se
   exit 1
 }
 
-# For the tests that start and stop a server of their own.
-make_project restarts
-cp "$temp/full/.dev.vars" "$temp/restarts/"
-mkdir -p "$temp/restarts/.cloudflare/state/v3"
-cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/restarts/.cloudflare/state/v3/"
+if [[ -n "$everything" ]]; then
+  # A stand-in for the Access team.
+  bun "$server/tests/access-team.ts" > "$temp/access-team.log" 2>&1 &
+  pids+=($!)
+  for _ in $(seq 1 100); do
+    team="$(sed -n 's/^Ready on //p' "$temp/access-team.log")"
+    [[ -z "$team" ]] || break
+    sleep 0.1
+  done
+  if [[ -z "$team" ]]; then
+    echo "error: the stand-in for Cloudflare Access didn't start:" >&2
+    cat "$temp/access-team.log" >&2
+    exit 1
+  fi
 
-# For the tests of a server that is almost full, and of /admin.
-make_project small 4000000 "$team"
-cp "$temp/full/.dev.vars" "$temp/small/"
-mkdir -p "$temp/small/.cloudflare/state/v3"
-cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/small/.cloudflare/state/v3/"
+  # For the tests that start and stop a server of their own.
+  make_project restarts
+  # For the tests of a server that is almost full, and of /admin.
+  make_project small 4000000 "$team"
+  for project in restarts small; do
+    cp "$temp/full/.dev.vars" "$temp/$project/"
+    mkdir -p "$temp/$project/.cloudflare/state/v3"
+    cp -R "$temp/full/.cloudflare/state/v3/d1" "$temp/$project/.cloudflare/state/v3/"
+  done
+fi
 
 start_server full
 start_server without-secrets
-start_server small
-url="$(address_of full "${pids[1]}")"
-url_without_secrets="$(address_of without-secrets "${pids[2]}")"
-url_small="$(address_of small "${pids[3]}")"
+[[ -z "$everything" ]] || start_server small
+url="$(address_of full)"
+url_without_secrets="$(address_of without-secrets)"
 
 export ROLLTOP_TEST_SERVER="$url"
 export ROLLTOP_TEST_SERVER_WITHOUT_SECRETS="$url_without_secrets"
-export ROLLTOP_TEST_SMALL_SERVER="$url_small"
-export ROLLTOP_TEST_ACCESS_TEAM="$team"
-export ROLLTOP_TEST_DATABASE="$database"
-export ROLLTOP_TEST_PROJECT="$temp/restarts"
-export ROLLTOP_TEST_LOG="$temp/full.log"
-# Everything that the server at ROLLTOP_TEST_SERVER stores.
-export ROLLTOP_TEST_STORAGE="$temp/full/.cloudflare/state"
+if [[ -n "$everything" ]]; then
+  url_small="$(address_of small)"
+  export ROLLTOP_TEST_SMALL_SERVER="$url_small"
+  export ROLLTOP_TEST_ACCESS_TEAM="$team"
+  export ROLLTOP_TEST_DATABASE="$database"
+  export ROLLTOP_TEST_PROJECT="$temp/restarts"
+  export ROLLTOP_TEST_LOG="$temp/full.log"
+  # Everything that the server at ROLLTOP_TEST_SERVER stores.
+  export ROLLTOP_TEST_STORAGE="$temp/full/.cloudflare/state"
+fi
 run_tests() {
   if (($#)); then
     "$@"

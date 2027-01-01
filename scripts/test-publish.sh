@@ -2,6 +2,8 @@
 # Tests scripts/publish.sh in a temporary repository. Stand-ins take the places of curl, bun
 # and scripts/package-app.sh, so nothing is downloaded, packaged or deployed. The version is
 # raised for real, by scripts/set-version.sh. That is also tested with this project's own crates.
+#
+# With --short, runs only the first tests: a success, interruptions and raising the version.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -127,6 +129,62 @@ equal "$what: other changes stay" "$(git status --porcelain)" " M notes.txt${nl}
 publish
 committed 0.1.4
 
+for step in package deploy; do
+  begin "an interrupted $step"
+  echo wait > "$FAKE/$step"
+  interrupt
+  [[ "$status" != 0 ]] || fail "$what: it succeeded"
+  said "The version is 0.1.2 again"
+  unchanged
+done
+
+begin "a package that ends well in spite of an interruption"
+echo finish > "$FAKE/package"
+interrupt
+equal "$what: the status" "$status" 130
+steps "package --notarize rolltop at 0.1.3"
+unchanged
+
+begin "a deploy that ends well in spite of an interruption"
+echo finish > "$FAKE/deploy"
+interrupt
+equal "$what: the status" "$status" 0
+committed 0.1.3
+
+# This project's crates, without their code. Raising the version may change nothing but that,
+# such as the version of a dependency. It gets by without the network and what Cargo has
+# downloaded; the check after it needs the latter.
+what="this project's crates"
+mkdir "$temp/project"
+cp -R "$root/scripts" "$temp/project"
+(cd "$root" && printf '%s\n' core/Cargo.lock server/Cargo.lock core/Cargo.toml core/*/Cargo.toml server/Cargo.toml) > "$temp/manifests"
+while read -r file; do
+  mkdir -p "$temp/project/$(dirname "$file")/src"
+  touch "$temp/project/$(dirname "$file")/src/lib.rs"
+  cp "$root/$file" "$temp/project/$file"
+done < "$temp/manifests"
+cd "$temp/project"
+old="$(scripts/app-version.sh)"
+CARGO_HOME="$temp/no-crates" CARGO_NET_OFFLINE=true scripts/set-version.sh 999.0.0 >/dev/null
+while read -r file; do
+  case "$file" in
+    core/Cargo.toml | */Cargo.lock) expected="< version = \"$old\"${nl}> version = \"999.0.0\"" ;;
+    *) expected="" ;;
+  esac
+  equal "$what: the changes in $file" "$(diff "$root/$file" "$file" | grep '^[<>]' | sort -u)" "$expected"
+done < "$temp/manifests"
+for folder in core server; do
+  cargo update --quiet --workspace --locked --offline --manifest-path "$folder/Cargo.toml" ||
+    fail "$what: Cargo wants another $folder/Cargo.lock"
+done
+cd "$temp/repository"
+
+# What is above differs the most between macOS's old bash and tools and others.
+if [[ "${1:-}" == --short ]]; then
+  echo "ok      publishing by hand, in short"
+  exit
+fi
+
 begin "only the packager gets signing options"
 publish --sign --dry-run
 steps "package --sign at 0.1.3${nl}deploy --dry-run at 0.1.3"
@@ -223,28 +281,6 @@ publish_fails
 steps ""
 unchanged " M scripts/set-version.sh"
 
-for step in package deploy; do
-  begin "an interrupted $step"
-  echo wait > "$FAKE/$step"
-  interrupt
-  [[ "$status" != 0 ]] || fail "$what: it succeeded"
-  said "The version is 0.1.2 again"
-  unchanged
-done
-
-begin "a package that ends well in spite of an interruption"
-echo finish > "$FAKE/package"
-interrupt
-equal "$what: the status" "$status" 130
-steps "package --notarize rolltop at 0.1.3"
-unchanged
-
-begin "a deploy that ends well in spite of an interruption"
-echo finish > "$FAKE/deploy"
-interrupt
-equal "$what: the status" "$status" 0
-committed 0.1.3
-
 begin "a dry run"
 publish --dry-run
 said "dry run"
@@ -295,34 +331,6 @@ said "git commit -m 'Release 0.1.3' -- core/Cargo.toml core/Cargo.lock server/Ca
 equal "$what: the changes" "$(git status --porcelain)" " M core/Cargo.lock${nl} M core/Cargo.toml${nl} M server/Cargo.lock"
 equal "$what: the version" "$(scripts/app-version.sh)" 0.1.3
 rm .git/hooks/pre-commit
-
-# This project's crates, without their code. Raising the version may change nothing but that,
-# such as the version of a dependency. It gets by without the network and what Cargo has
-# downloaded; the check after it needs the latter.
-what="this project's crates"
-mkdir "$temp/project"
-cp -R "$root/scripts" "$temp/project"
-(cd "$root" && printf '%s\n' core/Cargo.lock server/Cargo.lock core/Cargo.toml core/*/Cargo.toml server/Cargo.toml) > "$temp/manifests"
-while read -r file; do
-  mkdir -p "$temp/project/$(dirname "$file")/src"
-  touch "$temp/project/$(dirname "$file")/src/lib.rs"
-  cp "$root/$file" "$temp/project/$file"
-done < "$temp/manifests"
-cd "$temp/project"
-old="$(scripts/app-version.sh)"
-CARGO_HOME="$temp/no-crates" CARGO_NET_OFFLINE=true scripts/set-version.sh 999.0.0 >/dev/null
-while read -r file; do
-  case "$file" in
-    core/Cargo.toml | */Cargo.lock) expected="< version = \"$old\"${nl}> version = \"999.0.0\"" ;;
-    *) expected="" ;;
-  esac
-  equal "$what: the changes in $file" "$(diff "$root/$file" "$file" | grep '^[<>]' | sort -u)" "$expected"
-done < "$temp/manifests"
-for folder in core server; do
-  cargo update --quiet --workspace --locked --offline --manifest-path "$folder/Cargo.toml" ||
-    fail "$what: Cargo wants another $folder/Cargo.lock"
-done
-cd "$temp/repository"
 
 contains "the command" "$(cat "$root/package.json")" '"publish": "scripts/publish.sh"'
 

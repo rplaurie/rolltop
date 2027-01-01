@@ -34,11 +34,12 @@ Run these from the repository root. The `bun run` in `bun run build` and `bun ru
 | `bun run deploy` | Verifies the signed, notarized downloads and deploys the Worker with them. With `--dry-run`, it builds and checks the Worker but uploads nothing, and needs no Cloudflare login. |
 | `bun run publish` | Raises the version, signs and notarizes the app and disk image, deploys them and commits the new version. See [Release an update by hand](#release-an-update-by-hand). With `--dry-run`, it skips notarization, leaves downloads out of the site, uploads and commits nothing, and puts the version back. |
 | `bun run licences` | Updates the lists in `licences/`. Run it after changing dependencies, and commit the result. |
-| `scripts/test.sh` | Builds everything and runs all tests: `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), a type check and deploy dry run for the Worker (which builds it but uploads nothing), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) scripts, of `bun run publish` and of the [disk image](#the-disk-image), then `swift build`, the tests of updates and `swift test` for the app. With `linux` or `mac` after it, it runs only that part, as [CI](#releases) does. `scripts/test.sh linux` also runs on Linux. |
-| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. |
+| `scripts/test.sh` | Builds everything and runs all tests: a type check and deploy dry run for the Worker (which builds it but uploads nothing), `cargo test` for `core/` and `server/`, a Wasm build of the crate they share (`rolltop-wire`), the integration tests against a local server, a check that `licences/` is up to date, the tests of the [release](#releases) workflow and scripts, of `bun run publish` and of the [disk image](#the-disk-image), then `swift build`, the tests of updates and `swift test` for the app. With `worker`, `linux`, `linux-server`, `mac` or `mac-server` after it, it runs only that part, as [CI](#tests-on-a-mac-or-on-linux) does. The first three also run on Linux. `linux-server` and `mac-server` need what `worker` builds. |
+| `scripts/test-server.sh` | Runs only the integration tests: accounts with the real protocol, syncing records, letters and live updates, against `cf dev` with a temporary local database and throwaway secrets. They cover the server, and then the account, sync and letters clients, also when requests or answers get lost. Uses the Worker that was last built. With arguments, it runs that command with the server instead: `scripts/test.sh` runs `swift test` this way, for the tests of the account window, of two Macs that sync and of two people who write to each other. For `swift`, it starts only the two servers that those tests use. |
 | `scripts/test-performance.sh` | Measures how long the app takes to answer in a vault with 5,000 notes, and fails if something takes longer than its limit. `scripts/test.sh` doesn't run it, because the times are right only on a Mac that isn't busy. [AGENTS.md](AGENTS.md) has the rules that keep the app fast. |
 | `scripts/test-updates.ts` | Runs only the tests of [updates](#updates), after a `swift build`: a small app without windows takes Rolltop's place and updates itself from a local feed, with a made-up key. |
-| `scripts/test-publish.sh` | Runs only the tests of `bun run publish`, in a temporary repository. Nothing is packaged or deployed. |
+| `scripts/test-publish.sh` | Runs only the tests of `bun run publish`, in a temporary repository. Nothing is packaged or deployed. With `--short`, it runs only those in which macOS's old Bash and tools differ the most from others. |
+| `scripts/test-workflow.ts` | Checks [`ci.yml`](.github/workflows/ci.yml) without GitHub: which job runs when and where, and what it may do. `scripts/test-release.sh` runs the commands of its release jobs, with stand-ins, and `scripts/test-site.sh` tests the download page and `bun run deploy`. |
 | `scripts/test-dmg.sh` | Runs only the tests of the [disk image](#the-disk-image), with a small stand-in for the app. |
 | `scripts/build-core.sh` | Builds `librolltop_ffi.a` and generates the Swift bindings into `app/Sources` (gitignored). Run it before using `swift build` directly. Add `--disable-keychain` to that: otherwise SwiftPM looks for a GitHub password in your keychain when it downloads Sparkle. |
 | `scripts/package-app.sh` | Builds the app, then packages it as `build/Rolltop-<version>.dmg`, the [disk image](#the-disk-image) that people download, and `build/Rolltop-<version>.zip`, for updates. The version comes from `core/Cargo.toml`. With a [key for updates](#updates), it also signs the zip and writes the update feed, `build/appcast.xml`. |
@@ -248,17 +249,25 @@ If it says "Page not found" after signing in, the Worker's log in the dashboard 
 
 Each push to `main` that passes the tests becomes a new version, without a person. [`ci.yml`](.github/workflows/ci.yml) does that on GitHub, in this order:
 
-1. **test** runs both parts of `scripts/test.sh` at the same time: `linux` on Linux, and `mac`, with the tests that need macOS, on a Mac. Everything after it waits for both. Pull requests stop here.
-2. **build** compiles the app from scratch while the tests run. It transfers the bundle in a ZIP made with `ditto`. Neither job receives signing secrets.
-3. **sign** runs only for a new release after both jobs succeed. It [signs and notarizes](#developer-id-and-notarization) the app and disk image, checks both downloads and makes their checksums.
-4. **release** verifies the downloads again on macOS, makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
-5. **publish** builds the Worker and download page with those same files, [applies new D1 migrations](#migrations), then deploys the Worker and offers the zip to installed apps. It is skipped, with a message, until it is [set up](#set-up-publishing).
+1. **worker**, **test** and **server** run the [tests](#tests-on-a-mac-or-on-linux). Everything that is released waits for all of them. Pull requests stop here.
+2. **version** decides what to release: a new version, a version that has its tag but may not be published, or nothing if the commit is part of a newer release.
+3. **build** compiles a new version from scratch on a Mac while the tests run, and passes the app on in a ZIP made with `ditto`. It receives no secrets.
+4. **sign**, on another Mac, [signs and notarizes](#developer-id-and-notarization) the app and disk image, checks both downloads and makes their checksums.
+5. **verify** checks the downloads again with Apple's tools, on a Mac without secrets.
+6. **release** makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit. Only this job can change the repository.
+7. **prepare** gets those files from GitHub, checks the live version, finds out whether there are [new migrations](#migrations) and writes the release notes. Until publishing is [set up](#set-up-publishing), it says so, and the run ends here.
+8. **feed** verifies the files from GitHub on a Mac and signs the update feed for them.
+9. **publish** builds the Worker and download page with those same files, applies new migrations, then deploys the Worker and offers the zip to installed apps.
+
+For a version that has its tag already, **build**, **sign** and **verify** are skipped, and the files on GitHub are published.
+
+**Only Macs can verify.** **release** and **publish** run on Linux, where Apple's tools don't exist. So the Mac before them passes on one line with the commit, the version and the SHA-256 of each file it has verified, as an output of its job. The files themselves travel as artifacts, which another job of the run could replace, together with the checksums in them. `scripts/check-downloads.sh` therefore compares them with that line, and stops if it is missing or a file differs. On a Mac it ignores the line and always asks Apple's tools, and `bun run deploy` never passes one on.
 
 **Versions.** The next version is always higher than the last tag and than the version that is live, which has no tag if it was [published by hand](#release-an-update-by-hand). The workflow takes the higher of the two and raises its last number: after the tag `v0.1.3`, with 0.1.5 live, comes 0.1.6. It never commits that. `main` keeps the version in `core/Cargo.toml`, which is used as it is only if it is higher than both. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
 
 The live version is the one in the [update feed](https://rolltop.dev/download/appcast.xml). If the feed can't be read, the run stops instead of guessing; run its failed jobs again later. Only a 404 means that nothing is published yet.
 
-**Running a release again.** Once a commit has its tag, it keeps that version, and another run finishes what the first one didn't. **publish** replaces the live files only with a higher version, or with the same build of the same version: the feed has the signature of the live zip, which has to fit the zip on GitHub. It checks that at its start and again right before the deploy. If someone publishes the same or a higher version by hand during a run, the run stops. Before there is a tag, "Re-run all jobs" then chooses a higher version. After that, the next push does.
+**Running a release again.** Once a commit has its tag, it keeps that version, and another run finishes what the first one didn't. **publish** replaces the live files only with a higher version, or with the same build of the same version: the feed has the signature of the live zip, which has to fit the zip on GitHub. **prepare** checks that first, and **publish** again right before the deploy. If someone publishes the same or a higher version by hand during a run, the run stops. Before there is a tag, "Re-run all jobs" then chooses a higher version. After that, the next push does.
 
 **One at a time.** A release that has started is never cancelled. Commits pushed in the meantime go together into the next one, and GitHub shows the runs between as cancelled. Running a workflow again doesn't release its commit twice. Do that only while no other run waits, because it would take the waiting run's place.
 
@@ -266,7 +275,23 @@ The live version is the one in the [update feed](https://rolltop.dev/download/ap
 
 **Tools.** `ci.yml` names the runner, Xcode and Rust that the app is built with. Keep them the same as on your Mac. The app needs the macOS 26 SDK.
 
-**Tests on a Mac or on Linux.** Each step in `scripts/test.sh` names its part, and the script stops if one doesn't, or if `ci.yml` leaves out a part. Put a step into `mac` only if it needs macOS: the app, its bundle, disk image and signature, the scripts that run on Macs, and the two crates `rolltop-client`, which asks macOS whether to trust a server, and `rolltop-vault`, which writes to the disk in macOS's own way. All other crates are tested on Linux.
+### Tests on a Mac or on Linux
+
+Macs are for what needs macOS; everything else runs on Linux. Each step in `scripts/test.sh` names its part, and the script stops if one doesn't, or if `ci.yml` leaves out a part:
+
+| Part | Job | What it tests |
+|---|---|---|
+| `worker` | **worker**, on Linux | Builds the Worker and the download page, for the two parts with a server. No release uses them. |
+| `linux` | **test (linux)** | The crates in `core/` and `server/`, the licences, and the scripts for releases and publishing |
+| `linux-server` | **test (linux-server)**, after **worker** | The server and the clients in `core/`, against `cf dev` |
+| `mac` | **test (mac)** | The app, its bundle, disk image, updates and signature |
+| `mac-server` | **test (mac)**, at its end | The app's suites named `…ServerTests`, against `cf dev` |
+
+**test (mac)** starts at once and waits for the Worker only when it gets to the last part. A Mac job of its own for that part would have to compile the app again.
+
+Two crates are tested on both. `rolltop-client` asks macOS whether to trust a server and waits for sockets with its `poll`, and `rolltop-vault` has SQLite write to the disk in macOS's own way. `mac_tests` in `scripts/test.sh` names those tests. The Mac runs exactly these, and Linux all others, so a new test runs on Linux unless it is on the list.
+
+The Mac also runs the scripts that people use on theirs, with macOS's own Bash 3.2 and BSD tools. All scripts have to work with those.
 
 ### The disk image
 
@@ -315,7 +340,7 @@ From then on, don't use `bun run publish` or `bun run deploy`. They would replac
 
 Add a numbered SQL file to `server/migrations/` and push it with the Worker change. D1 records migrations by filename, so keep existing files unchanged. The current Worker must keep working after the migration, even if the new deployment fails. Add new tables or columns before relying on them.
 
-The **publish** job compares the SQL files with the Git tag for the version served by the live update feed. If they match, it skips D1. If new files were added, or if there is no feed or no such tag, it checks the configured database for pending migrations after the build. It applies only pending files and verifies that none remain before deploying. Editing or removing a migration from the live tag stops publication.
+The **prepare** job compares the SQL files with the Git tag for the version served by the live update feed. If they match, **publish** skips D1. If new files were added, or if there is no feed or no such tag, it checks the configured database for pending migrations after the build. It applies only pending files and verifies that none remain before deploying. Editing or removing a migration from the live tag stops publication.
 
 If a migration fails, the old Worker stays live. Fix the cause and retry publication. D1 skips files it already applied, including when the migrations succeeded but deployment failed. No manual approval or GitHub variable update is needed.
 
@@ -377,7 +402,7 @@ If only the Worker has changed, `bun run deploy` is enough. It needs the package
 
 ### Developer ID and notarization
 
-Every public download requires a Developer ID signature and a stapled Apple notarization ticket. [The verifier](scripts/verify-downloads.sh) checks the disk image and the app inside both the image and the update ZIP. GitHub Releases and Worker builds reject packages that fail verification, including previously built files. Local deploys always rebuild the Worker so they cannot reuse unchecked assets.
+Every public download requires a Developer ID signature and a stapled Apple notarization ticket. [The verifier](scripts/verify-downloads.sh) checks the disk image and the app inside both the image and the update ZIP. GitHub Releases and Worker builds reject packages that fail verification, including previously built files. On Linux, they take only the files that a Mac has verified in the same [run](#releases). Local deploys always rebuild the Worker so they cannot reuse unchecked assets.
 
 Ordinary builds and tests sign ad hoc and need no Apple account. With a Developer ID Application certificate and its private key in the login keychain, run these from the repository root.
 

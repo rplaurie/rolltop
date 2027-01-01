@@ -21,7 +21,8 @@ if ! is_higher "$version" "$old"; then
   exit 1
 fi
 
-sed -i '' "s/^version = \"$old\"/version = \"$version\"/" core/Cargo.toml
+# Perl, because `sed -i` takes other arguments on macOS than on Linux.
+old="$old" version="$version" perl -pi -e 's/^version = "\Q$ENV{old}\E"/version = "$ENV{version}"/' core/Cargo.toml
 
 # In the lock files, only the version of those crates. Cargo would do this too, but it needs
 # its index of crates.io for that: from the network, or already on this Mac. Crates from

@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
-# Tests the scripts that the release workflow runs, and the one that puts the app on the
-# download page, in a temporary clone with a remote in the next folder. Stand-ins take the places
-# of `gh` and `curl`, so nothing contacts GitHub or reads the real update feed.
+# Tests the scripts that the release workflow runs on Linux, and the steps of ci.yml around
+# them, in a temporary clone with a remote in the next folder. Stand-ins take the places of `gh`,
+# `curl` and what only a Mac can do, so nothing contacts GitHub or reads the real update feed.
+# scripts/test-site.sh tests the download page, and scripts/test-workflow.ts which job runs when.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,6 +22,13 @@ mkdir "$temp/bin" "$temp/releases"
 cat > "$temp/bin/gh" <<'GH'
 #!/usr/bin/env bash
 set -euo pipefail
+if [[ "$1" == api ]]; then
+  # One answer for each question about the jobs, and then nothing but the last.
+  [[ "$2" == "repos/rplaurie/rolltop/actions/runs/7/jobs?"* && "$4" == *'"worker"'* ]] || exit 2
+  head -n 1 "$FAKE_JOBS"
+  [[ "$(wc -l < "$FAKE_JOBS")" -le 1 ]] || { tail -n +2 "$FAKE_JOBS" > "$FAKE_JOBS.new" && mv "$FAKE_JOBS.new" "$FAKE_JOBS"; }
+  exit
+fi
 [[ "$1" == release ]] || exit 2
 command="$2" tag="$3" release="$FAKE_RELEASES/$3"
 shift 3
@@ -46,6 +54,17 @@ case "$command" in
     rm "$release/draft"
     git -C "$FAKE_REMOTE" tag "$tag" "$(cat "$release/target")"
     ;;
+  download)
+    while (($#)); do
+      case "$1" in
+        --dir) to="$2"; shift 2 ;;
+        --pattern) pattern="$2"; shift 2 ;;
+        *) exit 2 ;;
+      esac
+    done
+    mkdir -p "$to"
+    cp "$release"/$pattern "$to/"
+    ;;
   *) exit 2 ;;
 esac
 GH
@@ -60,7 +79,9 @@ cp "$FAKE_FEED/appcast.xml" "$2"
 cat "$FAKE_FEED/status"
 [[ "$(cat "$FAKE_FEED/status")" != 000 && ! -f "$FAKE_FEED/cut" ]] || exit 18
 CURL
-chmod +x "$temp/bin/gh" "$temp/bin/curl"
+# The release is made on Linux, whatever runs these tests. So nothing may ask for Apple's tools.
+printf '#!/bin/sh\necho Linux\n' > "$temp/bin/uname"
+chmod +x "$temp/bin/"*
 export FAKE_FEED="$temp/feed" feed_url=https://example.com/appcast.xml
 answers() { printf '%s' "$1" > "$FAKE_FEED/status"; }
 # Publishes a version by hand: the feed names it, and has no zip that these tests know.
@@ -76,17 +97,7 @@ cd "$temp/clone"
 git checkout --quiet -B main
 mkdir -p core app/Resources server/migrations .github/workflows
 cp -R "$root/scripts" .
-# The signing tests exercise the real verifier. Here we check that each publishing
-# path calls it for the files about to be uploaded, without a local testing flag.
-cat > scripts/verify-downloads.sh <<'VERIFY'
-#!/usr/bin/env bash
-set -euo pipefail
-[[ $# == 2 && -f "$2/Rolltop-$1.dmg" && -f "$2/Rolltop-$1.zip" ]]
-if [[ -n "${REJECT_DOWNLOADS:-}" ]]; then
-  echo "invalid downloads" >&2
-  exit 1
-fi
-VERIFY
+printf '#!/bin/sh\necho "Linux ran the verifier" >&2\nexit 1\n' > scripts/verify-downloads.sh
 cp "$root/app/Resources/release-notes.md" app/Resources/
 printf 'version = "0.1.0"\n' > core/Cargo.toml
 echo "create table a;" > server/migrations/0001.sql
@@ -99,7 +110,9 @@ commit() {
   git -C "$FAKE_REMOTE" fetch --quiet "$temp/clone" +main:main
 }
 version_is() { equal "$1" "$(scripts/release-version.sh "$feed_url" | tr '\n' ' ')" "state=$2 version=$3 "; }
-# What the build job makes.
+# What the Mac says that has verified the downloads in this folder.
+verified() { scripts/hash-files.sh "$1" "$temp/files" "Rolltop-$1.dmg" "Rolltop-$1.zip"; }
+# What the sign job makes and the verify job has verified.
 package() {
   rm -rf "$temp/files"
   mkdir "$temp/files"
@@ -108,13 +121,32 @@ package() {
     echo "the app $1 in $name" > "$temp/files/$name"
     (cd "$temp/files" && shasum -a 256 "$name" > "$name.sha256")
   done
+  ROLLTOP_VERIFIED="$(verified "$1")"
+  export ROLLTOP_VERIFIED
 }
 release() { scripts/github-release.sh "$1" "$temp/files" "$feed_url" 2>/dev/null; }
 
 commit "Start"
 version_is "the first release has the repository's version" new 0.1.0
 package 0.1.0
-REJECT_DOWNLOADS=1 fails release 0.1.0 >/dev/null
+# The release takes only the files that a Mac has verified, for this commit and version.
+try_release() { fails scripts/github-release.sh 0.1.0 "$temp/files" "$feed_url"; }
+good="$ROLLTOP_VERIFIED"
+contains "a line for each file" "$good" "$(git rev-parse HEAD) 0.1.0 Rolltop-0.1.0.dmg="
+contains "downloads that no Mac has verified" "$(ROLLTOP_VERIFIED="" try_release)" "none has verified these"
+for ROLLTOP_VERIFIED in "${good% *}" "${good/ 0.1.0 / 0.1.1 }" "${good/ /0 }" "$good "; do
+  contains "a line for other files" "$(try_release)" "aren't the files that were checked"
+done
+ROLLTOP_VERIFIED="$good"
+for file in dmg zip; do
+  # With a checksum that fits the other file.
+  echo "another app" > "$temp/files/Rolltop-0.1.0.$file"
+  (cd "$temp/files" && shasum -a 256 "Rolltop-0.1.0.$file" > "Rolltop-0.1.0.$file.sha256")
+  contains "another .$file with its own checksum" "$(try_release)" "aren't the files that were checked"
+  rm "$temp/files/Rolltop-0.1.0.$file"
+  try_release >/dev/null
+  package 0.1.0
+done
 [[ ! -e "$FAKE_RELEASES.log" ]] || fail "contacted GitHub with invalid downloads"
 equal "the first release" "$(release 0.1.0)" "released=true"
 contains "its notes" "$(cat "$FAKE_RELEASES/v0.1.0/notes")" "The first release."
@@ -255,29 +287,12 @@ commit "Edit a migration"
 contains "an edited migration" "$(fails scripts/check-migrations.sh 0.1.0)" "add a new migration"
 
 # What the publish job checks at its start and right before the deploy, with the zip on GitHub.
-# Signs a feed as Sparkle does, with a key that is made here.
-cat > "$temp/sign-feed.ts" <<'TS'
-import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
-const [keyFile, publicFile, version, zip, feed] = process.argv.slice(2);
-if (!existsSync(keyFile)) {
-  writeFileSync(keyFile, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
-}
-const key = createPrivateKey(readFileSync(keyFile));
-writeFileSync(publicFile, createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).toString("base64"));
-const signature = (data: Uint8Array) => sign(null, data, key).toString("base64");
-const data = readFileSync(zip);
-const contents = `<sparkle:version>${version}</sparkle:version>
-<enclosure url="https://example.com/Rolltop-${version}.zip" length="${data.length}" sparkle:edSignature="${signature(data)}"/>
-`;
-writeFileSync(feed, `${contents}<!-- sparkle-signatures:\nedSignature: ${signature(Buffer.from(contents))}\n-->\n`);
-TS
 package 0.2.1
 zip="$temp/files/Rolltop-0.2.1.zip"
 # Deploys a zip as this version.
 deployed() {
   answers 200
-  bun "$temp/sign-feed.ts" "$temp/update.key" app/Resources/update-key.txt "$1" "$2" "$FAKE_FEED/appcast.xml"
+  bun "$root/scripts/sign-test-feed.ts" "$temp/update.key" app/Resources/update-key.txt "$1" "$2" "$FAKE_FEED/appcast.xml"
 }
 deployed 0.2.1 "$zip"
 equal "a run that stopped after the deploy" "$(scripts/check-version.sh 0.2.1 "$feed_url" "$zip" 2>/dev/null)" 0.2.1
@@ -298,9 +313,6 @@ status=0
 scripts/check-version.sh 0.2.1 "$feed_url" "$zip" >/dev/null 2>&1 || status=$?
 equal "a deploy without the feed" "$status" 3
 rm app/Resources/update-key.txt
-# The real workflow has to check this last, because the build before it takes minutes.
-contains "the step before the deploy" "$(grep -B 4 -- '- name: Deploy$' "$root/.github/workflows/ci.yml")" \
-  'run: scripts/check-version.sh "$VERSION" "$FEED_URL" "build/Rolltop-$VERSION.zip"'
 
 # Stand in for D1. This must never use a real database or Cloudflare credentials.
 cat > server/cloudflare.config.ts <<'TS'
@@ -349,43 +361,152 @@ chmod +x "$temp/bin/bunx"
   equal "retry after successful migration" "$(cat "$D1/log")" list
 )
 
-# The download page. There is no key for updates here, so no feed is needed.
-version="$(scripts/app-version.sh)"
-mkdir -p build server/public
+# The tests on the Mac wait for the Worker.
+(
+  export FAKE_JOBS="$temp/jobs" GITHUB_REPOSITORY=rplaurie/rolltop GITHUB_RUN_ID=7 ROLLTOP_POLL_SECONDS=0
+  # Without an answer, as when GitHub can't be reached, it asks again.
+  printf '%s\n' "queued " "" "in_progress " "completed success" > "$FAKE_JOBS"
+  contains "waiting for a job" "$(scripts/wait-for-job.sh worker)" "seconds for the job \"worker\""
+  equal "it waits to the end" "$(cat "$FAKE_JOBS")" "completed success"
+  for end in failure cancelled skipped; do
+    printf '%s\n' "in_progress " "completed $end" > "$FAKE_JOBS"
+    contains "a job that ends with $end" "$(fails scripts/wait-for-job.sh worker)" "didn't succeed: $end"
+  done
+)
+
+# A release from start to end, with the commands that are in ci.yml. Each job has only what it
+# gets from others: their outputs, and the files in $temp/artifacts.
+real_bun="$(command -v bun)"
+cat > "$temp/bin/bun" <<BUN
+#!/usr/bin/env bash
+[[ "\$*" == "install --frozen-lockfile" ]] || exec "$real_bun" "\$@"
+BUN
+cat > "$temp/bin/bunx" <<'CF'
+#!/usr/bin/env bash
+set -euo pipefail
+case "$*" in
+  "cf build") ../scripts/build-site.sh ;;
+  "cf deploy --prebuilt --no-provision") echo "deployed $(cd public/download && echo Rolltop*)" >> "$DEPLOYS" ;;
+  *) exit 2 ;;
+esac
+CF
+printf '#!/bin/sh\n[ "$1 $2" = "install worker-build" ]\n' > "$temp/bin/cargo"
+chmod +x "$temp/bin/"*
+cat > scripts/verify-downloads.sh <<'VERIFY'
+#!/usr/bin/env bash
+[[ "$(uname -s)" == Darwin && -z "${REJECT_DOWNLOADS:-}" && -f "$2/Rolltop-$1.dmg" && -f "$2/Rolltop-$1.zip" ]]
+VERIFY
+mkdir -p server/public "$temp/artifacts" core/rolltop-a
+# For scripts/set-version.sh.
+printf 'name = "rolltop-a"\nversion.workspace = true\n' > core/rolltop-a/Cargo.toml
+printf 'name = "rolltop-a"\nversion = "0.2.0"\n' | tee core/Cargo.lock > server/Cargo.lock
 cp "$root/app/Resources/AppIcon.icns" app/Resources/
 cp "$root/server/index.template.html" server/
-echo "the update" > "build/Rolltop-$version.zip"
-contains "a deploy with only a zip, as from before there were disk images" "$(fails scripts/build-site.sh)" \
-  "Rolltop-$version.dmg is missing"
-mv "build/Rolltop-$version.zip" "build/Rolltop-$version.dmg"
-contains "a deploy without a zip" "$(fails scripts/build-site.sh)" "Rolltop-$version.zip is missing"
-ROLLTOP_WITHOUT_DOWNLOAD=1 scripts/build-site.sh 2>/dev/null
-[[ ! -d server/public/download ]] || fail "a page without the download has a part of it"
-echo "the update" > "build/Rolltop-$version.zip"
-REJECT_DOWNLOADS=1 fails scripts/build-site.sh >/dev/null
-[[ ! -e server/public/download ]] || fail "staged invalid downloads"
-ROLLTOP_WITHOUT_DOWNLOAD=1 scripts/build-site.sh 2>/dev/null
-[[ ! -e server/public/download ]] || fail "staged local packages in a dry run"
-scripts/build-site.sh
-equal "the files for download" "$(cd server/public/download && echo *)" "Rolltop-$version.dmg Rolltop-$version.zip"
-contains "the link on the page" "$(cat server/public/index.html)" "href=\"/download/Rolltop-$version.dmg\""
+bun "$root/scripts/sign-test-feed.ts" "$temp/update.key" app/Resources/update-key.txt 0.0.0 /dev/null /dev/null
+commit "Release from the workflow"
+export DEPLOYS="$temp/deploys" FEED_URL="$feed_url" GITHUB_OUTPUT="$temp/output" GITHUB_STEP_SUMMARY="$temp/summary"
+unset ROLLTOP_VERIFIED VERSION
 
-# A local deploy must run the build hook, even with old build output on disk.
-cat > "$temp/bin/bun" <<'BUN'
-#!/usr/bin/env bash
-echo "$*" >> "$FAKE_RELEASES.deploy"
-BUN
-chmod +x "$temp/bin/bun"
-fails scripts/deploy.sh --prebuilt >/dev/null
-fails scripts/deploy.sh --prebuilt=true >/dev/null
-fails scripts/deploy.sh public >/dev/null
-ROLLTOP_WITHOUT_DOWNLOAD=1 fails scripts/deploy.sh >/dev/null
-[[ ! -e "$FAKE_RELEASES.deploy" ]] || fail "bypassed the download check"
-scripts/deploy.sh
-scripts/deploy.sh --secrets-file "a file"
-ROLLTOP_WITHOUT_DOWNLOAD=1 scripts/deploy.sh --dry-run
-equal "local deploys" "$(cat "$FAKE_RELEASES.deploy")" "run --cwd server cf deploy --no-provision
-run --cwd server cf deploy --no-provision --secrets-file a file
-run --cwd server cf deploy --no-provision --dry-run"
+# Runs a step of a job, as GitHub does.
+step() { : > "$GITHUB_OUTPUT"; bash --noprofile --norc -eo pipefail -c "$(bun "$root/scripts/test-workflow.ts" "$1" "$2")" 2>&1; }
+# The same on a Mac.
+mac_step() { (mkdir "$temp/mac" && printf '#!/bin/sh\necho Darwin\n' > "$temp/mac/uname" && chmod +x "$temp/mac/uname"
+  trap 'rm -r "$temp/mac"' EXIT; PATH="$temp/mac:$PATH"; step "$@"); }
+output() { sed -n "s/^$1=//p" "$GITHUB_OUTPUT"; }
+new_job() { rm -rf build release server/public/download; mkdir build release; }
+
+answers 404
+new_job
+step version "Choose the version" >/dev/null
+equal "the state of a new version" "$(output state)" new
+VERSION="$(output version)"
+export VERSION
+package "$VERSION"
+unset ROLLTOP_VERIFIED
+downloads=("Rolltop-$VERSION.dmg" "Rolltop-$VERSION.zip")
+
+new_job
+cp "$temp/files/"* release/
+REJECT_DOWNLOADS=1 fails mac_step verify "Verify the downloads" >/dev/null
+equal "a failed verification says nothing" "$(cat "$GITHUB_OUTPUT")" ""
+mac_step verify "Verify the downloads" >/dev/null
+verified="$(output verified)"
+contains "what the Mac verified" "$verified" "$(git rev-parse HEAD) $VERSION Rolltop-$VERSION.dmg="
+
+ROLLTOP_VERIFIED="" fails step release "Release on GitHub" >/dev/null
+equal "a release without a verification" "$(output released)" ""
+ROLLTOP_VERIFIED="$verified" step release "Release on GitHub" >/dev/null
+equal "the release" "$(output released)" true
+
+new_job
+contains "publishing isn't set up" "$(SPARKLE_PRIVATE_KEY=true CLOUDFLARE_API_TOKEN=false CLOUDFLARE_ACCOUNT_ID=true \
+  step prepare "Check whether publishing is set up")" "::notice title=Not published::Rolltop $VERSION is on GitHub"
+equal "without a secret" "$(output ready)" false
+SPARKLE_PRIVATE_KEY=true CLOUDFLARE_API_TOKEN=true CLOUDFLARE_ACCOUNT_ID=true step prepare "Check whether publishing is set up"
+equal "with all secrets" "$(output ready)" true
+by_hand 9.9.9
+contains "a higher version is live" "$(fails step prepare "Get the released app")" "9.9.9 is published already"
+new_job
+answers 500
+fails step prepare "Get the released app" >/dev/null
+new_job
+answers 404
+step prepare "Get the released app" >/dev/null
+equal "the first deploy migrates" "$(output migrate)" true
+files="$(output files)"
+cp build/release-notes.md "build/${downloads[0]}" "build/${downloads[1]}" "$temp/artifacts/"
+
+for file in release-notes.md "${downloads[@]}"; do
+  new_job
+  cp "$temp/artifacts/"* build/
+  echo "changed" >> "build/$file"
+  contains "a changed $file on the Mac" "$(FILES="$files" fails mac_step feed "Verify the downloads")" "aren't the files that were checked"
+done
+new_job
+cp "$temp/artifacts/"* build/
+FILES="$files" REJECT_DOWNLOADS=1 fails mac_step feed "Verify the downloads" >/dev/null
+equal "a failed verification of what is on GitHub" "$(output verified)" ""
+FILES="$files" mac_step feed "Verify the downloads" >/dev/null
+verified="$(output verified)"
+bun "$root/scripts/sign-test-feed.ts" "$temp/update.key" "$temp/public" "$VERSION" "build/${downloads[1]}" "$temp/artifacts/appcast.xml"
+
+for file in "${downloads[@]}"; do
+  new_job
+  cp "$temp/artifacts/"* build/
+  echo "changed" >> "build/$file"
+  contains "a changed $file on the page" "$(ROLLTOP_VERIFIED="$verified" fails step publish "Build the Worker and the download page")" \
+    "aren't the files that were checked"
+  [[ ! -e server/public/download ]] || fail "a changed $file is on the page"
+done
+new_job
+cp "$temp/artifacts/"* build/
+ROLLTOP_VERIFIED="$verified" step publish "Build the Worker and the download page" >/dev/null
+equal "the version on the page" "$(scripts/app-version.sh)" "$VERSION"
+by_hand 9.9.9
+contains "someone publishes during the build" "$(fails step publish "Check the live version again")" "9.9.9 is published already"
+answers 404
+step publish "Check the live version again" >/dev/null
+(cd server && step publish "Deploy")
+equal "the deploy" "$(cat "$DEPLOYS")" "deployed ${downloads[*]}"
+git checkout --quiet -- core server/Cargo.lock
+
+# A run that is started again after that.
+git fetch --quiet --tags
+answers 200
+cp "$temp/artifacts/appcast.xml" "$FAKE_FEED/"
+new_job
+step version "Choose the version" >/dev/null
+equal "a retry" "$(output state) $(output version)" "released $VERSION"
+ROLLTOP_VERIFIED="" step release "Release on GitHub" >/dev/null
+equal "a retry needs no new files" "$(output released)" true
+step prepare "Get the released app" >/dev/null
+equal "a retry after the deploy has nothing to migrate" "$(output migrate)" false
+equal "a retry publishes the same files" "$(output files | tr ' ' '\n' | grep -v release-notes)" "$(tr ' ' '\n' <<< "$verified")"
+commit "Something newer"
+git tag v9.0.0
+git checkout --quiet HEAD~
+git tag --delete "v$VERSION" >/dev/null
+contains "a commit in a newer release" "$(step version "Choose the version")" "::notice::This commit is part of a newer release"
+equal "its state" "$(output state)" superseded
 
 echo "ok      releases"

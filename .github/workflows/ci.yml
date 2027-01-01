@@ -31,22 +31,15 @@ env:
   FEED_URL: https://rolltop.dev/download/appcast.xml
 
 # Actions are pinned to a commit, because a tag can be moved to other code.
+#
+# Macs cost more and are fewer, so only what needs macOS runs on one. scripts/test-workflow.ts
+# has the list of those jobs, and checks which jobs run when.
 jobs:
-  # Both parts of the tests, at the same time. The jobs that need `test` wait for both, and its
-  # result is only `success` if both have passed.
-  test:
-    name: test (${{ matrix.part }})
-    strategy:
-      # So that a failure in one part doesn't hide those in the other.
-      fail-fast: false
-      matrix:
-        include:
-          - part: linux
-            runner: ubuntu-latest
-          - part: mac
-            runner: blacksmith-6vcpu-macos-latest
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 90
+  # Builds the Worker and the download page that the tests use, once for both systems. No
+  # release gets them: `publish` builds its own from scratch.
+  worker:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -78,42 +71,176 @@ jobs:
       - name: Install worker-build
         run: cargo install worker-build --version 0.10.0 --locked
 
+      - name: Build and check the Worker
+        run: scripts/test.sh worker
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-worker
+          path: |
+            server/build
+            server/public/index.html
+            server/public/icon-*.png
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 1
+
+  # These start at once. Only the last tests on the Mac use the Worker, so that job waits for it
+  # when it gets there. With `needs`, all its tests would wait, and another Mac job for the last
+  # ones would have to compile the app again.
+  test:
+    name: test (${{ matrix.part }})
+    strategy:
+      # So that a failure in one part doesn't hide those in the other.
+      fail-fast: false
+      matrix:
+        include:
+          - part: linux
+            runner: ubuntu-latest
+            target: --target wasm32-unknown-unknown
+          - part: mac
+            runner: blacksmith-6vcpu-macos-latest
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 90
+    permissions:
+      actions: read # To see whether the Worker is ready.
+      contents: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal ${{ matrix.target }} --no-self-update
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            core
+            server
+
+      # Cloudflare's cf CLI runs on Node.js; bun installs and starts it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: server/package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/bun.lock') }}
+
       - name: Test
         run: scripts/test.sh ${{ matrix.part }}
 
-  # Compiles the app, from scratch: without caches, secrets or the right to change anything.
-  build:
-    if: github.event_name == 'push' && github.repository == 'rplaurie/rolltop' && vars.RELEASES != 'paused'
-    runs-on: blacksmith-6vcpu-macos-latest
+      - name: Wait for the Worker
+        if: matrix.part == 'mac'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: scripts/wait-for-job.sh worker
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: matrix.part == 'mac'
+        with:
+          name: test-worker
+          path: server
+
+      - name: Test the app with a local server
+        if: matrix.part == 'mac'
+        run: scripts/test.sh mac-server
+
+  # The server and the clients in core/, against the Worker in `cf dev`.
+  server:
+    name: test (linux-server)
+    needs: worker
+    runs-on: ubuntu-latest
     timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: |
+            core
+            server
+
+      # Cloudflare's cf CLI runs on Node.js; bun installs and starts it.
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: server/package.json
+
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.bun/install/cache
+          key: bun-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('server/bun.lock') }}
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: test-worker
+          path: server
+
+      - name: Test
+        run: scripts/test.sh linux-server
+
+  # Decides what this run releases: a new version, a version that has its tag already but may
+  # not be published yet, or nothing.
+  version:
+    if: github.event_name == 'push' && github.repository == 'rplaurie/rolltop' && vars.RELEASES != 'paused'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       state: ${{ steps.version.outputs.state }}
       version: ${{ steps.version.outputs.version }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0 # All commits and tags, for the version.
+          fetch-depth: 0 # All commits and tags.
           persist-credentials: false
 
       - name: Choose the version
         id: version
-        run: scripts/release-version.sh "$FEED_URL" | tee -a "$GITHUB_OUTPUT"
+        run: |
+          scripts/release-version.sh "$FEED_URL" | tee -a "$GITHUB_OUTPUT"
+          if grep -qx 'state=superseded' "$GITHUB_OUTPUT"; then
+            echo "::notice::This commit is part of a newer release already."
+          fi
+
+  # Compiles the app, from scratch: without caches, secrets or the right to change anything.
+  # Doesn't wait for the tests, but nothing uses it before they have passed.
+  build:
+    needs: version
+    if: needs.version.outputs.state == 'new'
+    runs-on: blacksmith-6vcpu-macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
 
       - name: Install Rust
-        if: steps.version.outputs.state == 'new'
         run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --no-self-update
 
       - name: Build the app
-        if: steps.version.outputs.state == 'new'
         env:
-          VERSION: ${{ steps.version.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
         run: |
           [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           scripts/bundle-app.sh
           ditto -c -k --sequesterRsrc --keepParent build/Rolltop.app build/compiled.zip
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: steps.version.outputs.state == 'new'
         with:
           name: compiled
           path: build/compiled.zip
@@ -122,11 +249,13 @@ jobs:
           retention-days: 7
 
   sign:
-    needs: [test, build]
+    needs: [worker, test, server, version, build]
     if: >-
-      !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' &&
+      !cancelled() && needs.worker.result == 'success' && needs.test.result == 'success' &&
+      needs.server.result == 'success' && needs.version.result == 'success' &&
+      needs.build.result == 'success' && needs.version.outputs.state == 'new' &&
       github.event_name == 'push' && github.ref == 'refs/heads/main' &&
-      github.repository == 'rplaurie/rolltop' && needs.build.outputs.state == 'new'
+      github.repository == 'rplaurie/rolltop'
     environment: signing
     runs-on: blacksmith-6vcpu-macos-latest
     timeout-minutes: 90
@@ -141,7 +270,7 @@ jobs:
 
       - name: Sign, notarize, staple and verify both downloads
         env:
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
           DEVELOPER_ID_P12: ${{ secrets.DEVELOPER_ID_P12 }}
           P12_PASSWORD: ${{ secrets.P12_PASSWORD }}
           NOTARY_PRIVATE_KEY: ${{ secrets.NOTARY_PRIVATE_KEY }}
@@ -159,15 +288,43 @@ jobs:
           overwrite: true
           retention-days: 7
 
+  # Asks macOS about the files that `release` will offer. Linux can't do that, so this passes on
+  # their hashes: not in an artifact, which another job could replace, but as a job output.
+  verify:
+    needs: [version, sign]
+    runs-on: blacksmith-6vcpu-macos-latest
+    timeout-minutes: 15
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: app
+          path: release
+
+      - name: Verify the downloads
+        id: verify
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          scripts/verify-downloads.sh "$VERSION" release
+          verified="$(scripts/hash-files.sh "$VERSION" release "Rolltop-$VERSION.dmg" "Rolltop-$VERSION.zip")"
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
+
   # The only job that may change the repository. It runs no code but this repository's scripts.
   release:
-    needs: [test, build, sign]
+    needs: [worker, test, server, version, verify]
     # Existing tags retry publication without rebuilding or signing anything.
     if: >-
-      !cancelled() && needs.test.result == 'success' && needs.build.result == 'success' &&
-      (needs.build.outputs.state != 'new' || needs.sign.result == 'success')
-    # Verify the downloaded artifact with macOS before creating a public release.
-    runs-on: blacksmith-6vcpu-macos-latest
+      !cancelled() && needs.worker.result == 'success' && needs.test.result == 'success' &&
+      needs.server.result == 'success' && needs.version.result == 'success' &&
+      ((needs.version.outputs.state == 'new' && needs.verify.result == 'success') ||
+      needs.version.outputs.state == 'released')
+    runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
@@ -176,11 +333,11 @@ jobs:
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # All commits and tags.
           persist-credentials: false
 
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        if: needs.build.outputs.state == 'new'
+        if: needs.version.outputs.state == 'new'
         with:
           name: app
           path: release
@@ -190,31 +347,32 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          STATE: ${{ needs.build.outputs.state }}
-          VERSION: ${{ needs.build.outputs.version }}
+          VERSION: ${{ needs.version.outputs.version }}
+          ROLLTOP_VERIFIED: ${{ needs.verify.outputs.verified }}
         run: |
-          if [[ "$STATE" == superseded ]]; then
-            echo "::notice::This commit is part of a newer release already."
-            exit
-          fi
           mkdir -p release
           scripts/github-release.sh "$VERSION" release "$FEED_URL" | tee -a "$GITHUB_OUTPUT"
 
-  # Offers the release on the download page and to installed apps.
-  publish:
-    needs: [build, release]
+  # These three offer the release on the download page and to installed apps. First, what can be
+  # known before a Mac is needed.
+  prepare:
+    needs: [version, release]
     if: >-
       !cancelled() && needs.release.result == 'success' && needs.release.outputs.released == 'true'
-    runs-on: blacksmith-6vcpu-macos-latest
-    timeout-minutes: 60
-    # Its secrets are only for main; see README.md.
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    # Its secrets are only for main; see README.md. This job only looks whether they are there.
     environment: release
     env:
-      VERSION: ${{ needs.build.outputs.version }}
+      VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      ready: ${{ steps.setup.outputs.ready }}
+      migrate: ${{ steps.app.outputs.migrate }}
+      files: ${{ steps.app.outputs.files }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          fetch-depth: 0
+          fetch-depth: 0 # All commits and tags.
           persist-credentials: false
 
       - name: Check whether publishing is set up
@@ -239,16 +397,6 @@ jobs:
             echo "ready=true" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Install Rust
-        if: steps.setup.outputs.ready == 'true'
-        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
-
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
-        if: steps.setup.outputs.ready == 'true'
-        with:
-          node-version: 24
-          package-manager-cache: false
-
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         if: steps.setup.outputs.ready == 'true'
         with:
@@ -264,22 +412,69 @@ jobs:
         run: |
           gh release download "v$VERSION" --dir build --pattern "Rolltop-$VERSION.*"
           (cd build && shasum -a 256 --check "Rolltop-$VERSION.dmg.sha256" "Rolltop-$VERSION.zip.sha256")
-          [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           # Stops an old run that is started again from replacing a newer version. The same
           # version is fine if it is this same build: then this run finishes what an earlier
           # one didn't.
           published="$(scripts/check-version.sh "$VERSION" "$FEED_URL" "build/Rolltop-$VERSION.zip")"
           migrate="$(scripts/check-migrations.sh "$published")"
-          echo "migrate=$migrate" >> "$GITHUB_OUTPUT"
           scripts/release-notes.sh "$VERSION" > build/release-notes.md
+          files="$(scripts/hash-files.sh "$VERSION" build "Rolltop-$VERSION.dmg" "Rolltop-$VERSION.zip" release-notes.md)"
+          printf '%s\n' "migrate=$migrate" "files=$files" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: steps.setup.outputs.ready == 'true'
+        with:
+          name: downloads
+          path: |
+            build/Rolltop-*.dmg
+            build/Rolltop-*.zip
+            build/release-notes.md
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  # Verifies what is on GitHub, also if an earlier run put it there, and signs the update feed.
+  feed:
+    needs: [version, prepare]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.prepare.outputs.ready == 'true'
+    runs-on: blacksmith-6vcpu-macos-latest
+    timeout-minutes: 30
+    environment: release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    outputs:
+      verified: ${{ steps.verify.outputs.verified }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: server/package.json
+          no-cache: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: downloads
+          path: build
+
+      - name: Verify the downloads
+        id: verify
+        env:
+          FILES: ${{ needs.prepare.outputs.files }}
+        run: |
+          scripts/hash-files.sh --check "$FILES" "$VERSION" build "Rolltop-$VERSION.dmg" "Rolltop-$VERSION.zip" release-notes.md
+          scripts/verify-downloads.sh "$VERSION" build
+          verified="$(scripts/hash-files.sh "$VERSION" build "Rolltop-$VERSION.dmg" "Rolltop-$VERSION.zip")"
+          echo "verified=$verified" >> "$GITHUB_OUTPUT"
 
       # Only gets Sparkle's tools, at the checksum in Package.swift.
       - name: Get Sparkle
-        if: steps.setup.outputs.ready == 'true'
         run: swift package --disable-keychain --package-path app resolve
 
       - name: Sign the update
-        if: steps.setup.outputs.ready == 'true'
         env:
           SPARKLE_PRIVATE_KEY: ${{ secrets.SPARKLE_PRIVATE_KEY }}
         run: |
@@ -287,17 +482,66 @@ jobs:
           unset SPARKLE_PRIVATE_KEY
           printf '%s' "$key" | scripts/sign-update.sh "build/Rolltop-$VERSION.zip" build/appcast.xml build/release-notes.md --ed-key-file -
 
-      # Before the next step, so that no build script of a dependency sees the token.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: feed
+          path: build/appcast.xml
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 7
+
+  publish:
+    needs: [version, prepare, feed]
+    if: >-
+      !cancelled() && needs.prepare.result == 'success' && needs.feed.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    environment: release
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target wasm32-unknown-unknown --no-self-update
+
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+          package-manager-cache: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: server/package.json
+          no-cache: true
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: downloads
+          path: build
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: feed
+          path: build
+
+      # scripts/build-site.sh, which this runs, refuses all files but those that the Mac has
+      # verified, and a feed that isn't signed for them. Before the next step, so that no build
+      # script of a dependency sees the token.
       - name: Build the Worker and the download page
-        if: steps.setup.outputs.ready == 'true'
+        env:
+          ROLLTOP_VERIFIED: ${{ needs.feed.outputs.verified }}
         run: |
+          [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           cargo install worker-build --version 0.10.0 --locked
           cd server
           bun install --frozen-lockfile
           bunx cf build
 
       - name: Apply pending D1 migrations
-        if: steps.app.outputs.migrate == 'true'
+        if: needs.prepare.outputs.migrate == 'true'
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
@@ -306,11 +550,9 @@ jobs:
       # The steps above take minutes, in which someone can publish by hand. Without secrets, so
       # it isn't part of the next step, but nothing may come between the two.
       - name: Check the live version again
-        if: steps.setup.outputs.ready == 'true'
         run: scripts/check-version.sh "$VERSION" "$FEED_URL" "build/Rolltop-$VERSION.zip"
 
       - name: Deploy
-        if: steps.setup.outputs.ready == 'true'
         working-directory: server
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}

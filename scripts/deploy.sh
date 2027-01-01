@@ -27,4 +27,6 @@ if [[ -z "$dry_run" && "${ROLLTOP_WITHOUT_DOWNLOAD:-}" == 1 ]]; then
   echo "error: ROLLTOP_WITHOUT_DOWNLOAD is only for development and dry runs." >&2
   exit 1
 fi
+# Only the release workflow may take another Mac's word for the downloads.
+unset ROLLTOP_VERIFIED
 exec bun run --cwd server cf deploy --no-provision ${args[@]+"${args[@]}"}
