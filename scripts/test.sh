@@ -158,48 +158,83 @@ if step mac "releases: signing, and the scripts that people run, with macOS's ow
   )
 fi
 
-if step mac "releases: the disk image, with a stand-in app"; then
-  scripts/test-dmg.sh
-fi
-
-if step mac "core: build static library and Swift bindings"; then
-  scripts/build-core.sh
-fi
-
-if step mac "app: swift build"; then
-  swift build --disable-keychain --package-path app
-fi
-
-if step mac "app: updates, with a stand-in app and a local feed"; then
-  scripts/test-updates.ts
-fi
-
 # With only the Command Line Tools installed, Swift Testing is present but not on
 # the default search paths. Xcode doesn't need these flags.
-swift_test=(swift test --disable-keychain --package-path app)
+swift_flags=(--disable-keychain --package-path app)
 dev_dir="$(xcode-select -p 2>/dev/null || true)"
 if [[ "$dev_dir" == */CommandLineTools ]]; then
   frameworks="$dev_dir/Library/Developer/Frameworks"
   libs="$dev_dir/Library/Developer/usr/lib"
-  swift_test+=(
+  swift_flags+=(
     -Xswiftc -F -Xswiftc "$frameworks"
     -Xlinker -rpath -Xlinker "$frameworks"
     -Xlinker -rpath -Xlinker "$libs"
   )
 fi
 
-if step mac "app: swift test, without a server"; then
+if step mac "app: disk image, updates and Swift tests without a server"; then
   # Those that need one skip themselves, and the next part runs only them, by their names.
   others="$(grep -rl 'ROLLTOP_TEST_SERVER' app/Tests | grep -v 'ServerTests\.swift$' || true)"
   [[ -z "$others" ]] || { echo "error: tests that need a server belong into a suite *ServerTests: $others" >&2; exit 1; }
-  env -u ROLLTOP_TEST_SERVER "${swift_test[@]}"
+  (
+    unset ROLLTOP_TEST_SERVER
+    temp="$(mktemp -d "${TMPDIR:-/tmp}/rolltop-mac-tests.XXXXXX")"
+    pids=()
+    names=()
+    clean_up() {
+      for pid in ${pids[@]+"${pids[@]}"}; do kill "$pid" 2>/dev/null || true; done
+      wait || true
+      rm -rf "$temp"
+    }
+    trap clean_up EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    # Keep each test's output together. A failure in any one fails the job.
+    start_test() {
+      local name="$1"
+      shift
+      echo "Starting $name"
+      "$@" > "$temp/$name.log" 2>&1 &
+      pids+=("$!")
+      names+=("$name")
+    }
+
+    # The disk image uses a stand-in app. Updates need Sparkle from the Swift build.
+    start_test "disk image" scripts/test-dmg.sh
+    scripts/build-core.sh
+    swift build --build-tests "${swift_flags[@]}"
+    start_test "updates" scripts/test-updates.ts
+
+    # The window tests take turns with the keyboard. Give them their own main thread
+    # while the editor and model tests run. SwiftPM locks even a --skip-build, so
+    # clone the build on APFS to give the second process its own lock.
+    cp -cR app/.build "$temp/build"
+    windows='^RolltopTests[./]'
+    run=(swift test --skip-build "${swift_flags[@]}")
+    start_test "window tests" "${run[@]}" --scratch-path "$temp/build" --filter "$windows"
+    start_test "other Swift tests" "${run[@]}" --skip "$windows"
+
+    status=0
+    for i in "${!pids[@]}"; do
+      name="${names[i]}"
+      printf '\n==> %s\n' "$name"
+      if ! wait "${pids[i]}"; then
+        echo "FAILED  $name" >&2
+        status=1
+      fi
+      unset 'pids[i]'
+      cat "$temp/$name.log"
+    done
+    exit "$status"
+  )
 fi
 
 # The app's steps with the account window, with two Macs that sync and with letters. A Mac has to
 # run the server for them, with the Worker that the first part has built.
 if step mac-server "app: swift test of what needs a server"; then
   (cd server && bun install --frozen-lockfile)
-  scripts/test-server.sh "${swift_test[@]}" --filter 'ServerTests'
+  scripts/test-server.sh swift test "${swift_flags[@]}" --filter 'ServerTests'
 fi
 
 printf '\n==> All tests%s passed\n' "${part:+ of the part $part}"
