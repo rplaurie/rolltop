@@ -82,11 +82,12 @@ struct LettersServerTests {
         bensNotes.selectSidebar(.sent)
         #expect(bensNotes.mailbox.rows.map(\.title) == ["Re: Hello"])
 
-        // Ada wrote to Ben's name and address, so Ben is a contact under the name she typed.
+        // Ada wrote to Ben's name and address, so Ben is a contact under what she typed.
         try await ada.wait { ada.letters.unreadCount == 1 }
         adasNotes.selectSidebar(.inbox)
         #expect(adasNotes.mailbox.rows.map(\.title) == ["Re: Hello"])
         #expect(adasNotes.mailbox.contacts.map(\.name) == ["Ben \(id)"])
+        #expect(adasNotes.mailbox.contacts.map(\.address) == ["221B Baker Street, London"])
         adasNotes.selectSidebar(.sent)
         #expect(adasNotes.mailbox.rows.map(\.title) == ["Hello"])
 

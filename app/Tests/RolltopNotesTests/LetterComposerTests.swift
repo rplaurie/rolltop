@@ -456,6 +456,55 @@ import Testing
         #expect(mail.written.map(\.recipient) == [.contact(id: lettersContact)])
     }
 
+    @Test func whatTheFieldsShowOfAContact() async throws {
+        try await lockAndUnlock(letters: [])
+        let vault = try #require(notes.vault as? TestVault)
+        let ben = Contact(id: lettersContact, name: "Ben", isNameConfirmed: true, address: "221B Baker Street\nLondon")
+        let cleo = Contact(id: UUID(), name: "Cleo", isNameConfirmed: false)
+        vault.people = [ben, cleo]
+        notes.takeInSyncedChanges()
+        composer.start(.blank)
+        #expect(!composer.isInContacts)
+        composer.choose(.contact(ben.id))
+        #expect(composer.shownName == "Ben" && composer.shownAddress == ben.address && composer.isInContacts)
+        // The same again is no change.
+        (composer.shownName, composer.shownAddress) = ("Ben", "221B Baker Street\nLondon")
+        #expect(composer.recipient == .contact(ben.id))
+
+        // Their name stays with another address, but not their address with another name.
+        composer.shownAddress = "Elsewhere"
+        #expect(composer.recipient == .person && composer.name == "Ben" && !composer.isInContacts)
+        composer.shownAddress = " 221b baker street london"
+        #expect(composer.recipient == .person && composer.isInContacts)
+        composer.choose(.contact(ben.id))
+        composer.shownName = "Be"
+        #expect(composer.recipient == .person && composer.name == "Be" && composer.address.isEmpty)
+        #expect(composer.suggestions.contacts == [ben])
+
+        composer.choose(.contact(cleo.id))
+        #expect(composer.shownAddress.isEmpty && composer.isInContacts && !composer.isRecipientNameConfirmed)
+        composer.shownAddress = "1 Nile Road"
+        composer.edit("Dear Cleo", generation: composer.generation)
+        try await send()
+        #expect(mail.written.last?.recipient == .person(name: "Cleo", address: "1 Nile Road"))
+    }
+
+    @Test func suggestionsAreForgottenWithTheLetter() async throws {
+        try await lockAndUnlock(letters: [])
+        let vault = try #require(notes.vault as? TestVault)
+        vault.people = [Contact(id: lettersContact, name: "Ben", isNameConfirmed: true)]
+        notes.takeInSyncedChanges()
+        composer.start(.blank)
+        composer.shownName = "b"
+        #expect(composer.suggestions.isOpen)
+        composer.leave()
+        #expect(!composer.suggestions.isOpen)
+        composer.start(.blank)
+        composer.shownName = "b"
+        composer.forgetAddressees()
+        #expect(!composer.suggestions.isOpen && composer.name.isEmpty)
+    }
+
     @Test func aWaitingLetterCanGoToSomeoneElse() async throws {
         let id = try mail.write(to: .person(name: "Bne", address: "221B Baker Street"), title: "Hello", body: "# Hello")
         mail.waiting[0].status = .noSuchPerson

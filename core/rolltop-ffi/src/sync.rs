@@ -564,6 +564,7 @@ mod tests {
                     account: ben.clone(),
                     name: "Ben".into(),
                     is_name_confirmed: true,
+                    address: None,
                     key: key(5),
                 }),
                 ..Commit::default()

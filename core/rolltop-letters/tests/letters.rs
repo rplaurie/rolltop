@@ -110,9 +110,12 @@ fn a_letter_and_a_reply() {
     a.exchange();
     assert_eq!(a.inbox(), ["From the other Mac", "Re: Hello"]);
     assert_eq!(a.mac.app(|v| Ok(v.contacts().len())), 1);
-    // Ada typed Ben's name herself, and Ben didn't type hers.
-    assert!(a.mac.app(|v| Ok(v.contacts().remove(0).is_name_confirmed)));
-    assert!(!b2.mac.app(|v| Ok(v.contacts().remove(0).is_name_confirmed)));
+    // Ada typed Ben's name and address herself, and Ben didn't type hers.
+    let bens = a.mac.app(|v| Ok(v.contacts().remove(0)));
+    assert!(bens.is_name_confirmed);
+    assert_eq!(bens.address.as_deref(), Some(ADDRESS));
+    let adas = b2.mac.app(|v| Ok(v.contacts().remove(0)));
+    assert!(!adas.is_name_confirmed && adas.address.is_none());
 }
 
 #[test]

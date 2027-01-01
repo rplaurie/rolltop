@@ -355,6 +355,44 @@ struct PerformanceTests {
         }
     }
 
+    /// As many contacts as there are notes, which is more than anyone has.
+    @Test func manyContacts() async throws {
+        let app = try await TestApp(hasAccount: true, people: (0..<5000).map { i in
+            Contact(id: UUID(), name: "Person \(i)", isNameConfirmed: true, address: i % 3 == 0 ? nil : "\(i) Baker Street\nLondon")
+        })
+        defer { app.close() }
+        let composer = try #require(app.mac?.composer)
+        #expect(composer.contacts.count == 5000)
+        composer.start(.blank)
+        try await app.settle()
+        let name = try app.focusAddress("Name")
+        try await app.measure("type a name that many contacts have", limit: 12, runs: 6) { i in
+            name.insertText(Array("person")[i].description, replacementRange: name.selectedRange())
+        }
+        #expect(composer.suggestions.isOpen)
+        try await app.measure("type a name that no contact has", limit: 16, runs: 24) { _ in
+            name.insertText("x", replacementRange: name.selectedRange())
+        }
+        composer.choose(.contact(composer.contacts[1].id))
+        try await app.settle()
+        let address = try app.focusAddress()
+        address.insertText("x", replacementRange: address.selectedRange())
+        try await app.settle()
+        try await app.measure("type an address with many contacts", limit: 16, runs: 24) { _ in
+            address.insertText("x", replacementRange: address.selectedRange())
+        }
+
+        try await app.measure("open the address book", limit: 90, runs: 6, before: { _ in
+            app.closeSheet()
+            app.focusAddressBookButton()
+        }) { _ in app.press(" ", 49) }
+        #expect(app.hasSheet)
+        app.closeSheet()
+        // As the sheet does.
+        let list = ContactList(composer.contacts)
+        try measure("search the address book", limit: 15) { i in list.query = i % 2 == 0 ? "london" : "nobody" }
+    }
+
     /// More letters than anyone has waiting, in the real outbox. Some are long.
     @Test func aFullOutbox() async throws {
         let app = try await TestApp(hasAccount: true, usesRealOutbox: true)
@@ -616,12 +654,16 @@ private final class TestApp {
 
     /// `mail` are the letters in the Inbox, which come with notes of their own.
     /// With `usesRealOutbox`, letters wait in the vault for a server that never answers.
-    init(hasAccount: Bool = false, mail: [Letter] = [], usesRealOutbox: Bool = false) async throws {
+    init(hasAccount: Bool = false, mail: [Letter] = [], people: [Contact] = [], usesRealOutbox: Bool = false) async throws {
         sample = try SampleVault()
         let defaults = try #require(UserDefaults(suiteName: sample.directory.appending(path: "settings").path))
         var letters: LetterParts?
         if hasAccount {
-            let mac = try TestMac(copying: sample.path, key: SampleVault.key)
+            let mac = try TestMac(copying: sample.path, key: SampleVault.key, contents: people.isEmpty ? nil : {
+                let vault = TestVault($0)
+                vault.people = people
+                return vault
+            })
             mac.store.session = session("token")
             if usesRealOutbox { mac.makeLetters = { vault, _ in try? OfflineLetters(vault: vault) } }
             letters = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
@@ -721,10 +763,30 @@ private final class TestApp {
         window.makeFirstResponder(try #require(letter))
     }
 
+    func press(_ character: String, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
+        window.sendEvent(NSEvent.keyEvent(
+            with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber, context: nil, characters: character, charactersIgnoringModifiers: character,
+            isARepeat: false, keyCode: code
+        )!)
+    }
+
+    /// Goes back from the name to the button beside it.
+    func focusAddressBookButton() {
+        _ = try? focusAddress("Name")
+        press("\u{19}", 48, .shift)
+    }
+
+    var hasSheet: Bool { window.attachedSheet != nil }
+
+    func closeSheet() {
+        (window.attachedSheet?.firstResponder as? NSTextView)?.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+    }
+
     /// Puts the cursor in the address above the letter.
-    func focusAddress() throws -> PrivateTextView {
+    func focusAddress(_ label: String = "Address") throws -> PrivateTextView {
         func fields(in view: NSView) -> [PrivateTextView] { (view as? PrivateTextView).map { [$0] } ?? view.subviews.flatMap(fields) }
-        let address = try #require(fields(in: window.contentView!).first { $0.accessibilityLabel() == "Address" })
+        let address = try #require(fields(in: window.contentView!).first { $0.accessibilityLabel() == label })
         window.makeFirstResponder(address)
         return address
     }

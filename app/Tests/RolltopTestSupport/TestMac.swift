@@ -57,14 +57,14 @@ final class TestMac {
         )
     }
 
-    /// A Mac with a copy of the vault at `path`.
-    convenience init(copying path: String, key: Data) throws {
+    /// A Mac with a copy of the vault at `path`. `contents` can make up some of what is in it.
+    convenience init(copying path: String, key: Data, contents: ((Vault) -> any VaultProtocol)? = nil) throws {
         let directory = try TemporaryDirectory()
         try FileManager.default.copyItem(atPath: path, toPath: directory.url.appending(path: "vault.sqlite").path)
         try self.init(
             directory: directory, settings: SettingsDomain(), keys: MemoryKeyStore(key: key),
             store: MemoryAccountStore(), enclave: FakeEnclave(), touchIDStore: MemoryTouchIDStore(), fake: FakeClient(), client: nil,
-            wrapper: QuickWrapper()
+            wrapper: QuickWrapper(), contents: contents
         )
     }
 
@@ -85,7 +85,8 @@ final class TestMac {
 
     private init(
         directory: TemporaryDirectory, settings: SettingsDomain, keys: MemoryKeyStore, store: MemoryAccountStore,
-        enclave: FakeEnclave, touchIDStore: MemoryTouchIDStore, fake: FakeClient, client: (any AccountClientProtocol)?, wrapper: any PasswordWrapper
+        enclave: FakeEnclave, touchIDStore: MemoryTouchIDStore, fake: FakeClient, client: (any AccountClientProtocol)?, wrapper: any PasswordWrapper,
+        contents: ((Vault) -> any VaultProtocol)? = nil
     ) throws {
         self.directory = directory
         self.settings = settings
@@ -98,6 +99,7 @@ final class TestMac {
         app = AppModel(opener: VaultOpener(
             vaultURL: directory.url.appending(path: "vault.sqlite"), keyStore: keys, wrapper: wrapper
         ), touchID: TouchIDUnlock(enclave: enclave, store: touchIDStore))
+        if let contents { app.contents = contents }
         app.open()
         clientInUse = client ?? fake
         flow = AccountFlow(account: AccountModel(

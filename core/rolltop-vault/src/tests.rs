@@ -921,6 +921,7 @@ fn contact(account: u8, name: &str, is_name_confirmed: bool) -> NewContact {
         account: AccountId::from_bytes([account; 16]),
         name: name.into(),
         is_name_confirmed,
+        address: None,
         key: PublicKey::new(vec![5; 33]).unwrap(),
     }
 }
@@ -1017,6 +1018,35 @@ fn a_contact_gets_the_better_name() {
         let result = save(contact(2, name, is_confirmed));
         assert_eq!(result, (changed, expected.to_owned()), "{name}");
     }
+}
+
+#[test]
+fn a_contact_keeps_the_first_address() {
+    let (_dir, path, mut vault) = new_vault();
+    let with_address = |address: &str| NewContact {
+        address: Some(address.into()),
+        ..contact(2, "ada lovelace", true)
+    };
+    let mut save = |new: NewContact| {
+        let commit = Commit {
+            contact: Some(new),
+            ..Commit::default()
+        };
+        vault.commit(commit).unwrap().contact.is_some()
+    };
+    assert!(save(contact(2, "Somebody", false)));
+    assert!(save(contact(2, "Ada Lovelace", true)));
+    // From before addresses were kept. The name stays as it is.
+    assert!(save(with_address("12 Zebra Square\nLondon")));
+    assert!(!save(with_address("12 zebra square, london")));
+    assert!(!save(contact(2, "Ada Lovelace", true)));
+    drop(vault);
+    let bytes = std::fs::read(&path).unwrap();
+    assert!(!bytes.windows(5).any(|w| w == b"Zebra"));
+    let contact = Vault::open(&path, key()).unwrap().contacts().remove(0);
+    assert_eq!(contact.name, "Ada Lovelace");
+    assert!(contact.is_name_confirmed);
+    assert_eq!(contact.address.unwrap(), "12 Zebra Square\nLondon");
 }
 
 #[test]

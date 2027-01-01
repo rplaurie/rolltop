@@ -54,7 +54,9 @@
 //! until they are updated.
 //!
 //! The name is what the writer calls themselves. Nobody checks it. A name that the user typed
-//! themselves, with the right address, isn't replaced by it.
+//! themselves, with the right address, isn't replaced by it. That address is kept in the
+//! contact, in the vault, so that the user can read it again. The server only ever gets a hash of
+//! it with the name.
 //!
 //! # Once only, and never lost
 //!

@@ -59,8 +59,11 @@ public final class LetterComposer {
     /// Whether the user is asked if the letter should really be discarded.
     public var isAskingToDiscard = false
     public var recipient = Recipient.person
+    /// What was typed for someone new. Fields show `shownName` and `shownAddress`.
     public var name = ""
     public var address = ""
+    /// For the name that the user is typing.
+    public let suggestions = ContactSuggestions()
     /// Asked for only if letters aren't turned on on this Mac.
     public var password = ""
     /// Whether the user has tried to send the letter while they are off. Asking before that would
@@ -256,6 +259,7 @@ public final class LetterComposer {
         recipient = .person
         name = ""
         address = ""
+        suggestions.close()
         password = ""
         text = ""
         savedText = ""
@@ -278,7 +282,8 @@ public final class LetterComposer {
         // A draft remembers by itself whom it answers.
         guard let id = draft ?? original, recipient != .sender else { return }
         guard recipient != .person || !name.isEmpty || !address.isEmpty else { return }
-        addressees[id] = Addressee(recipient: recipient, name: name, address: address)
+        // The contact may be gone by the time that the letter is opened again.
+        addressees[id] = Addressee(recipient: recipient, name: shownName, address: shownAddress)
     }
 
     /// Forgets whom the letters were for that have left the outbox.
@@ -310,6 +315,7 @@ public final class LetterComposer {
         sentAddressees = [:]
         name = ""
         address = ""
+        suggestions.close()
         password = ""
         hasAskedForPassword = false
         // It can say their name.
@@ -515,7 +521,7 @@ public final class LetterComposer {
         case .reply: answers?.contact.map { .contact($0) } ?? .person
         case .person: .person
         }
-        return Addressee(recipient: recipient, name: recipientName, address: address)
+        return Addressee(recipient: recipient, name: recipientName, address: shownAddress)
     }
 
     private var target: LetterRecipient {
@@ -545,17 +551,69 @@ public final class LetterComposer {
     /// Whether that is a name the user has written to, and not only what someone calls themselves.
     public var isRecipientNameConfirmed: Bool {
         if recipient == .sender, case .reply(let letter) = source { return letter.isNameConfirmed }
+        return recipientContact?.isNameConfirmed ?? true
+    }
+
+    /// The contact that the letter goes to. Nil for a name and address that were typed.
+    private var recipientContact: Contact? {
         let id: UUID? = switch recipient {
         case .person: nil
         case .contact(let id): id
         case .sender: answers?.contact
         }
-        return contacts.first { $0.id == id }?.isNameConfirmed ?? true
+        return id.flatMap { id in contacts.first { $0.id == id } }
     }
+
+    /// The name in its field. Changing that of a contact makes it someone new, whose address
+    /// isn't the contact's.
+    public var shownName: String {
+        get { if case .contact = recipient { recipientName } else { name } }
+        set {
+            guard newValue != shownName else { return }
+            if case .contact = recipient {
+                recipient = .person
+                address = ""
+            }
+            name = newValue
+            suggestions.search(newValue, in: contacts)
+        }
+    }
+
+    /// The address in its field, or that of whoever wrote the letter that this one answers. Empty if
+    /// the user never wrote to them with it. Changing that of a contact keeps only their name.
+    public var shownAddress: String {
+        get { recipient == .person ? address : recipientContact?.address ?? "" }
+        set {
+            guard newValue != shownAddress else { return }
+            if case .contact = recipient {
+                name = recipientName
+                recipient = .person
+            }
+            address = newValue
+        }
+    }
+
+    /// Whether the user has whoever gets the letter in their contacts, also if they typed the name
+    /// and address again.
+    public var isInContacts: Bool {
+        guard recipient == .person else { return recipientContact != nil }
+        let name = recipientName
+        if name.isEmpty || Self.isBlank(address) { return false }
+        let typed = Self.withoutSpaces(address)
+        return contacts.contains { contact in
+            guard let known = contact.address, contact.name.compare(name, options: .caseInsensitive) == .orderedSame else { return false }
+            return Self.withoutSpaces(known).compare(typed, options: .caseInsensitive) == .orderedSame
+        }
+    }
+
+    /// Spaces and line breaks don't matter in an address.
+    private static func withoutSpaces(_ text: String) -> String { text.filter { !$0.isWhitespace } }
 
     /// Takes the user's choice.
     public func choose(_ recipient: Recipient) {
         if self.recipient != recipient { self.recipient = recipient }
+        if case .contact = recipient { (name, address) = ("", "") }
+        suggestions.close()
         if [.recipient, .name, .address].contains(failedField) { clearFailure() }
     }
 
@@ -564,7 +622,7 @@ public final class LetterComposer {
     /// The user has changed a field and left it, so what was wrong with it may not be any more.
     /// Until then the failure stays, or the fields would move while they type.
     public func didEdit(_ field: Field) {
-        if failedField == field { clearFailure() }
+        if failedField == field || field == .name && failedField == .recipient { clearFailure() }
     }
 
     private func show(_ error: LettersError) {

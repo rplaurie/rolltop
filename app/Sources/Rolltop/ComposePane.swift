@@ -43,6 +43,9 @@ struct ComposePane: View {
         }
         .background(Color(nsColor: Palette.paper))
         .overlay(alignment: .bottomTrailing) { LetterBar(composer: composer, settings: settings) }
+        .overlayPreferenceValue(NameFieldBounds.self) { bounds in
+            SuggestionList(composer: composer, settings: settings, bounds: bounds) { controller.focus() }
+        }
         .onExitCommand { composer.escape() }
         .onAppear {
             composer.editor = controller

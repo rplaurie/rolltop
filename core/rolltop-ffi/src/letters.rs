@@ -67,6 +67,10 @@ pub struct Contact {
     pub name: String,
     /// See `LetterEntry`.
     pub is_name_confirmed: bool,
+    /// The address that the user wrote to them with, on one or more lines. Nil if they never did:
+    /// letters don't say their writer's address.
+    #[uniffi(default = None)]
+    pub address: Option<String>,
 }
 
 impl From<mail::Contact> for Contact {
@@ -75,6 +79,7 @@ impl From<mail::Contact> for Contact {
             id: contact.id,
             name: contact.name,
             is_name_confirmed: contact.is_name_confirmed,
+            address: contact.address,
         }
     }
 }

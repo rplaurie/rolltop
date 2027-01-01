@@ -350,6 +350,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
                     account: to,
                     name: entry.name,
                     is_name_confirmed: entry.is_name_confirmed,
+                    address: entry.address,
                     key,
                 }),
             })?;

@@ -439,16 +439,20 @@ import Testing
         #expect(mac.mail.written.count == 1)
     }
 
-    @Test func aContactIsChosenAtTheName() async throws {
+    private static let people = [
+        Contact(id: UUID(), name: "", isNameConfirmed: false),
+        Contact(id: UUID(), name: "Ben Jonson", isNameConfirmed: true, address: "221B Baker Street\nLondon"),
+        Contact(id: UUID(), name: "Benedetta", isNameConfirmed: false),
+        Contact(id: UUID(), name: "Cleo", isNameConfirmed: true),
+    ]
+
+    /// Signs in to a vault with `people`, and begins a letter.
+    private func openLetterWithContacts() async throws -> KeyWindow {
         try await mac.flow.account.signIn(name: "Ada", address: "address", password: "password")
         _ = mac.letters
-        let people = [
-            Contact(id: UUID(), name: "Ben", isNameConfirmed: true), Contact(id: UUID(), name: "Cleo", isNameConfirmed: false),
-            Contact(id: UUID(), name: "", isNameConfirmed: false),
-        ]
         mac.app.contents = {
             let vault = TestVault($0)
-            vault.people = people
+            vault.people = Self.people
             return vault
         }
         try await mac.flow.account.turnOnLock(password: "password")
@@ -456,27 +460,82 @@ import Testing
         #expect(await mac.unlock(password: "password") == nil)
         try await mac.wait { mac.letters.isIdle }
         mac.composer.start(.blank)
-        let window = try await openMainWindow()
+        return try await openMainWindow()
+    }
+
+    private func pressArrow(_ key: Int, in window: KeyWindow) async throws {
+        let character = String(UnicodeScalar(key)!)
+        window.sendEvent(try self.key(character, key == NSUpArrowFunctionKey ? 126 : 125, [.function, .numericPad]))
+        try await window.settle()
+    }
+
+    @Test func theNameFindsContacts() async throws {
+        let window = try await openLetterWithContacts()
+        defer { window.close() }
+        let composer = mac.composer
+        let name = try #require(field("Name", in: window)), address = try #require(field("Address", in: window))
+        #expect(!composer.suggestions.isOpen)
+        try await type("ben", in: window) { composer.suggestions.contacts == Array(Self.people[1...2]) }
+        // Return only goes on, because someone new can have a name like this.
+        try await window.press(.return)
+        #expect(window.firstResponder === address && composer.recipient == .person && !composer.suggestions.isOpen)
+
+        window.makeFirstResponder(name)
+        try await type("e", in: window) { composer.suggestions.contacts == [Self.people[2]] }
+        // Esc closes only the list.
+        try await window.press(.escape)
+        #expect(composer.source == .blank && !composer.suggestions.isOpen && composer.name == "bene")
+        name.deleteBackward(nil)
+        try await mac.wait { composer.suggestions.contacts.count == 2 }
+        try await pressArrow(NSDownArrowFunctionKey, in: window)
+        #expect(composer.suggestions.highlighted == 0 && window.firstResponder === name)
+        try await window.press(.return)
+        #expect(composer.recipient == .contact(Self.people[1].id) && !composer.suggestions.isOpen && composer.isInContacts)
+        #expect(name.string == "Ben Jonson" && address.string == "221B Baker Street\nLondon")
+        let letter = try #require(editors(in: window).first)
+        #expect(window.firstResponder === letter)
+
+        // Another name is someone else, who doesn't live there.
+        window.makeFirstResponder(name)
+        name.setSelectedRange(NSRange(location: name.string.utf16.count, length: 0))
+        try await type("s", in: window) { composer.name == "Ben Jonsons" }
+        #expect(composer.recipient == .person && address.string.isEmpty && !composer.isInContacts)
+        name.deleteBackward(nil)
+        try await mac.wait { composer.suggestions.contacts == [Self.people[1]] }
+        try await window.settle()
+        // A click chooses too. The list begins right below the name.
+        let place = name.convert(NSPoint(x: 40, y: name.bounds.maxY + 30), to: nil)
+        try await window.click(at: place)
+        #expect(composer.recipient == .contact(Self.people[1].id) && window.firstResponder === letter)
+        try await type("Dear Ben", in: window) { composer.text == "Dear Ben" }
+        try await pressSend(in: window)
+        #expect(mac.mail.written.map(\.recipient) == [.contact(id: Self.people[1].id)])
+    }
+
+    @Test func theAddressBookFindsAndChoosesAContact() async throws {
+        let window = try await openLetterWithContacts()
         defer { window.close() }
         window.sendEvent(try key("\u{19}", 48, .shift))
         try await window.settle()
         #expect(!(window.firstResponder is NSTextView))
-
-        let menu = ContactsMenu(composer: mac.composer) { mac.composer.choose($0) }
-        #expect(menu.items.map(\.title) == ["Someone New", "", "Ben", "Cleo (what they call themselves)", "Someone without a name"])
-        #expect(menu.items.map(\.state) == [.on, .off, .off, .off, .off])
-        menu.performActionForItem(at: 3)
-        #expect(mac.composer.recipient == .contact(people[1].id) && !mac.composer.isRecipientNameConfirmed)
+        try await window.press(.space)
+        try await mac.wait { window.attachedSheet != nil }
+        let sheet = try #require(window.attachedSheet)
+        try await mac.wait { sheet.firstResponder is PrivateTextView }
+        let search = try #require(sheet.firstResponder as? PrivateTextView)
+        #expect(search.accessibilityLabel() == "Search contacts")
+        search.insertText("cleo", replacementRange: search.selectedRange())
         try await window.settle()
-        // Nobody knows their address here.
-        #expect(fields(in: window).isEmpty)
-        let letter = try await editLetter(in: window)
+        search.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        try await mac.wait { window.attachedSheet == nil }
+        #expect(mac.composer.recipient == .contact(Self.people[3].id))
+        // Rolltop doesn't know it, and the letter needs none.
+        try await window.settle()
+        #expect(field("Name", in: window)?.string == "Cleo" && field("Address", in: window)?.string == "")
+        #expect(field("Address", in: window)?.accessibilityPlaceholderValue() == "Address not known")
         try await type("Dear Cleo", in: window) { mac.composer.text == "Dear Cleo" }
-        window.sendEvent(try key("\u{19}", 48, .shift))
-        try await window.settle()
-        #expect(window.firstResponder !== letter)
         try await pressSend(in: window)
-        #expect(mac.mail.written.map(\.recipient) == [.contact(id: people[1].id)])
+        #expect(mac.mail.written.map(\.recipient) == [.contact(id: Self.people[3].id)])
     }
 
     @Test func aReplyOnlySaysWhomItGoesTo() async throws {

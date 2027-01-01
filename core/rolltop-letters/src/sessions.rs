@@ -81,6 +81,8 @@ impl<'a> Sessions<'a> {
             account: account.clone(),
             name: name.clone(),
             is_name_confirmed: false,
+            // A letter doesn't say it.
+            address: None,
             key: self.trusted_key(&account)?,
         };
         let letter = NewLetter {

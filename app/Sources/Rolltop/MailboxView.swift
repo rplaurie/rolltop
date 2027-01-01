@@ -34,7 +34,8 @@ struct MailboxView: View {
                                 .foregroundStyle(Color(nsColor: Palette.text))
                                 .accessibilityAddTraits(.isHeader)
                             Spacer()
-                            PaperButton(title: "New Letter", font: font, size: 14) { actions.compose(.blank) }
+                            PaperButton(title: "New", font: font, size: 14) { actions.compose(.blank) }
+                                .accessibilityLabel("New Letter")
                                 .help("Write a new letter (⌥⌘N)")
                         }
                         ForEach(notices(hasRows: !rows.isEmpty), id: \.self) { NoticeView(notice: $0, actions: actions, font: font) }
@@ -222,7 +223,7 @@ private struct LetterRow: View {
 }
 
 /// Besides the highlight of `paperRow`, a row gets darker as soon as the mouse button is down.
-private struct RowButtonStyle: ButtonStyle {
+struct RowButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label.background {
             RoundedRectangle(cornerRadius: 10)

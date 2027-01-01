@@ -26,14 +26,22 @@ public struct PrivateTextField: NSViewRepresentable {
         var next: () -> Bool
         /// Shift-Tab.
         var previous: () -> Bool
+        /// The up and down arrows, with -1 and 1, for a list below the field. Return whether there is one.
+        var move: (Int) -> Bool
+        /// Return in a field with one line, if it does something else than Tab.
+        var submit: (() -> Bool)?
 
-        public init(escape: @escaping () -> Bool, next: @escaping () -> Bool, previous: @escaping () -> Bool) {
-            (self.escape, self.next, self.previous) = (escape, next, previous)
+        public init(
+            escape: @escaping () -> Bool, next: @escaping () -> Bool, previous: @escaping () -> Bool,
+            move: @escaping (Int) -> Bool = { _ in false }, submit: (() -> Bool)? = nil
+        ) {
+            (self.escape, self.next, self.previous, self.move, self.submit) = (escape, next, previous, move, submit)
         }
     }
 
-    /// The placeholder, and what VoiceOver calls the field.
+    /// What VoiceOver calls the field. Also the placeholder, if that isn't another one.
     let label: String
+    let placeholder: String
     @Binding var text: String
     let style: EditorStyle
     let controller: PrivateTextFieldController
@@ -47,11 +55,12 @@ public struct PrivateTextField: NSViewRepresentable {
     let onEndEditing: () -> Void
 
     public init(
-        _ label: String, text: Binding<String>, style: EditorStyle, controller: PrivateTextFieldController,
+        _ label: String, placeholder: String? = nil, text: Binding<String>, style: EditorStyle, controller: PrivateTextFieldController,
         hasSeveralLines: Bool = false, takesFocus: Bool = false, isEditable: Bool = true, failure: String? = nil,
         keys: Keys, onEndEditing: @escaping () -> Void = {}
     ) {
         self.label = label
+        self.placeholder = placeholder ?? label
         _text = text
         self.style = style
         self.controller = controller
@@ -82,6 +91,7 @@ public struct PrivateTextField: NSViewRepresentable {
     private func update(_ view: PrivateTextView) {
         controller.textView = view
         view.keys = keys
+        view.setPlaceholder(placeholder)
         view.setStyle(style)
         if view.isEditable != isEditable { view.isEditable = isEditable }
         view.setAccessibilityHelp(failure)
@@ -131,7 +141,7 @@ public final class PrivateTextView: NSTextView {
     /// More than any name or address has. It keeps a paste by mistake from holding up the app.
     static let maximumLength = 4000
 
-    private var label = ""
+    private var placeholderText = ""
     private var hasSeveralLines = false
     private var style: EditorStyle?
     var keys: PrivateTextField.Keys?
@@ -139,7 +149,6 @@ public final class PrivateTextView: NSTextView {
     var takesFocusInWindow = false
 
     func configure(label: String, hasSeveralLines: Bool) {
-        self.label = label
         self.hasSeveralLines = hasSeveralLines
         isRichText = false
         importsGraphics = false
@@ -161,7 +170,13 @@ public final class PrivateTextView: NSTextView {
         textContainer?.widthTracksTextView = false
         textContainer?.containerSize = NSSize(width: 0, height: CGFloat.greatestFiniteMagnitude)
         setAccessibilityLabel(label)
-        setAccessibilityPlaceholderValue(label)
+    }
+
+    func setPlaceholder(_ text: String) {
+        guard text != placeholderText else { return }
+        placeholderText = text
+        setAccessibilityPlaceholderValue(text)
+        needsDisplay = true
     }
 
     // MARK: What macOS must not do
@@ -249,7 +264,9 @@ public final class PrivateTextView: NSTextView {
         case #selector(insertTab(_:)): keys?.next()
         case #selector(insertBacktab(_:)): keys?.previous()
         case #selector(insertNewline(_:)), #selector(insertLineBreak(_:)), #selector(insertNewlineIgnoringFieldEditor(_:)):
-            hasSeveralLines ? false : keys?.next()
+            hasSeveralLines ? false : keys.map { ($0.submit ?? $0.next)() }
+        case #selector(moveUp(_:)): keys?.move(-1)
+        case #selector(moveDown(_:)): keys?.move(1)
         default: false
         }
         if isHandled == true { return }
@@ -320,7 +337,7 @@ public final class PrivateTextView: NSTextView {
     private var placeholder: NSAttributedString {
         var attributes = typingAttributes
         attributes[.foregroundColor] = style?.syntaxColor
-        return NSAttributedString(string: label, attributes: attributes)
+        return NSAttributedString(string: placeholderText, attributes: attributes)
     }
 
     public override func draw(_ dirtyRect: NSRect) {

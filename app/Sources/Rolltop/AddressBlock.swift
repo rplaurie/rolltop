@@ -19,7 +19,7 @@ struct AddressBlock: View {
     let text: MarkdownEditorController
     @State private var name = PrivateTextFieldController()
     @State private var address = PrivateTextFieldController()
-    @State private var contactsAnchor = NSView()
+    @State private var isChoosingContact = false
     @FocusState private var focus: Focus?
     @Environment(\.openWindow) private var openWindow
 
@@ -49,6 +49,15 @@ struct AddressBlock: View {
             if composer.failure != nil { showFailure() }
         }
         .onChange(of: composer.failureCount) { showFailure() }
+        .sheet(isPresented: $isChoosingContact) {
+            ContactsSheet(contacts: composer.contacts, chosen: chosenContact, settings: settings) { contact in
+                isChoosingContact = false
+                composer.choose(.contact(contact.id))
+                text.focus()
+            } close: {
+                isChoosingContact = false
+            }
+        }
     }
 
     /// Whether a new letter starts here and not in its text.
@@ -60,62 +69,95 @@ struct AddressBlock: View {
     // MARK: Parts
 
     @ViewBuilder private var recipient: some View {
+        let isAnswer = composer.recipient == .sender, baseline = style.addressBaseline
         HStack(alignment: .firstTextBaseline, spacing: 12) {
-            if composer.recipient == .person {
-                field("Name", .name, $composer.name, name, keys: .init(escape: leave) {
-                    address.focus()
-                    return true
-                } previous: {
-                    goToContacts()
-                })
-                .alignmentGuide(.firstTextBaseline) { _ in style.addressBaseline }
-            } else {
+            if isAnswer {
                 recipientName
+            } else {
+                field("Name", .name, $composer.shownName, name, keys: .init(escape: {
+                    if composer.suggestions.isOpen { composer.suggestions.close() } else { composer.escape() }
+                    return true
+                }, next: {
+                    if let contact = composer.suggestions.highlightedContact {
+                        composer.choose(.contact(contact.id))
+                        text.focus()
+                    } else {
+                        address.focus()
+                    }
+                    return true
+                }, previous: {
+                    goToContacts()
+                }, move: {
+                    composer.suggestions.move(by: $0)
+                }))
+                .alignmentGuide(.firstTextBaseline) { _ in baseline }
+                .anchorPreference(key: NameFieldBounds.self, value: .bounds) { $0 }
             }
             if hasContacts {
-                PaperButton(title: "Contacts", font: settings.font, size: LetterBar.size(settings), isQuiet: true, action: showContacts)
+                PaperButton(
+                    title: "Contacts", systemImage: "character.book.closed", font: settings.font, size: LetterBar.size(settings), isQuiet: true
+                ) { isChoosingContact = true }
                     .focused($focus, equals: .contacts)
-                    .help("Choose someone you know")
-                    .background(Anchor(view: contactsAnchor))
-                    // The word ends where the text does.
+                    .help("Choose from your contacts")
+                    // The icon ends where the text does.
                     .padding(.trailing, -LetterBar.size(settings) * 0.5)
                     .disabled(composer.isSending)
             }
         }
         failure(.recipient)
         failure(.name)
-        if composer.recipient == .person {
-            field("Address", .address, $composer.address, address, hasSeveralLines: true, keys: .init(escape: leave) {
+        if isAnswer {
+            if !composer.shownAddress.isEmpty { knownAddress }
+            PaperNote("The letter is an answer to theirs.", font: settings.font, size: size)
+        } else {
+            let placeholder = composer.recipient == .person ? "Address" : Contact.withoutAddress
+            field("Address", .address, placeholder: placeholder, $composer.shownAddress, address, hasSeveralLines: true, keys: .init(escape: leave) {
                 if composer.asksForPassword { focus = .password } else { text.focus() }
                 return true
             } previous: {
                 name.focus()
                 return true
             })
+            .alignmentGuide(.firstTextBaseline) { _ in baseline }
+            .contactMark(composer.isInContacts, after: composer.shownAddress.isEmpty ? placeholder : composer.shownAddress, style: style)
             failure(.address)
-        } else {
-            PaperNote(composer.recipient == .sender ? "The letter is an answer to theirs." : "One of your contacts.", font: settings.font, size: size)
+            if !composer.isRecipientNameConfirmed {
+                PaperNote("The name is what they call themselves.", font: settings.font, size: size)
+            }
         }
     }
 
+    /// That of whoever wrote the letter that this one answers.
+    private var knownAddress: some View {
+        Text(verbatim: composer.shownAddress)
+            .font(Font(style.typeface.font(size: style.textSize)))
+            .fixedSize(horizontal: false, vertical: true)
+            .textSelection(.enabled)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contactMark(composer.isInContacts, after: composer.shownAddress, style: style)
+            .padding(.vertical, style.textSize * 0.1)
+    }
+
     private func field(
-        _ label: String, _ id: LetterComposer.Field, _ text: Binding<String>, _ controller: PrivateTextFieldController,
+        _ label: String, _ id: LetterComposer.Field, placeholder: String? = nil, _ text: Binding<String>, _ controller: PrivateTextFieldController,
         hasSeveralLines: Bool = false, keys: PrivateTextField.Keys
     ) -> some View {
         PrivateTextField(
-            label, text: text, style: style, controller: controller, hasSeveralLines: hasSeveralLines,
+            label, placeholder: placeholder, text: text, style: style, controller: controller, hasSeveralLines: hasSeveralLines,
             takesFocus: id == .name && Self.takesFocus(composer), isEditable: !composer.isSending,
             failure: composer.failedField == id ? composer.failure : nil, keys: keys
-        ) { composer.didEdit(id) }
+        ) {
+            composer.didEdit(id)
+            if id == .name { composer.suggestions.close() }
+        }
     }
 
-    /// Someone whose address Rolltop doesn't have, only their account.
+    /// Whoever wrote the letter that this one answers.
     private var recipientName: some View {
         let name = composer.recipientName
-        let nobody = composer.recipient == .sender ? "Whoever wrote the letter" : ContactsMenu.nameless
-        let mark = name.isEmpty || composer.isRecipientNameConfirmed ? "" : ContactsMenu.unconfirmedMark
+        let mark = name.isEmpty || composer.isRecipientNameConfirmed ? "" : Contact.unconfirmedMark
         // Others choose their names, so nothing in them is Markdown.
-        return Text("\(Text(verbatim: name.isEmpty ? nobody : name))\(Text(verbatim: mark).foregroundStyle(Color(nsColor: Palette.syntax)))")
+        return Text("\(Text(verbatim: name.isEmpty ? "Whoever wrote the letter" : name))\(Text(verbatim: mark).foregroundStyle(Color(nsColor: Palette.syntax)))")
             .font(Font(style.typeface.font(size: style.textSize)))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)
@@ -158,14 +200,8 @@ struct AddressBlock: View {
 
     private var hasContacts: Bool { composer.recipient != .sender && !composer.contacts.isEmpty }
 
-    private func showContacts() {
-        let menu = ContactsMenu(composer: composer) { recipient in
-            composer.choose(recipient)
-            // The fields come and go with this update.
-            DispatchQueue.main.async { if recipient == .person { name.focus() } else { text.focus() } }
-        }
-        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: -4), in: contactsAnchor)
-    }
+    /// Highlighted in the list.
+    private var chosenContact: UUID? { if case .contact(let id) = composer.recipient { id } else { nil } }
 
     // MARK: Focus
 
@@ -185,7 +221,7 @@ struct AddressBlock: View {
             focus = .password
             return true
         }
-        guard composer.recipient == .person else { return goToContacts() }
+        guard composer.recipient != .sender else { return goToContacts() }
         address.focus()
         return true
     }
@@ -198,7 +234,7 @@ struct AddressBlock: View {
         DispatchQueue.main.async {
             switch composer.failedField {
             case .recipient, .name:
-                if composer.recipient == .person { name.focus() } else { _ = goToContacts() }
+                if composer.recipient != .sender { name.focus() } else { _ = goToContacts() }
             case .address: address.focus()
             case .password: focus = .password
             case .text: text.focus()
@@ -214,46 +250,26 @@ struct AddressBlock: View {
     }
 }
 
-/// Where a menu opens.
-private struct Anchor: NSViewRepresentable {
-    let view: NSView
-
-    func makeNSView(context: Context) -> NSView { view }
-    func updateNSView(_ view: NSView, context: Context) {}
-}
-
-/// Chooses a contact, or someone new by name and address. It's made when it opens, because there
-/// can be many.
-final class ContactsMenu: NSMenu {
-    static let nameless = "Someone without a name"
-    static let unconfirmedMark = " (what they call themselves)"
-
-    private let choose: (LetterComposer.Recipient) -> Void
-
-    @MainActor init(composer: LetterComposer, choose: @escaping (LetterComposer.Recipient) -> Void) {
-        self.choose = choose
-        super.init(title: "Contacts")
-        add("Someone New", .person, isChosen: composer.recipient == .person)
-        addItem(.separator())
-        for contact in composer.contacts {
-            let mark = contact.isNameConfirmed || contact.name.isEmpty ? "" : Self.unconfirmedMark
-            let recipient = LetterComposer.Recipient.contact(contact.id)
-            add(contact.name.isEmpty ? Self.nameless : contact.name + mark, recipient, isChosen: composer.recipient == recipient)
-        }
-    }
-
-    @available(*, unavailable)
-    required init(coder: NSCoder) { fatalError("Not used") }
-
-    private func add(_ title: String, _ recipient: LetterComposer.Recipient, isChosen: Bool) {
-        let item = NSMenuItem(title: title, action: #selector(didChoose(_:)), keyEquivalent: "")
-        item.target = self
-        item.representedObject = recipient
-        item.state = isChosen ? .on : .off
-        addItem(item)
-    }
-
-    @objc private func didChoose(_ item: NSMenuItem) {
-        if let recipient = item.representedObject as? LetterComposer.Recipient { choose(recipient) }
+private extension View {
+    /// Shows that an address is one of a contact, right after its first line.
+    func contactMark(_ isInContacts: Bool, after address: String, style: EditorStyle) -> some View {
+        let size = style.textSize * 0.8
+        return padding(.trailing, isInContacts ? size * 1.8 : 0)
+            .overlay(alignment: .leadingFirstTextBaseline) {
+                if isInContacts {
+                    HStack(alignment: .firstTextBaseline, spacing: size * 0.5) {
+                        Text(verbatim: String(address.prefix { $0 != "\n" }))
+                            .font(Font(style.typeface.font(size: style.textSize)))
+                            .lineLimit(1)
+                            .hidden()
+                            .allowsHitTesting(false)
+                        Image(systemName: "checkmark.circle")
+                            .font(.system(size: size))
+                            .foregroundStyle(Color(nsColor: Palette.syntax))
+                            .help("In your contacts")
+                            .accessibilityLabel("In your contacts")
+                    }
+                }
+            }
     }
 }

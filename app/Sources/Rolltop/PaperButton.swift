@@ -5,6 +5,8 @@ import SwiftUI
 /// it, and Space and Return press it.
 struct PaperButton: View {
     let title: String
+    /// Shows in place of the title, which is then only for VoiceOver.
+    var systemImage: String?
     let font: EditorFont
     var size: CGFloat = 17
     /// Without the coloured shape, for what matters less.
@@ -17,7 +19,9 @@ struct PaperButton: View {
     @Environment(\.isEnabled) private var isEnabled
 
     var body: some View {
-        Button(title, action: action)
+        Button(action: action) {
+            if let systemImage { Label(title, systemImage: systemImage).labelStyle(.iconOnly) } else { Text(title) }
+        }
             .buttonStyle(PaperButtonStyle(
                 font: Font(font.font(size: size)), size: size, isQuiet: isQuiet, isFloating: isFloating,
                 isHovered: isHovered && isEnabled, isFocused: isFocused

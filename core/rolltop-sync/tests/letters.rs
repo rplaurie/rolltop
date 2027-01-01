@@ -29,6 +29,7 @@ fn contact(n: u8, name: &str, is_name_confirmed: bool, key: u8) -> NewContact {
         account: account(n),
         name: name.into(),
         is_name_confirmed,
+        address: is_name_confirmed.then(|| format!("Address {n}")),
         key: PublicKey::new(vec![key; 33]).unwrap(),
     }
 }
@@ -176,7 +177,7 @@ fn a_letter_deleted_before_the_first_sync_stays_deleted() {
 }
 
 #[test]
-fn an_accepted_key_and_a_confirmed_name_reach_the_other_mac() {
+fn an_accepted_key_a_confirmed_name_and_an_address_reach_the_other_mac() {
     let (server, a, b) = two_macs();
     add_contact(&a, contact(9, "Somebody", false, 1));
     settle(&[&a, &b], &server);
@@ -192,6 +193,7 @@ fn an_accepted_key_and_a_confirmed_name_reach_the_other_mac() {
         ("Ada Lovelace", new_key)
     );
     assert!(contact.is_name_confirmed);
+    assert_eq!(contact.address.unwrap(), "Address 9");
 }
 
 #[test]

@@ -28,6 +28,8 @@
 //! - **The name** is what the user typed to find the person, if they did: together with the
 //!   address it led to this account. Otherwise it is what the first letter said, which the
 //!   server and the user can't check.
+//! - **The address** is the one that the user typed with that name. Letters don't say their
+//!   writer's, so it is missing for anyone whom the user has never written to by name and address.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -91,6 +93,8 @@ pub struct Contact {
     /// Whether the user found the person with this name and their address. Otherwise it is
     /// only what the person calls themselves.
     pub is_name_confirmed: bool,
+    /// The address that the user found the person with, as they typed it.
+    pub address: Option<String>,
     /// The account key that the user trusts.
     pub key: PublicKey,
 }
@@ -114,6 +118,8 @@ pub struct NewContact {
     pub account: AccountId,
     pub name: String,
     pub is_name_confirmed: bool,
+    /// Only used if the contact has none yet.
+    pub address: Option<String>,
     /// Only used if the contact is new.
     pub key: PublicKey,
 }
@@ -135,6 +141,8 @@ pub(crate) struct LetterPart {
 pub(crate) struct ContactPart {
     account: AccountId,
     is_name_confirmed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    address: Option<String>,
     key: PublicKey,
     /// How often the user has accepted another key.
     #[serde(default)]
@@ -167,6 +175,9 @@ pub(crate) fn merge_contacts(ours: &Payload, theirs: &Payload) -> Payload {
         if ours_part.is_name_confirmed && !merged_part.is_name_confirmed {
             merged_part.is_name_confirmed = true;
             merged.title.clone_from(&ours.title);
+        }
+        if merged_part.address.is_none() {
+            merged_part.address.clone_from(&ours_part.address);
         }
         if ours_part.key_changes > merged_part.key_changes {
             merged_part.key_changes = ours_part.key_changes;
@@ -270,6 +281,7 @@ impl Mail {
                 account: contact.account.clone(),
                 name: payload.title.clone(),
                 is_name_confirmed: contact.is_name_confirmed,
+                address: contact.address.clone(),
                 key: contact.key.clone(),
             };
             self.contacts.insert(id, (contact, version));
@@ -326,6 +338,7 @@ impl Mail {
                 let part = ContactPart {
                     account: new.account,
                     is_name_confirmed: new.is_name_confirmed,
+                    address: new.address,
                     key: new.key,
                     key_changes: 0,
                 };
@@ -336,20 +349,26 @@ impl Mail {
             }
             Some((contact, _)) => {
                 // A letter spells its writer's name as they do, which the user may not have.
-                let is_better = if contact.is_name_confirmed {
+                let is_better_name = if contact.is_name_confirmed {
                     !new.is_name_confirmed
                         && is_same_name(&contact.name, &new.name)
                         && contact.name != new.name
                 } else {
                     new.is_name_confirmed
                 };
-                if !is_better {
+                let new_address = new.address.filter(|_| contact.address.is_none());
+                if !is_better_name && new_address.is_none() {
                     return Ok(None);
                 }
                 let mut payload = stored_contact(tx, key, id)?;
-                payload.title = new.name;
+                if is_better_name {
+                    payload.title = new.name;
+                }
                 if let Some(part) = &mut payload.contact {
-                    part.is_name_confirmed = true;
+                    part.is_name_confirmed |= is_better_name;
+                    if new_address.is_some() {
+                        part.address = new_address;
+                    }
                 }
                 payload
             }

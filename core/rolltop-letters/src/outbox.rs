@@ -93,8 +93,12 @@ pub struct Unsent {
 pub(crate) struct Entry {
     /// `None` until the server has said who has the name and address.
     pub to: Option<AccountId>,
-    /// A hash of the name and address. Nothing else is kept of the address.
+    /// A hash of the name and address. The server gets nothing else of the address.
     pub identity: Option<Identity>,
+    /// The address as the user typed it, for their contact. Missing if the letter goes to a
+    /// contact already, or is from an older version of the app.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub address: Option<String>,
     pub name: String,
     pub is_name_confirmed: bool,
     /// In Unix milliseconds, so that letters keep their order.
@@ -239,6 +243,15 @@ pub(crate) struct Writer<'a> {
     pub name: &'a str,
 }
 
+/// An address as the user typed it, without what only takes up room.
+fn tidy(address: &str) -> String {
+    let lines = address
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
+    let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
+    lines.join("\n")
+}
+
 /// Puts a letter in the outbox.
 pub(crate) fn write(
     vault: &mut Vault,
@@ -248,6 +261,7 @@ pub(crate) fn write(
     body: &str,
     now: SystemTime,
 ) -> Result<LetterId> {
+    let mut typed_address = None;
     let (account, identity, name, is_name_confirmed) = match to {
         To::Contact(id) => {
             let contact = vault.contact(*id)?;
@@ -263,6 +277,7 @@ pub(crate) fn write(
         }
         To::Person { name, address } => {
             let identity = Identity::of(&Name::new(name)?, &Address::new(address)?);
+            typed_address = Some(tidy(address));
             // The server knows them by exactly this name and address, or doesn't.
             (None, Some(identity), name.trim().to_owned(), true)
         }
@@ -284,6 +299,7 @@ pub(crate) fn write(
     let entry = Entry {
         to: account,
         identity,
+        address: typed_address,
         name,
         is_name_confirmed,
         written_at: millis(now),
