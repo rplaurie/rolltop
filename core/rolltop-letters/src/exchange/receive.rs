@@ -132,7 +132,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
         let mut has_asked = false;
         loop {
             let (result, saved) = self.with(|vault| {
-                let mut sessions = Sessions::receiving(vault, self.me(), letter.sent_at);
+                let mut sessions = Sessions::receiving(vault, self.me(), letter.sent_at, now);
                 let result =
                     SignalSessions.decrypt(&mut sessions, &envelope, body, now, LONGEST_WAIT);
                 Ok((result, sessions.saved))

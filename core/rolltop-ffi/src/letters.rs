@@ -33,11 +33,12 @@ pub enum LetterMailbox {
 pub struct LetterEntry {
     pub id: Uuid,
     pub mailbox: LetterMailbox,
-    /// Who wrote it, or for Sent, who got it. If the user has written to them by this name and
-    /// address, it is that name, whatever the letter says. Can be empty.
+    /// Who wrote it, or for Sent, who got it. If the server has found them by a name and address,
+    /// it is that name, whatever the letter says. Can be empty.
     pub name: String,
-    /// Whether `name` is one that the user has written to. If not, it is only what the sender
-    /// calls themselves.
+    /// Whether the server has found them by `name` and an address: the user has written to them,
+    /// or has got a letter with both (see `check_addresses`). If not, it is only what the letter
+    /// says.
     pub is_name_confirmed: bool,
     /// Empty if the letter has none.
     pub title: String,
@@ -67,8 +68,9 @@ pub struct Contact {
     pub name: String,
     /// See `LetterEntry`.
     pub is_name_confirmed: bool,
-    /// The address that the user wrote to them with, on one or more lines. Nil if they never did:
-    /// letters don't say their writer's address.
+    /// The address that the user wrote to them with, on one or more lines. If they never did, the
+    /// one from a letter, once `check_addresses` has found that it is theirs. Nil if neither is
+    /// known.
     #[uniffi(default = None)]
     pub address: Option<String>,
 }
@@ -121,6 +123,16 @@ impl Vault {
             entry: entry(&vault, letter.entry),
             body: letter.body,
         })
+    }
+
+    /// The address of who wrote a letter in the Inbox, as in `Contact`. Nil if it isn't known.
+    pub fn writer_address(&self, letter: Uuid) -> Result<Option<String>, VaultError> {
+        let vault = self.lock()?;
+        let entry = vault.letter_entry(letter)?;
+        if entry.mailbox != LetterMailbox::Inbox {
+            return Ok(None);
+        }
+        Ok((vault.contact_of(&entry.account)).and_then(|contact| contact.address))
     }
 
     /// Marks a letter as read, on all of the user's Macs. There is no way back.
@@ -325,6 +337,10 @@ pub enum LettersError {
     #[error("the vault failed: {message}")]
     Vault { message: String },
 
+    /// The session has no address, or another account's. Every letter says its writer's. See
+    /// `session_with_address`.
+    #[error("the user's address isn't known")]
+    NeedsAddress,
     /// Nobody can have the recipient's name or address. It is one of the first three cases of
     /// `AccountError`.
     #[error("{problem}")]
@@ -368,6 +384,7 @@ impl From<core::Error> for LettersError {
             E::Rule(error) => Self::Recipient {
                 problem: error.into(),
             },
+            E::NeedsAddress => Self::NeedsAddress,
             E::ToYourself => Self::ToYourself,
             E::TooLarge => Self::TooLarge,
             E::MayBeSent => Self::MayBeSent,
@@ -554,7 +571,12 @@ impl Letters {
         Ok(Arc::new(Self {
             client,
             vault,
-            letters: core::Letters::new(account.clone(), identity.clone(), session.name.clone()),
+            letters: core::Letters::new(
+                account.clone(),
+                identity.clone(),
+                session.name,
+                session.address,
+            ),
             session: Session {
                 account_id: account,
                 token,
@@ -564,7 +586,8 @@ impl Letters {
     }
 
     /// Puts a snapshot of a note into the outbox, as Markdown. The next exchange sends it. The
-    /// letter also says the user's name, but not their address.
+    /// letter also says the user's name and address. Fails with `NeedsAddress` if the session
+    /// has none.
     pub fn write(&self, to: LetterRecipient, title: String, body: String) -> Result<Uuid> {
         let to = match to {
             LetterRecipient::Contact { id } => core::To::Contact(id),
@@ -672,6 +695,31 @@ impl Letters {
         .await
     }
 
+    /// Looks up the addresses that letters say their writers have, and adds those that are true
+    /// to the contacts. Call it after an exchange; nothing waits for it. Returns in how many
+    /// seconds to call it again, or nil if there is nothing more to check. If it can't go on, the
+    /// next exchange is soon enough.
+    ///
+    /// The observer is used as for an exchange.
+    pub async fn check_addresses(self: Arc<Self>, observer: Arc<dyn SyncObserver>) -> Option<u32> {
+        in_background(move || {
+            let vault = ObservedVault {
+                vault: self.vault.clone(),
+                observer: observer.clone(),
+            };
+            let (checked, _) = self.letters.check_addresses(&vault, &self.server());
+            if !checked.contacts.is_empty() {
+                observer.vault_changed(VaultChanges {
+                    contacts: true,
+                    ..Default::default()
+                });
+            }
+            let wait = checked.wait_seconds?;
+            Some(u32::try_from(wait).unwrap_or(u32::MAX))
+        })
+        .await
+    }
+
     /// After `NeedsPassword`: checks the password and keeps what the next exchange needs, in
     /// memory only.
     pub async fn turn_on(self: Arc<Self>, password: String) -> Result<()> {
@@ -774,6 +822,7 @@ mod tests {
             account_id: account.to_text(),
             identity: identity.to_text(),
             token: SessionToken::from_bytes([2; 32]).to_text(),
+            address: Some(address.into()),
         };
         let letters = Letters::new(client.clone(), vault.clone(), session.clone()).unwrap();
         let person = |name: &str| LetterRecipient::Person {
@@ -814,6 +863,13 @@ mod tests {
             Some(LettersError::Offline { .. })
         ));
         assert!(letters.macs().unwrap().is_empty());
+
+        // Somebody who signed in with an older version of the app.
+        session.address = None;
+        let old = Letters::new(client.clone(), vault.clone(), session.clone()).unwrap();
+        let error = old.write(person("Ben Jonson"), "Title".into(), "# Text".into());
+        assert_eq!(error, Err(LettersError::NeedsAddress));
+        assert_eq!(old.outbox().unwrap().letters.len(), 1);
 
         letters.retry(id).unwrap();
         letters.discard(id).unwrap();

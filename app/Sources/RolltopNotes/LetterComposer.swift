@@ -36,7 +36,7 @@ public final class LetterComposer {
 
     /// What a failure can be about.
     public enum Field: Hashable, Sendable {
-        case recipient, name, address, password, text
+        case recipient, name, address, ownAddress, password, text
         /// There is none, and only an account can send letters.
         case account
     }
@@ -69,6 +69,10 @@ public final class LetterComposer {
     /// Whether the user has tried to send the letter while they are off. Asking before that would
     /// move the text while they write, because letters can be turned off at any time.
     private var hasAskedForPassword = false
+    /// The user's own address, which goes into the letter. Asked for only if they signed in with a
+    /// version of Rolltop that didn't keep it, and once: after that, Rolltop knows it.
+    public var ownAddress = ""
+    private var hasAskedForOwnAddress = false
     /// The letter's Markdown. If it starts with a heading, that is the title. Views don't hear
     /// when it changes: only the editor changes it while the user writes, and laying out the
     /// letter again made each key take longer. `generation` says when there is another text.
@@ -127,6 +131,7 @@ public final class LetterComposer {
 
     public var isSending: Bool { task != nil }
     public var asksForPassword: Bool { hasAskedForPassword && letters.needsPassword }
+    public var asksForOwnAddress: Bool { hasAskedForOwnAddress && letters.needsAddress }
     /// Empty if the letter has none.
     public var title: String { LetterTitle.title(of: text) }
     public var contacts: [Contact] { app.notes?.mailbox.contacts ?? [] }
@@ -261,6 +266,8 @@ public final class LetterComposer {
         address = ""
         suggestions.close()
         password = ""
+        hasAskedForOwnAddress = false
+        ownAddress = ""
         text = ""
         savedText = ""
         keptText = nil
@@ -318,6 +325,8 @@ public final class LetterComposer {
         suggestions.close()
         password = ""
         hasAskedForPassword = false
+        ownAddress = ""
+        hasAskedForOwnAddress = false
         // It can say their name.
         clearFailure()
         if case .contact = recipient { recipient = .person }
@@ -458,8 +467,15 @@ public final class LetterComposer {
             if Self.isBlank(address) { return fail("Write their address too.", in: .address) }
         }
         guard hasText else { return fail("There’s nothing in this letter yet.", in: .text) }
+        // Both show at once, so that the letter doesn't ask twice.
+        if letters.needsPassword { hasAskedForPassword = true }
+        if letters.needsAddress {
+            hasAskedForOwnAddress = true
+            if Self.isBlank(ownAddress) {
+                return fail("Your letters now say your address, like an envelope. Type the address of your account to send this one.", in: .ownAddress)
+            }
+        }
         if letters.needsPassword {
-            hasAskedForPassword = true
             if password.isEmpty {
                 return fail("Letters are off on this Mac. Type the password of your account to turn them on and send the letter.", in: .password)
             }
@@ -497,6 +513,13 @@ public final class LetterComposer {
     private static func isBlank(_ text: String) -> Bool { text.allSatisfy(\.isWhitespace) }
 
     private func deliver() async throws(LettersError) {
+        if letters.needsAddress {
+            guard try await letters.setAddress(ownAddress) else {
+                return fail("This isn’t the address of your account. Type it as you do when you sign in, with the same commas.", in: .ownAddress)
+            }
+            ownAddress = ""
+            if Task.isCancelled { return }
+        }
         if letters.needsPassword {
             try await letters.unlock(password: password)
             // The user has gone back to writing, or closed the letter.
@@ -574,7 +597,7 @@ public final class LetterComposer {
     }
 
     /// The address in its field, or that of whoever wrote the letter that this one answers. Empty if
-    /// the user never wrote to them with it. Changing that of a contact keeps only their name.
+    /// it isn't known. Changing that of a contact keeps only their name.
     public var shownAddress: String {
         get { recipient == .person ? address : recipientContact?.address ?? "" }
         set {

@@ -37,8 +37,9 @@
 //!
 //! # What a letter says
 //!
-//! The title, the Markdown, the writer's name and a random id. Not the writer's address: a reply
-//! goes to the account. It is padded, so its size says little about its length.
+//! The title, the Markdown, the writer's name and address, and a random id. It is padded, so its
+//! size says little about its length. Letters from before the app kept the user's own address don't
+//! have it, and older versions of the app ignore it.
 //!
 //! What a Mac gets through its session says which letter the key is for: its id, the account and
 //! the device that it is from and to, and a hash of all that was encrypted. The server says these
@@ -53,10 +54,11 @@
 //! app and send them again. In turn, those versions leave the letters of this one on the server
 //! until they are updated.
 //!
-//! The name is what the writer calls themselves. Nobody checks it. A name that the user typed
-//! themselves, with the right address, isn't replaced by it. That address is kept in the
-//! contact, in the vault, so that the user can read it again. The server only ever gets a hash of
-//! it with the name.
+//! Anyone can write any name and address into a letter. The name shows at once. The address shows
+//! and is kept in the writer's contact only after [`Letters::check_addresses`] has found out that
+//! both lead to the account that sent the letter. An address that the user typed themselves isn't
+//! replaced by it. `claims.rs` has the rules. The server only ever gets a hash of the address with
+//! the name.
 //!
 //! # Once only, and never lost
 //!
@@ -95,6 +97,7 @@
 //!   letter is.
 //! - If all eight places on the list are taken, only a Mac that is on it can free one.
 
+mod claims;
 mod contents;
 mod exchange;
 mod outbox;
@@ -111,11 +114,12 @@ use rolltop_vault::uuid::Uuid;
 use rolltop_vault::{SharedVault, Vault, VaultError};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::LetterId;
-use rolltop_wire::{ApiError, Identity, RuleError};
+use rolltop_wire::{Address, ApiError, Identity, Name, RuleError};
 
 use crate::exchange::{Run, State};
 use crate::outbox::Writer;
 
+pub use crate::claims::{Checked, tidy_address};
 pub use crate::outbox::{Outbox, Status, To, Unsent, Waiting};
 pub use crate::trust::KeyChange;
 pub use rolltop_client::letters::Server;
@@ -156,6 +160,10 @@ pub enum Error {
     /// The name or address can't be anyone's.
     #[error(transparent)]
     Rule(#[from] RuleError),
+    /// A letter says where it is from, and the user signed in before the app kept that. Ask for
+    /// their address, and make new [`Letters`] with it.
+    #[error("the user's own address isn't known")]
+    NeedsAddress,
     /// The recipient is the user.
     #[error("a letter can't go to its writer")]
     ToYourself,
@@ -197,7 +205,7 @@ pub struct Report {
     pub received: Vec<Uuid>,
     /// New copies in Sent.
     pub sent: Vec<Uuid>,
-    /// Contacts that are new or have a better name.
+    /// Contacts that are new, or have a better name or an address.
     pub contacts: Vec<Uuid>,
     /// Numbers of Macs that have joined the account since this Mac last looked. Tell the user:
     /// they can read letters from now on.
@@ -252,6 +260,8 @@ pub struct Letters {
     account: AccountId,
     identity: Identity,
     name: String,
+    /// The user's own, if it is known.
+    address: Option<String>,
     clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
     /// Locked during an exchange.
     state: Mutex<State>,
@@ -274,11 +284,25 @@ pub fn unsent_letters(vault: &impl SharedVault) -> Result<Vec<Unsent>> {
     with(vault, |vault| outbox::unsent(vault))
 }
 
+/// Whether an account has this name and address.
+pub fn is_identity_of(identity: &Identity, name: &str, address: &str) -> bool {
+    matches!(
+        (Name::new(name), Address::new(address)),
+        (Ok(name), Ok(address)) if Identity::of(&name, &address) == *identity
+    )
+}
+
 impl Letters {
-    /// For a signed-in account. `name` is the user's own, as they typed it: it goes into every
-    /// letter.
-    pub fn new(account: AccountId, identity: Identity, name: String) -> Self {
-        Self::with_clock(account, identity, name, SystemTime::now)
+    /// For a signed-in account. `name` and `address` are the user's own, as they typed them: they
+    /// go into every letter. Without an address, or with one that isn't the account's, everything
+    /// works except [`write`](Self::write).
+    pub fn new(
+        account: AccountId,
+        identity: Identity,
+        name: String,
+        address: Option<String>,
+    ) -> Self {
+        Self::with_clock(account, identity, name, address, SystemTime::now)
     }
 
     /// For tests.
@@ -287,9 +311,12 @@ impl Letters {
         account: AccountId,
         identity: Identity,
         name: String,
+        address: Option<String>,
         clock: impl Fn() -> SystemTime + Send + Sync + 'static,
     ) -> Self {
+        let address = address.map(|address| tidy_address(&address));
         Self {
+            address: address.filter(|address| is_identity_of(&identity, &name, address)),
             account,
             identity,
             name,
@@ -315,6 +342,7 @@ impl Letters {
             account: &self.account,
             identity: &self.identity,
             name: &self.name,
+            address: self.address.as_deref(),
         };
         let now = self.now();
         with(vault, |vault| {
@@ -381,6 +409,17 @@ impl Letters {
         let mut run = Run::new(vault, server, self, master_key, &mut state);
         let result = run.retrying(Run::exchange);
         (run.report, result)
+    }
+
+    /// Finds out whether the addresses in letters are their writers', and adds those that are to the
+    /// contacts. Call it after an [`exchange`](Self::exchange), and again when it says so. Letters
+    /// don't wait for it, and it doesn't hold up an exchange. What it did until an error is kept.
+    pub fn check_addresses(
+        &self,
+        vault: &impl SharedVault,
+        server: &impl Server,
+    ) -> (Checked, Result<()>) {
+        claims::check(vault, server, &self.account, || self.now())
     }
 
     /// Takes one of the user's Macs off the list. It gets no more letters, and its session

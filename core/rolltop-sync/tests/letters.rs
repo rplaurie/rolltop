@@ -30,6 +30,7 @@ fn contact(n: u8, name: &str, is_name_confirmed: bool, key: u8) -> NewContact {
         name: name.into(),
         is_name_confirmed,
         address: is_name_confirmed.then(|| format!("Address {n}")),
+        is_address_from_letter: false,
         key: PublicKey::new(vec![key; 33]).unwrap(),
     }
 }
@@ -174,6 +175,26 @@ fn a_letter_deleted_before_the_first_sync_stays_deleted() {
     b.app(|v| Ok(receive(v, 1)));
     settle(&[&b, &a, &b], &server);
     assert!(mail(&b).0.is_empty());
+}
+
+/// Whichever Mac syncs first.
+#[test]
+fn a_typed_address_wins_over_one_from_a_letter() {
+    for typed_first in [true, false] {
+        let (server, a, b) = two_macs();
+        add_contact(&a, contact(9, "Ada Lovelace", true, 1));
+        let from_letter = NewContact {
+            address: Some("address 9".into()),
+            is_address_from_letter: true,
+            ..contact(9, "Ada Lovelace", true, 1)
+        };
+        add_contact(&b, from_letter);
+        let order = if typed_first { [&a, &b] } else { [&b, &a] };
+        settle(&order, &server);
+        let contact = mail(&b).1.remove(0);
+        assert_eq!(contact.address.as_deref(), Some("Address 9"));
+        assert!(!contact.is_address_from_letter);
+    }
 }
 
 #[test]

@@ -95,6 +95,15 @@ final class FakeLetters: LettersProtocol, @unchecked Sendable {
         return lettersReport()
     }
 
+    /// How often addresses were checked.
+    let checks = Mutex(0)
+    var onCheck: @Sendable (SyncObserver) async -> UInt32? = { _ in nil }
+
+    func checkAddresses(observer: SyncObserver) async -> UInt32? {
+        checks.withLock { $0 += 1 }
+        return await onCheck(observer)
+    }
+
     func exchange(observer: SyncObserver) async -> LettersReport {
         exchanges.withLock { $0 += 1 }
         return await onExchange(self, observer)

@@ -38,7 +38,7 @@ private final class OldAccount: LegacyAccount {
         #expect(old.reads.withLock { $0 } == 0)
         #expect(try store.load(in: queue) { accountKey } == saved)
         let encrypted = try Data(contentsOf: file)
-        for text in [saved.name, saved.identity, saved.token] {
+        for text in [saved.name, saved.identity, saved.token, try #require(saved.address)] {
             #expect(encrypted.range(of: Data(text.utf8)) == nil)
         }
         let permissions = try FileManager.default.attributesOfItem(atPath: file.path)[.posixPermissions] as? Int
@@ -58,6 +58,22 @@ private final class OldAccount: LegacyAccount {
         try SavedAccount.data(saved).write(to: file)
         #expect(try next.load(in: queue) { accountKey } == nil)
         #expect(old.reads.withLock { $0 } == 1)
+    }
+
+    /// Whoever is signed in stays signed in, whichever version comes next.
+    @Test func filesOfOtherVersionsOpen() throws {
+        let old = Data(#"{"name":"Ada","accountId":"id","identity":"identity","token":"token"}"#.utf8)
+        var expected = session("token")
+        let new = try SavedAccount.data(expected)
+        expected.address = nil
+        #expect(SavedAccount.session(old) == expected)
+
+        struct Before: Codable {
+            var name, accountId, identity, token: String
+        }
+        #expect(try JSONDecoder().decode(Before.self, from: new).token == "token")
+        let withoutAddress = try JSONSerialization.jsonObject(with: SavedAccount.data(expected)) as? [String: String]
+        #expect(withoutAddress?.keys.sorted() == ["accountId", "identity", "name", "token"])
     }
 
     @MainActor @Test func aDeniedMigrationLeavesTheNotesAlone() async throws {

@@ -19,6 +19,8 @@ struct AddressBlock: View {
     let text: MarkdownEditorController
     @State private var name = PrivateTextFieldController()
     @State private var address = PrivateTextFieldController()
+    @State private var ownAddress = PrivateTextFieldController()
+    @State private var isInOwnAddress = false
     @State private var isChoosingContact = false
     @FocusState private var focus: Focus?
     @Environment(\.openWindow) private var openWindow
@@ -31,6 +33,7 @@ struct AddressBlock: View {
         VStack(alignment: .leading, spacing: 0) {
             if letters.hasAccount {
                 recipient
+                if composer.asksForOwnAddress { usersAddress.padding(.top, size) }
                 if composer.asksForPassword { password.padding(.top, size) }
             } else {
                 signUp
@@ -112,7 +115,7 @@ struct AddressBlock: View {
         } else {
             let placeholder = composer.recipient == .person ? "Address" : Contact.withoutAddress
             field("Address", .address, placeholder: placeholder, $composer.shownAddress, address, hasSeveralLines: true, keys: .init(escape: leave) {
-                if composer.asksForPassword { focus = .password } else { text.focus() }
+                if composer.asksForOwnAddress { ownAddress.focus() } else { goOnAfterOwnAddress() }
                 return true
             } previous: {
                 name.focus()
@@ -142,11 +145,12 @@ struct AddressBlock: View {
         PrivateTextField(
             label, placeholder: placeholder, text: text, style: style, controller: controller, hasSeveralLines: hasSeveralLines,
             takesFocus: id == .name && Self.takesFocus(composer), isEditable: !composer.isSending,
-            failure: composer.failedField == id ? composer.failure : nil, keys: keys
-        ) {
-            composer.didEdit(id)
-            if id == .name { composer.suggestions.close() }
-        }
+            failure: composer.failedField == id ? composer.failure : nil, keys: keys,
+            onEndEditing: {
+                composer.didEdit(id)
+                if id == .name { composer.suggestions.close() }
+            }
+        )
     }
 
     /// Whoever wrote the letter that this one answers.
@@ -159,6 +163,26 @@ struct AddressBlock: View {
             .textSelection(.enabled)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.vertical, style.textSize * 0.1)
+    }
+
+    /// Nothing can learn it or offer it, as in the field for the recipient's address.
+    private var usersAddress: some View {
+        let style = EditorStyle(typeface: settings.font, textSize: size)
+        return PaperField(label: "Your address", isFocused: isInOwnAddress, font: settings.font, size: size) {
+            PrivateTextField(
+                "Your address", placeholder: "", text: $composer.ownAddress, style: style, controller: ownAddress, hasSeveralLines: true,
+                isEditable: !composer.isSending, failure: composer.failedField == .ownAddress ? composer.failure : nil,
+                keys: .init(escape: leave, next: {
+                    goOnAfterOwnAddress()
+                    return true
+                }, previous: goBackFromOwnAddress),
+                onFocusChange: { isInOwnAddress = $0 }, onEndEditing: { composer.didEdit(.ownAddress) }
+            )
+        } failure: {
+            failure(.ownAddress)
+        }
+        .font(font)
+        .frame(maxWidth: size * 22)
     }
 
     private var password: some View {
@@ -217,9 +241,21 @@ struct AddressBlock: View {
             focus = .password
             return true
         }
+        if composer.asksForOwnAddress {
+            ownAddress.focus()
+            return true
+        }
+        return goBackFromOwnAddress()
+    }
+
+    private func goBackFromOwnAddress() -> Bool {
         guard composer.recipient != .sender else { return goToContacts() }
         address.focus()
         return true
+    }
+
+    private func goOnAfterOwnAddress() {
+        if composer.asksForPassword { focus = .password } else { text.focus() }
     }
 
     /// Says what is wrong, and goes there.
@@ -232,6 +268,7 @@ struct AddressBlock: View {
             case .recipient, .name:
                 if composer.recipient != .sender { name.focus() } else { _ = goToContacts() }
             case .address: address.focus()
+            case .ownAddress: ownAddress.focus()
             case .password: focus = .password
             case .text: text.focus()
             case .account: focus = .signUp

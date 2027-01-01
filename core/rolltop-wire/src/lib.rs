@@ -301,7 +301,7 @@
 //!
 //! | | How many | Plaintext | Encrypted with |
 //! |---|---|---|---|
-//! | [`LetterBody`](letters::LetterBody) | One | Length of the JSON (4 bytes, big-endian), the JSON with the letter id, the writer's name, the title and the Markdown, and zeros as padding | XChaCha20-Poly1305 with a random key that only this body has |
+//! | [`LetterBody`](letters::LetterBody) | One | Length of the JSON (4 bytes, big-endian), the JSON with the letter id, the writer's name and address, the title and the Markdown, and zeros as padding | XChaCha20-Poly1305 with a random key that only this body has |
 //! | [`KeyEnvelope`](letters::KeyEnvelope) | One for each device | 115 bytes that name the letter and hold that key | The Signal session with the device |
 //!
 //! The body is the format byte 3, a random nonce (24 bytes) and the ciphertext with its tag (16).

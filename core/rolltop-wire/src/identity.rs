@@ -199,8 +199,8 @@ fn is_supported(c: char) -> bool {
 }
 
 /// `Default_Ignorable_Code_Point` from Unicode's `DerivedCoreProperties.txt`. The list
-/// is the same in Unicode 17.0 and 18.0.
-fn is_default_ignorable(c: char) -> bool {
+/// is the same in Unicode 17.0 and 18.0. Text without these has the same identity.
+pub fn is_default_ignorable(c: char) -> bool {
     matches!(
         c,
         '\u{00AD}'

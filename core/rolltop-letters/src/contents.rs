@@ -34,9 +34,13 @@ const MIN_PADDED_LEN: usize = 4096;
 pub(crate) struct Contents {
     /// Random, so that two letters with the same text stay two.
     pub id: LetterId,
-    /// The sender's name as they write it. Their address isn't here: a reply goes to the
-    /// account, so nobody needs it.
+    /// The sender's name as they write it.
     pub name: String,
+    /// The sender's address as they write it, like the return address on an envelope, on one or
+    /// more lines. Whoever gets the letter may not have it otherwise. It is only a claim: see
+    /// [`crate::claims`]. Empty in letters from before the app kept the user's own address.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub address: String,
     pub title: String,
     /// Markdown.
     pub body: String,
@@ -119,6 +123,7 @@ mod tests {
         Contents {
             id: LetterId::from_bytes([1; 16]),
             name: "Ada Lovelace".into(),
+            address: "12 St James's Square\nLondon".into(),
             title: "Hello".into(),
             body: "# Hello\n\n\"dear\" Ben 🚀".into(),
         }
@@ -162,6 +167,34 @@ mod tests {
         assert!(LetterBody::new(body).is_some());
     }
 
+    /// What the app read before letters had an address.
+    #[derive(Deserialize)]
+    struct OlderContents {
+        name: String,
+        title: String,
+        body: String,
+    }
+
+    #[test]
+    fn older_apps_can_read_a_letter_with_an_address() {
+        let letter = contents();
+        let packed = pack(&letter.to_json());
+        let read: OlderContents = {
+            let (len, rest) = packed.split_first_chunk::<4>().unwrap();
+            serde_json::from_slice(&rest[..u32::from_be_bytes(*len) as usize]).unwrap()
+        };
+        assert_eq!(read.name, letter.name);
+        assert_eq!((read.title, read.body), (letter.title, letter.body));
+        // Without one, it is the letter that they wrote, and as large.
+        let without = Contents {
+            address: String::new(),
+            ..contents()
+        };
+        let json = without.to_json();
+        assert!(!String::from_utf8_lossy(&json).contains("address"));
+        assert_eq!(pack(&json).len(), packed.len());
+    }
+
     #[test]
     fn a_malformed_letter_is_refused() {
         let packed = pack(&contents().to_json());
@@ -172,7 +205,9 @@ mod tests {
         }
         // A newer app can add fields.
         let json = br#"{"id":"AQEBAQEBAQEBAQEBAQEBAQ","name":"n","title":"t","body":"b","new":1}"#;
-        assert_eq!(unpack(&pack(json)).unwrap().0.body, "b");
+        let packed = pack(json);
+        let (letter, _) = unpack(&packed).unwrap();
+        assert_eq!((&*letter.body, &*letter.address), ("b", ""));
     }
 
     #[test]

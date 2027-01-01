@@ -835,12 +835,14 @@ private final class OfflineLetters: LettersProtocol {
         // Nothing listens there, and nothing asks.
         let client = try AccountClient.withServer(url: "http://127.0.0.1:1")
         let text = { (count: Int) in Data(repeating: 1, count: count).base64EncodedString().replacing("=", with: "").replacing("+", with: "-").replacing("/", with: "_") }
-        letters = try Letters(
-            client: client, vault: vault, session: AccountSession(name: "Ada", accountId: text(16), identity: text(32), token: text(32))
-        )
+        var session = sessionWithoutAddress(text(32))
+        session.accountId = text(16)
+        session.address = "12 Shady Lane, London"
+        letters = try Letters(client: client, vault: vault, session: session)
     }
 
     func exchange(observer: SyncObserver) async -> LettersReport { lettersReport(.Offline(message: "")) }
+    func checkAddresses(observer: SyncObserver) async -> UInt32? { nil }
     func turnOn(password: String) async throws {}
     func removeMac(number: UInt8, password: String, observer: SyncObserver) async throws {}
     func write(to: LetterRecipient, title: String, body: String) throws -> UUID { try letters.write(to: to, title: title, body: body) }

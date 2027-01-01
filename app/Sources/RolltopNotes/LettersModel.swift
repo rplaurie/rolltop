@@ -8,6 +8,8 @@ import RolltopCore
 /// Only one exchange runs at a time. What asks for another one meanwhile gets it afterwards.
 /// One that has to end at once is abandoned: it can't use the vault any more.
 ///
+/// The addresses in letters that have arrived are checked after an exchange. Nothing waits for that.
+///
 /// The outbox, the key changes and the Macs are read together, off the main thread. What is shown
 /// and what is decided come from the same look, and one that fails changes neither.
 ///
@@ -90,6 +92,14 @@ public final class LettersModel {
     @ObservationIgnored private var deadSession: AccountSession?
     @ObservationIgnored private var wasOnline = true
 
+    /// Looks up the addresses that letters say their writers have.
+    @ObservationIgnored private var checking: Task<Void, Never>?
+    @ObservationIgnored private var isCheckWanted = false
+    @ObservationIgnored private let checkRequest = VaultRequest()
+    /// For addresses that have to wait.
+    @ObservationIgnored private var checkTimer: (any ScheduledAction)?
+    @ObservationIgnored private let scheduler: any Scheduler
+
     @ObservationIgnored private let app: AppModel
     @ObservationIgnored private let account: AccountModel
     @ObservationIgnored private let make: (Vault, AccountSession) -> (any LettersProtocol)?
@@ -110,6 +120,7 @@ public final class LettersModel {
         self.app = app
         self.account = account
         self.make = make
+        self.scheduler = scheduler
         retry = RetryTimer(scheduler: scheduler, jitter: jitter)
         self.defaults = defaults
         self.now = now
@@ -123,6 +134,9 @@ public final class LettersModel {
     public var isTurnedOn: Bool { !macs.isEmpty }
 
     public var needsPassword: Bool { hasAccount && problem == .NeedsPassword }
+
+    /// Whether the user has to say their own address before they can write: see `setAddress`.
+    public var needsAddress: Bool { account.needsAddress }
 
     /// How many letters haven't been read. The one place for this number.
     public var unreadCount: Int { app.notes?.mailbox.unreadCount ?? 0 }
@@ -200,7 +214,7 @@ public final class LettersModel {
     /// Whether an exchange is running, for tests.
     var isExchanging: Bool { task != nil }
     /// Whether nothing is running, for tests.
-    var isIdle: Bool { task == nil && reading == nil }
+    var isIdle: Bool { task == nil && reading == nil && checking == nil }
 
     // MARK: Writing
 
@@ -273,6 +287,16 @@ public final class LettersModel {
             try await current.letters.turnOn(password: password)
         } catch {
             throw error as? LettersError ?? .UnexpectedAnswer
+        }
+    }
+
+    /// Keeps the user's own address, which all their letters have. Returns whether it is the
+    /// account's. Needs no connection.
+    func setAddress(_ address: String) async throws(LettersError) -> Bool {
+        do {
+            return try await account.setAddress(address)
+        } catch {
+            throw account.session == nil ? .SignedOut : .Stopped
         }
     }
 
@@ -362,6 +386,7 @@ public final class LettersModel {
     /// Comes before everything else that a change of the account leads to.
     func stopIfSessionChanged() {
         if request.session != account.session { abandon() }
+        if checkRequest.session != account.session { checkRequest.abandon() }
     }
 
     /// The session may have changed, or a change of the account has begun or ended.
@@ -379,6 +404,8 @@ public final class LettersModel {
             current = nil
             retry.cancel()
             retry.startOver()
+            checkTimer?.cancel()
+            checkTimer = nil
             problem = nil
             left = nil
             malformed = 0
@@ -397,6 +424,8 @@ public final class LettersModel {
     /// Goes on without waiting for a running exchange. The old `Letters` can only wait for
     /// an answer that nobody needs any more.
     private func abandon() {
+        // What is left to check gets its turn after the next exchange.
+        checkRequest.abandon()
         guard request.session != nil else { return }
         current = nil
         request.abandon()
@@ -537,8 +566,38 @@ public final class LettersModel {
             isNextWanted = true
             return
         }
+        switch report.error {
+        case nil, .UnexpectedAnswer, .Vault: checkAddresses()
+        default: break
+        }
         // If the outbox can't be read, nobody knows when to try its letters again.
         waitForNextTry(after: report.error ?? outboxFailure, session: current.session)
+    }
+
+    // MARK: Checking addresses
+
+    /// Finds out whether the addresses in letters are their writers'. The contacts get only those
+    /// that are. Until then, nothing shows them.
+    private func checkAddresses() {
+        isCheckWanted = true
+        if checking == nil { checking = Task { [weak self] in await self?.runChecks() } }
+    }
+
+    private func runChecks() async {
+        while isCheckWanted {
+            isCheckWanted = false
+            checkTimer?.cancel()
+            checkTimer = nil
+            guard canExchange(for: nil), let current = currentLetters() else { break }
+            let wait = await checkRequest.run(for: current.session) { [weak self] _ in
+                self?.app.notes?.takeInLetters()
+            } _: { await current.letters.checkAddresses(observer: $0) }
+            if let seconds = wait ?? nil, isUpToDate(current) {
+                checkTimer = scheduler.schedule(after: .seconds(Int(seconds) + 1)) { [weak self] in self?.checkAddresses() }
+            }
+        }
+        isCheckWanted = false
+        checking = nil
     }
 
     private func take(_ report: LettersReport) {

@@ -581,6 +581,94 @@ import Testing
         #expect(composer.password.isEmpty)
     }
 
+    /// A Mac that was signed in before Rolltop kept the user's address.
+    private func updatedMac(afterOpening report: LettersReport = lettersReport()) async throws -> TestMac {
+        let mac = try TestMac()
+        mac.scheduler = ManualScheduler()
+        mac.store.session = sessionWithoutAddress("token")
+        mac.mail.onExchange = { _, _ in report }
+        _ = mac.letters
+        try await mac.flow.account.restore()
+        try await mac.wait { mac.letters.isIdle }
+        return mac
+    }
+
+    private func write(_ text: String, on mac: TestMac) {
+        mac.composer.start(.blank)
+        mac.composer.edit(text, generation: mac.composer.generation)
+        (mac.composer.name, mac.composer.address) = ("Ben", "221B Baker Street")
+    }
+
+    private func send(on mac: TestMac) async throws {
+        mac.composer.send()
+        try await mac.wait { !mac.composer.isSending && mac.letters.isIdle }
+    }
+
+    @Test(arguments: [false, true])
+    func theUsersAddressIsAskedForOnce(keychainFails: Bool) async throws {
+        let mac = try await updatedMac()
+        let composer = mac.composer
+        write("One", on: mac)
+        #expect(!composer.asksForOwnAddress)
+        try await send(on: mac)
+        #expect(composer.failedField == .ownAddress && composer.asksForOwnAddress && !composer.asksForPassword)
+        for wrong in ["221B Baker Street", "12 Shady Lane London", "x"] {
+            composer.ownAddress = wrong
+            try await send(on: mac)
+            #expect(composer.failedField == .ownAddress && composer.ownAddress == wrong)
+        }
+        #expect(mac.mail.written.isEmpty && mac.flow.account.needsAddress)
+        composer.ownAddress = " 12 shady lane, \n\nLondon"
+        mac.store.isDenied = keychainFails
+        try await send(on: mac)
+        #expect(composer.source == nil && composer.ownAddress.isEmpty)
+        #expect(mac.mail.written.map(\.body) == ["One"])
+        #expect(mac.flow.account.session?.address == "12 shady lane,\nLondon")
+        #expect(mac.flow.account.session?.token == "token")
+        write("Two", on: mac)
+        try await send(on: mac)
+        #expect(mac.mail.written.count == 2)
+
+        // After that, Rolltop knows it, unless it couldn't be saved.
+        mac.store.isDenied = false
+        let next = try await mac.relaunched()
+        #expect(next.flow.account.signedInName == "Ada Lovelace")
+        #expect(next.letters.needsAddress == keychainFails)
+    }
+
+    @Test func theAddressAndThePasswordAreAskedForTogether() async throws {
+        let mac = try await updatedMac(afterOpening: lettersReport(.NeedsPassword))
+        let composer = mac.composer
+        write("One", on: mac)
+        try await send(on: mac)
+        #expect(composer.asksForOwnAddress && composer.asksForPassword && composer.failedField == .ownAddress)
+        composer.ownAddress = "12 Shady Lane, London"
+        try await send(on: mac)
+        #expect(composer.failedField == .password && mac.letters.needsAddress)
+        composer.password = "wrong"
+        mac.mail.passwordError = .WrongPassword
+        try await send(on: mac)
+        #expect(composer.failedField == .password && !composer.asksForOwnAddress && composer.asksForPassword)
+        mac.mail.passwordError = nil
+        try await send(on: mac)
+        #expect(composer.source == nil && mac.mail.written.count == 1)
+    }
+
+    /// Nobody else who uses this Mac sees what was typed.
+    @Test func theUsersAddressIsForgottenWithTheLetter() async throws {
+        let mac = try await updatedMac()
+        write("One", on: mac)
+        try await send(on: mac)
+        mac.composer.ownAddress = "12 Shady Lane"
+        mac.composer.leave()
+        #expect(mac.composer.ownAddress.isEmpty)
+        write("Two", on: mac)
+        #expect(!mac.composer.asksForOwnAddress)
+        mac.composer.ownAddress = "12 Shady Lane"
+        try await mac.flow.account.signOut()
+        #expect(mac.composer.ownAddress.isEmpty && mac.composer.source != nil)
+    }
+
     @Test func theNextLetterDoesNotWaitForOneOnItsWay() async throws {
         let gate = Gate()
         mail.onExchange = { letters, _ in

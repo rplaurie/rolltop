@@ -62,7 +62,8 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
 
     fn send(&mut self, id: &LetterId) -> Result<()> {
         for _ in 0..MAX_ROUNDS {
-            let entry = self.with(|vault| outbox::load(vault, self.me(), id))?;
+            let address = self.letters.address.as_deref();
+            let entry = self.with(|vault| outbox::load_to_send(vault, self.me(), id, address))?;
             let Some(entry) = entry else {
                 return Ok(());
             };
@@ -351,6 +352,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
                     name: entry.name,
                     is_name_confirmed: entry.is_name_confirmed,
                     address: entry.address,
+                    is_address_from_letter: false,
                     key,
                 }),
             })?;

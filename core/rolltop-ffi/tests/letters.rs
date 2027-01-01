@@ -115,6 +115,16 @@ impl Mac {
         ]
     }
 
+    /// Returns how often it said that contacts have changed.
+    fn check_addresses(&self) -> usize {
+        let observer = Arc::new(Observer::default());
+        let check = self.letters.clone().check_addresses(observer.clone());
+        assert_eq!(block_on(check), None);
+        let changes = observer.changes.lock().unwrap();
+        assert!(changes.iter().all(|c| c.contacts && !c.letters));
+        changes.len()
+    }
+
     /// Returns which parts of the vault that changed.
     fn sync(&self) -> VaultChanges {
         let observer = Arc::new(Observer::default());
@@ -201,6 +211,22 @@ fn two_people_write_to_each_other() {
         (&*entry.name, entry.is_name_confirmed),
         ("Letters Ada", false)
     );
+
+    // Her letter says her address. Ben's app believes it once the server has found her there.
+    let contact = |mac: &Mac| {
+        let contact = mac.vault.contacts().unwrap().remove(0);
+        (contact.address, contact.is_name_confirmed)
+    };
+    assert_eq!(contact(&ben), (None, false));
+    assert_eq!(ben.check_addresses(), 1);
+    assert_eq!(contact(&ben), (Some(ADDRESS.into()), true));
+    let shown = ben.vault.writer_address(entry.id).unwrap();
+    assert_eq!(shown.as_deref(), Some(ADDRESS));
+    assert_eq!(ben.check_addresses(), 0);
+    ben.sync();
+    ben2.sync();
+    assert_eq!(contact(&ben2), (Some(ADDRESS.into()), true));
+    assert_eq!(ben2.check_addresses(), 0);
     let age = entry.date.elapsed().unwrap_or_default();
     assert!(age.as_secs() < 600, "the server's time, not {age:?} ago");
 
@@ -352,4 +378,28 @@ fn a_late_exchange_keeps_the_key_of_the_next_account() {
     block_on((eve.letters.clone()).remove_mac(this, PASSWORD.into(), observer)).unwrap();
     gina.exchange();
     assert_eq!(gina.letters.macs().unwrap().len(), 1);
+
+    // Here and not in a test of its own, because the server limits how many sign up.
+    nobody_gets_the_address_of_someone_else(gina, &eve, &finn);
+}
+
+/// A letter can say any name and address. The liar's app says those of the victim.
+fn nobody_gets_the_address_of_someone_else(mut liar: Mac, victim: &Mac, reader: &Mac) {
+    let session = AccountSession {
+        account_id: liar.session.account_id.clone(),
+        token: liar.session.token.clone(),
+        ..victim.session.clone()
+    };
+    liar.letters = Letters::new(liar.client.clone(), liar.vault.clone(), session).unwrap();
+    liar.write(person(&reader.session.name), "It is me");
+    liar.exchange();
+    assert_eq!(reader.exchange(), [1, 0]);
+    let contact = || {
+        let contact = reader.vault.contacts().unwrap().remove(0);
+        (contact.name, contact.address, contact.is_name_confirmed)
+    };
+    let unknown = (victim.session.name.clone(), None, false);
+    assert_eq!(contact(), unknown);
+    assert_eq!(reader.check_addresses(), 0);
+    assert_eq!(contact(), unknown);
 }

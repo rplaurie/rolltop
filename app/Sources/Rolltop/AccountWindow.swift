@@ -139,7 +139,7 @@ struct AccountWindow: View {
             warning("The notes on this Mac were last used with another account. If you sign up, all of them join the new account. If you don’t want that, cancel now.")
         }
         nameField
-        addressField(hint: "At least 12 characters without the spaces, such as 123 Shady Lane. You type it by hand each time you sign in.")
+        addressField(hint: "At least 12 characters without the spaces, such as 123 Shady Lane. You type it by hand each time you sign in. Whoever you write a letter to sees it.")
         newPasswordFields("Password")
         footer("Continue")
         link("I already have an account", to: .signIn)

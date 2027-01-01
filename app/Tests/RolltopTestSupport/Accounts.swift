@@ -1,3 +1,4 @@
+import CryptoKit
 import Foundation
 import RolltopCore
 import RolltopNotes
@@ -7,7 +8,15 @@ import Synchronization
 let accountKey = Data(repeating: 2, count: 32)
 
 func session(_ token: String, accountID: String = "id") -> AccountSession {
-    AccountSession(name: "Ada", accountId: accountID, identity: "identity", token: token)
+    AccountSession(name: "Ada", accountId: accountID, identity: "identity", token: token, address: "12 St James’s Square")
+}
+
+/// Of somebody who signed in with a version of Rolltop that didn't keep the address. The identity
+/// is that of "Ada Lovelace" at "12 Shady Lane, London", as the core makes it.
+func sessionWithoutAddress(_ token: String) -> AccountSession {
+    let identity = Data(SHA256.hash(data: Data("adalovelace\u{0}12shadylane,london".utf8))).base64EncodedString()
+        .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_").replacingOccurrences(of: "=", with: "")
+    return AccountSession(name: "Ada Lovelace", accountId: "id", identity: identity, token: token)
 }
 
 func report(

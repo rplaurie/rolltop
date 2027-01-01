@@ -16,6 +16,7 @@ use rolltop_wire::letters::{LetterId, SendRequest};
 use rolltop_wire::{Address, Identity, Name};
 use serde::{Deserialize, Serialize};
 
+use crate::claims::tidy_address;
 use crate::contents::{Contents, fits_in_a_record};
 use crate::sessions::prefix_of;
 use crate::{Error, Result};
@@ -241,15 +242,7 @@ pub(crate) struct Writer<'a> {
     pub account: &'a AccountId,
     pub identity: &'a Identity,
     pub name: &'a str,
-}
-
-/// An address as the user typed it, without what only takes up room.
-fn tidy(address: &str) -> String {
-    let lines = address
-        .lines()
-        .map(|line| line.split_whitespace().collect::<Vec<_>>().join(" "));
-    let lines: Vec<_> = lines.filter(|line| !line.is_empty()).collect();
-    lines.join("\n")
+    pub address: Option<&'a str>,
 }
 
 /// Puts a letter in the outbox.
@@ -261,6 +254,7 @@ pub(crate) fn write(
     body: &str,
     now: SystemTime,
 ) -> Result<LetterId> {
+    let own_address = writer.address.ok_or(Error::NeedsAddress)?;
     let mut typed_address = None;
     let (account, identity, name, is_name_confirmed) = match to {
         To::Contact(id) => {
@@ -277,7 +271,7 @@ pub(crate) fn write(
         }
         To::Person { name, address } => {
             let identity = Identity::of(&Name::new(name)?, &Address::new(address)?);
-            typed_address = Some(tidy(address));
+            typed_address = Some(tidy_address(address));
             // The server knows them by exactly this name and address, or doesn't.
             (None, Some(identity), name.trim().to_owned(), true)
         }
@@ -289,6 +283,7 @@ pub(crate) fn write(
     let contents = Contents {
         id: id.clone(),
         name: writer.name.to_owned(),
+        address: own_address.to_owned(),
         title: title.to_owned(),
         body: body.to_owned(),
     };
@@ -309,6 +304,42 @@ pub(crate) fn write(
     };
     save(vault, vec![entry_change(writer.account, &id, Some(&entry))])?;
     Ok(id)
+}
+
+/// Reads a letter that is about to be sent. If it is from before the app kept the user's own
+/// `address`, this adds it, which makes other JSON. So that is only for a letter that the server
+/// certainly hasn't accepted. The recipient could otherwise get it twice, and the copy in Sent
+/// wouldn't be theirs. Its envelopes have the earlier JSON, so they go.
+///
+/// One that the server may have accepted goes out as it is, and so do all while the address isn't
+/// known: the user has sent them already, and isn't there to be asked.
+pub(crate) fn load_to_send(
+    vault: &mut Vault,
+    me: &AccountId,
+    id: &LetterId,
+    address: Option<&str>,
+) -> Result<Option<Entry>> {
+    let Some(mut entry) = load(vault, me, id)? else {
+        return Ok(None);
+    };
+    let Some(address) = address.filter(|_| !entry.may_be_sent) else {
+        return Ok(Some(entry));
+    };
+    let mut contents = entry.read_contents()?;
+    if !contents.address.is_empty() {
+        return Ok(Some(entry));
+    }
+    address.clone_into(&mut contents.address);
+    let json = String::from_utf8(contents.to_json()).expect("JSON is UTF-8");
+    if fits_in_a_record(&contents.title, &contents.body, json.len()) {
+        entry.contents = json;
+        let items = vec![
+            entry_change(me, id, Some(&entry)),
+            envelopes_change(me, id, None),
+        ];
+        save(vault, items)?;
+    }
+    Ok(Some(entry))
 }
 
 pub(crate) fn waiting(vault: &Vault, me: &AccountId) -> Result<Outbox> {

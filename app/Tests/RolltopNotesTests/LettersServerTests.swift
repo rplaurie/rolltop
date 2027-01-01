@@ -69,6 +69,12 @@ struct LettersServerTests {
         #expect(bensNotes.mailbox.openLetter?.body == "# Hello\n\nDear **Ben**")
         #expect(ben.letters.unreadCount == 0)
 
+        // Ada's letter says Ada's address, and the server finds Ada there.
+        try await ben.wait { bensNotes.mailbox.openLetter?.writersAddress != nil }
+        #expect(bensNotes.mailbox.openLetter?.writersAddress == "12 St James’s Square, London")
+        #expect(bensNotes.mailbox.contacts.map(\.address) == ["12 St James’s Square, London"])
+        #expect(bensNotes.mailbox.contacts.map(\.isNameConfirmed) == [true])
+
         guard case .letter(let entry) = arrived else {
             Issue.record("Not a letter: \(arrived)")
             return

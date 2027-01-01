@@ -342,6 +342,7 @@ mod tests {
             account_id: AccountId::from_bytes([1; 16]).to_text(),
             identity: "identity".into(),
             token: SessionToken::from_bytes([2; 32]).to_text(),
+            address: None,
         };
         block_on(client.sync(vault.clone(), session, observer))
     }
@@ -565,6 +566,7 @@ mod tests {
                     name: "Ben".into(),
                     is_name_confirmed: true,
                     address: None,
+                    is_address_from_letter: false,
                     key: key(5),
                 }),
                 ..Commit::default()

@@ -78,7 +78,9 @@ import Testing
     @Test func unsentLettersOfAnAccountThatWasSignedOut() async throws {
         let vault = try #require(mac.app.vault)
         let bytes = String(repeating: "A", count: 43)
-        let session = AccountSession(name: "Ada", accountId: String(bytes.prefix(22)), identity: bytes, token: bytes)
+        var session = sessionWithoutAddress(bytes)
+        session.accountId = String(bytes.prefix(22))
+        session.address = "12 Shady Lane, London"
         // Writing doesn't use the network.
         let letters = try Letters(client: AccountClient(), vault: vault, session: session)
         _ = try letters.write(to: .person(name: "Benjamin", address: "12 St James’s Square"), title: "Hello", body: "# Hello\n\nBen")
@@ -94,10 +96,9 @@ import Testing
     @Test func noKeysOrAccounts() async throws {
         let password = "a long password"
         try await mac.flow.account.signIn(name: "Ada", address: "address", password: password)
-        let session = AccountSession(
-            name: "Ada", accountId: String(repeating: "B", count: 21) + "A", identity: String(repeating: "C", count: 42) + "A",
-            token: String(repeating: "D", count: 42) + "A"
-        )
+        var session = sessionWithoutAddress(String(repeating: "D", count: 42) + "A")
+        session.accountId = String(repeating: "B", count: 21) + "A"
+        session.address = "12 Shady Lane, London"
         let answered = String(repeating: "E", count: 21) + "A"
         let vault = try #require(mac.app.vault)
         let letters = try Letters(client: AccountClient(), vault: vault, session: session)
@@ -116,7 +117,7 @@ import Testing
         }
         let stored = try #require(mac.store.account)
         guard case .sealed(let sealed) = stored else { Issue.record("The account isn't locked"); return }
-        var secrets = [session.accountId, session.identity, session.token, answered, password, "James"].map { Data($0.utf8) }
+        var secrets = [session.accountId, session.identity, session.token, answered, password, "James", "Shady"].map { Data($0.utf8) }
         for id in [answer.letter, try #require(answer.contact), draft] { secrets.append(Data(id.uuidString.utf8)) }
         for data in [accountKey, try #require(mac.keys.key), sealed] + secrets {
             let base64 = data.base64EncodedString().replacing("=", with: "")

@@ -26,10 +26,11 @@
 //!   accepts another key, the contact counts that. Where two versions meet, the higher count wins, and otherwise the
 //!   one on the server.
 //! - **The name** is what the user typed to find the person, if they did: together with the
-//!   address it led to this account. Otherwise it is what the first letter said, which the
-//!   server and the user can't check.
-//! - **The address** is the one that the user typed with that name. Letters don't say their
-//!   writer's, so it is missing for anyone whom the user has never written to by name and address.
+//!   address it led to this account. So did the name and address in a letter, once
+//!   `rolltop-letters` has checked them. Until then it is what the first letter said.
+//! - **The address** is the one that led to the account with that name. One that the user typed
+//!   takes the place of one from a letter, and never the other way round. It is missing until
+//!   there is either.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -90,11 +91,13 @@ pub struct Contact {
     pub id: Uuid,
     pub account: AccountId,
     pub name: String,
-    /// Whether the user found the person with this name and their address. Otherwise it is
-    /// only what the person calls themselves.
+    /// Whether this name and their address lead to the account. Otherwise it is only what a
+    /// letter says.
     pub is_name_confirmed: bool,
-    /// The address that the user found the person with, as they typed it.
+    /// The address that leads to the account with the name, as the user or the person typed it.
     pub address: Option<String>,
+    /// Whether that is from a letter, and not from the user.
+    pub is_address_from_letter: bool,
     /// The account key that the user trusts.
     pub key: PublicKey,
 }
@@ -118,8 +121,9 @@ pub struct NewContact {
     pub account: AccountId,
     pub name: String,
     pub is_name_confirmed: bool,
-    /// Only used if the contact has none yet.
+    /// Only used if the contact has none yet, or if the user typed this one and not that.
     pub address: Option<String>,
+    pub is_address_from_letter: bool,
     /// Only used if the contact is new.
     pub key: PublicKey,
 }
@@ -143,6 +147,8 @@ pub(crate) struct ContactPart {
     is_name_confirmed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     address: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    is_address_from_letter: bool,
     key: PublicKey,
     /// How often the user has accepted another key.
     #[serde(default)]
@@ -176,8 +182,12 @@ pub(crate) fn merge_contacts(ours: &Payload, theirs: &Payload) -> Payload {
             merged_part.is_name_confirmed = true;
             merged.title.clone_from(&ours.title);
         }
-        if merged_part.address.is_none() {
+        if is_better_address(
+            (&ours_part.address, ours_part.is_address_from_letter),
+            (&merged_part.address, merged_part.is_address_from_letter),
+        ) {
             merged_part.address.clone_from(&ours_part.address);
+            merged_part.is_address_from_letter = ours_part.is_address_from_letter;
         }
         if ours_part.key_changes > merged_part.key_changes {
             merged_part.key_changes = ours_part.key_changes;
@@ -209,6 +219,15 @@ fn uuid(bytes: [u8; 16]) -> Uuid {
 
 fn contact_id(key: &RecordKey, account: &AccountId) -> Uuid {
     uuid(derive_record_id(key, &[b"contact", account.as_bytes()]))
+}
+
+/// Whether an address takes the place of `old`. Each comes with whether it is from a letter.
+fn is_better_address(new: (&Option<String>, bool), old: (&Option<String>, bool)) -> bool {
+    match (new, old) {
+        ((None, _), _) => false,
+        (_, (None, _)) => true,
+        ((_, is_from_letter), (_, was_from_letter)) => was_from_letter && !is_from_letter,
+    }
 }
 
 /// Whether two names are the same by the rules for accounts, as "Ada" and "ada" are.
@@ -282,6 +301,7 @@ impl Mail {
                 name: payload.title.clone(),
                 is_name_confirmed: contact.is_name_confirmed,
                 address: contact.address.clone(),
+                is_address_from_letter: contact.is_address_from_letter,
                 key: contact.key.clone(),
             };
             self.contacts.insert(id, (contact, version));
@@ -339,6 +359,7 @@ impl Mail {
                     account: new.account,
                     is_name_confirmed: new.is_name_confirmed,
                     address: new.address,
+                    is_address_from_letter: new.is_address_from_letter,
                     key: new.key,
                     key_changes: 0,
                 };
@@ -356,8 +377,11 @@ impl Mail {
                 } else {
                     new.is_name_confirmed
                 };
-                let new_address = new.address.filter(|_| contact.address.is_none());
-                if !is_better_name && new_address.is_none() {
+                let is_better_address = is_better_address(
+                    (&new.address, new.is_address_from_letter),
+                    (&contact.address, contact.is_address_from_letter),
+                );
+                if !is_better_name && !is_better_address {
                     return Ok(None);
                 }
                 let mut payload = stored_contact(tx, key, id)?;
@@ -366,8 +390,9 @@ impl Mail {
                 }
                 if let Some(part) = &mut payload.contact {
                     part.is_name_confirmed |= is_better_name;
-                    if new_address.is_some() {
-                        part.address = new_address;
+                    if is_better_address {
+                        part.address = new.address;
+                        part.is_address_from_letter = new.is_address_from_letter;
                     }
                 }
                 payload

@@ -14,6 +14,7 @@ use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::PublicKey;
 
 use crate::Error;
+use crate::claims;
 use crate::contents::{fits_in_a_record, name_to_show, unpack};
 
 /// One account's sessions, in a vault that is locked meanwhile.
@@ -21,8 +22,10 @@ pub(crate) struct Sessions<'a> {
     pub vault: &'a mut Vault,
     /// In front of every name, so that another account on this Mac has its own.
     prefix: String,
-    /// When the letter that is being decrypted was sent.
+    account: &'a AccountId,
+    /// When the letter that is being decrypted was sent, and what time it is now.
     sent_at: SystemTime,
+    now: SystemTime,
     /// What became of the last letter that was decrypted. `None` if it was malformed.
     pub saved: Option<Committed>,
 }
@@ -33,20 +36,28 @@ pub(crate) fn prefix_of(account: &AccountId) -> String {
 }
 
 impl<'a> Sessions<'a> {
-    pub fn new(vault: &'a mut Vault, account: &AccountId) -> Self {
+    pub fn new(vault: &'a mut Vault, account: &'a AccountId) -> Self {
         Self {
             vault,
             prefix: prefix_of(account),
+            account,
             sent_at: SystemTime::UNIX_EPOCH,
+            now: SystemTime::UNIX_EPOCH,
             saved: None,
         }
     }
 
-    pub fn receiving(vault: &'a mut Vault, account: &AccountId, sent_at: u64) -> Self {
+    pub fn receiving(
+        vault: &'a mut Vault,
+        account: &'a AccountId,
+        sent_at: u64,
+        now: SystemTime,
+    ) -> Self {
         // Later dates than this make no sense, and could be too much for `SystemTime`.
         let sent_at = Duration::from_secs(sent_at.min(u32::MAX.into()));
         Self {
             sent_at: SystemTime::UNIX_EPOCH + sent_at,
+            now,
             ..Self::new(vault, account)
         }
     }
@@ -59,12 +70,13 @@ impl<'a> Sessions<'a> {
             .ok_or_else(|| ProtocolError::Damaged("the account key is missing".into()))
     }
 
-    /// The records that save a letter. `None` if it is malformed, which nothing can change:
+    /// The records that save a letter, and what it says about its writer if that has to be
+    /// checked. `None` if it is malformed, which nothing can change:
     /// `rolltop-protocol` has checked that this is what the sender's Mac encrypted.
     fn unpacked(
         &self,
         received: &ReceivedLetter,
-    ) -> Result<Option<(NewLetter, NewContact)>, StorageError> {
+    ) -> Result<Option<(NewLetter, NewContact, Option<Change>)>, StorageError> {
         let account = AccountId::from_text(received.from.account())
             .ok_or("the sender's account id is malformed")?;
         let Some((contents, json)) = unpack(&received.letter) else {
@@ -76,13 +88,15 @@ impl<'a> Sessions<'a> {
         {
             return Ok(None);
         }
+        let claim = claims::note(self.vault, self.account, &account, &contents, self.now);
         let name = name_to_show(&contents.name);
         let contact = NewContact {
             account: account.clone(),
             name: name.clone(),
             is_name_confirmed: false,
-            // A letter doesn't say it.
+            // What the letter says has to be checked first.
             address: None,
+            is_address_from_letter: false,
             key: self.trusted_key(&account)?,
         };
         let letter = NewLetter {
@@ -95,7 +109,7 @@ impl<'a> Sessions<'a> {
             title: contents.title,
             body: contents.body,
         };
-        Ok(Some((letter, contact)))
+        Ok(Some((letter, contact, claim)))
     }
 }
 
@@ -120,14 +134,17 @@ impl SessionStorage for Sessions<'_> {
             None => None,
         };
         let is_saved = records.is_some();
-        let (letter, contact) = records.unzip();
+        let (letter, contact, claim) = match records {
+            Some((letter, contact, claim)) => (Some(letter), Some(contact), claim),
+            None => (None, None, None),
+        };
         let items = changes.records.into_iter().map(|record| Change {
             area: Area::Sessions,
             name: format!("{}{}", self.prefix, record.name),
             contents: record.contents,
         });
         let committed = self.vault.commit(Commit {
-            items: items.collect(),
+            items: items.chain(claim).collect(),
             letter,
             contact,
         })?;

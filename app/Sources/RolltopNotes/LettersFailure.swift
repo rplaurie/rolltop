@@ -15,6 +15,7 @@ extension LettersError {
         case .UnexpectedAnswer: AccountFailure.account(.UnexpectedAnswer).message
         case .Stopped: "Rolltop is still busy with your account. Try again in a moment."
         case .Vault(let reason): "The vault file couldn’t be read or written: \(reason)."
+        case .NeedsAddress: "Rolltop doesn’t know your address. Sign in again to send letters."
         case .Recipient(let problem): AccountFailure.account(problem).message
         case .ToYourself: "This is your own name and address. A letter has to go to someone else."
         case .TooLarge: "This letter is too long to send. Shorten it, or send it in parts."

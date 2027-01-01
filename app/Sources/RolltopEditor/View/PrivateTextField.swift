@@ -51,13 +51,15 @@ public struct PrivateTextField: NSViewRepresentable {
     /// What is wrong with the text, for VoiceOver.
     let failure: String?
     let keys: Keys
+    /// Called when the focus comes to the field or leaves it.
+    let onFocusChange: (Bool) -> Void
     /// Called when the focus leaves the field after a change.
     let onEndEditing: () -> Void
 
     public init(
         _ label: String, placeholder: String? = nil, text: Binding<String>, style: EditorStyle, controller: PrivateTextFieldController,
         hasSeveralLines: Bool = false, takesFocus: Bool = false, isEditable: Bool = true, failure: String? = nil,
-        keys: Keys, onEndEditing: @escaping () -> Void = {}
+        keys: Keys, onFocusChange: @escaping (Bool) -> Void = { _ in }, onEndEditing: @escaping () -> Void = {}
     ) {
         self.label = label
         self.placeholder = placeholder ?? label
@@ -69,6 +71,7 @@ public struct PrivateTextField: NSViewRepresentable {
         self.isEditable = isEditable
         self.failure = failure
         self.keys = keys
+        self.onFocusChange = onFocusChange
         self.onEndEditing = onEndEditing
     }
 
@@ -91,6 +94,7 @@ public struct PrivateTextField: NSViewRepresentable {
     private func update(_ view: PrivateTextView) {
         controller.textView = view
         view.keys = keys
+        view.onFocusChange = onFocusChange
         view.setPlaceholder(placeholder)
         view.setStyle(style)
         if view.isEditable != isEditable { view.isEditable = isEditable }
@@ -145,6 +149,7 @@ public final class PrivateTextView: NSTextView {
     private var hasSeveralLines = false
     private var style: EditorStyle?
     var keys: PrivateTextField.Keys?
+    var onFocusChange: (Bool) -> Void = { _ in }
     /// Whether to take the keyboard focus on entering a window.
     var takesFocusInWindow = false
 
@@ -275,6 +280,18 @@ public final class PrivateTextView: NSTextView {
         case #selector(insertBacktab(_:)): window?.selectPreviousKeyView(self)
         default: super.doCommand(by: selector)
         }
+    }
+
+    public override func becomeFirstResponder() -> Bool {
+        let isFocused = super.becomeFirstResponder()
+        if isFocused { onFocusChange(true) }
+        return isFocused
+    }
+
+    public override func resignFirstResponder() -> Bool {
+        let hasLeft = super.resignFirstResponder()
+        if hasLeft { onFocusChange(false) }
+        return hasLeft
     }
 
     public override func viewDidMoveToWindow() {

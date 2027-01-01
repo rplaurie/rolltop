@@ -922,6 +922,7 @@ fn contact(account: u8, name: &str, is_name_confirmed: bool) -> NewContact {
         name: name.into(),
         is_name_confirmed,
         address: None,
+        is_address_from_letter: false,
         key: PublicKey::new(vec![5; 33]).unwrap(),
     }
 }
@@ -1047,6 +1048,30 @@ fn a_contact_keeps_the_first_address() {
     assert_eq!(contact.name, "Ada Lovelace");
     assert!(contact.is_name_confirmed);
     assert_eq!(contact.address.unwrap(), "12 Zebra Square\nLondon");
+}
+
+#[test]
+fn a_typed_address_goes_before_one_from_a_letter() {
+    let (_dir, path, mut vault) = new_vault();
+    let mut save = |address: &str, is_address_from_letter| {
+        let commit = Commit {
+            contact: Some(NewContact {
+                address: Some(address.into()),
+                is_address_from_letter,
+                ..contact(2, "Ada Lovelace", true)
+            }),
+            ..Commit::default()
+        };
+        vault.commit(commit).unwrap().contact.is_some()
+    };
+    assert!(save("12 Zebra Square", true));
+    assert!(!save("12 zebra square", true));
+    assert!(save("12 ZEBRA SQUARE", false));
+    assert!(!save("12 zebra square", true) && !save("12 zebra square", false));
+    drop(vault);
+    let contact = Vault::open(&path, key()).unwrap().contacts().remove(0);
+    assert_eq!(contact.address.unwrap(), "12 ZEBRA SQUARE");
+    assert!(!contact.is_address_from_letter);
 }
 
 #[test]

@@ -138,6 +138,8 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
         if let answeredContact { draft.entry.answers?.contact = answeredContact }
         return draft
     }
+    /// Of whoever wrote the letters.
+    func writerAddress(letter: UUID) throws -> String? { people.first { $0.id == lettersContact }?.address }
     func answerTo(letter: UUID) throws -> LetterAnswer {
         let entry = try self.letter(id: letter).entry
         return LetterAnswer(letter: letter, contact: lettersContact, name: entry.name, accountId: "AAAAAAAAAAAAAAAAAAAAAA")

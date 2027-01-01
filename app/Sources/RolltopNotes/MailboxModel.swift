@@ -78,6 +78,8 @@ public final class MailboxModel {
         public fileprivate(set) var row: Row
         /// Markdown.
         public let body: String
+        /// That of whoever wrote a letter in the Inbox. Nil if it isn't known.
+        public fileprivate(set) var writersAddress: String?
     }
 
     /// The mailbox in the main pane. Nil if the notes are there.
@@ -166,6 +168,15 @@ public final class MailboxModel {
             errorMessage = NotesModel.describe(error)
         }
         showRows()
+        if changes.letters || changes.contacts, let open = openLetter {
+            let address = writersAddress(of: open.row)
+            if address != open.writersAddress { openLetter?.writersAddress = address }
+        }
+    }
+
+    private func writersAddress(of row: Row) -> String? {
+        guard case .letter(let letter) = row, letter.mailbox == .inbox else { return nil }
+        return try? vault.writerAddress(letter: letter.id)
     }
 
     /// Most syncs change no letters, and then nothing needs to be drawn again.
@@ -226,7 +237,7 @@ public final class MailboxModel {
         do {
             switch row {
             case .letter:
-                openLetter = OpenLetter(row: row, body: try vault.letter(id: id).body)
+                openLetter = OpenLetter(row: row, body: try vault.letter(id: id).body, writersAddress: writersAddress(of: row))
             case .waiting:
                 openLetter = OpenLetter(row: row, body: try readWaiting(id))
             case .draft: break

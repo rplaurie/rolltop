@@ -106,13 +106,16 @@ struct SavedAccount: Codable {
     var accountId: String
     var identity: String
     var token: String
+    /// Missing if the user signed in with a version of Rolltop that didn't keep it.
+    var address: String?
 
     static func data(_ session: AccountSession) throws -> Data {
         try JSONEncoder().encode(SavedAccount(
             name: session.name,
             accountId: session.accountId,
             identity: session.identity,
-            token: session.token
+            token: session.token,
+            address: session.address
         ))
     }
 
@@ -145,7 +148,8 @@ struct SavedAccount: Codable {
             name: saved.name,
             accountId: saved.accountId,
             identity: saved.identity,
-            token: saved.token
+            token: saved.token,
+            address: saved.address
         )
     }
 }

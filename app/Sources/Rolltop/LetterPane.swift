@@ -32,7 +32,15 @@ struct LetterPane: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
-                Text(person(open.row) ?? "").foregroundStyle(Color(nsColor: Palette.text))
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(person(open.row) ?? "").foregroundStyle(Color(nsColor: Palette.text))
+                    if let address = open.writersAddress {
+                        // Others choose their addresses, so nothing in them is Markdown.
+                        Text(verbatim: address)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .accessibilityLabel("Their address: \(address)")
+                    }
+                }
                 Spacer(minLength: 0)
                 Text(NoteDates().description(of: open.row))
             }

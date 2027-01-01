@@ -74,6 +74,20 @@ import Testing
         #expect(mailbox.openLetter == nil)
     }
 
+    @Test func anOpenLetterShowsItsWritersAddress() throws {
+        vault.people = [Contact(id: lettersContact, name: "Ben", isNameConfirmed: false)]
+        notes.selectSidebar(.inbox)
+        mailbox.open(try #require(mailbox.rows.first?.id))
+        #expect(mailbox.openLetter != nil && mailbox.openLetter?.writersAddress == nil)
+        // It turns out to be true while the letter is open.
+        vault.people[0].address = "221B Baker Street"
+        notes.takeInLetters()
+        #expect(mailbox.openLetter?.writersAddress == "221B Baker Street")
+        notes.selectSidebar(.sent)
+        mailbox.open(try #require(mailbox.rows.first?.id))
+        #expect(mailbox.openLetter?.writersAddress == nil)
+    }
+
     @Test func deleting() throws {
         notes.selectSidebar(.inbox)
         mailbox.open(mailbox.rows[0].id)

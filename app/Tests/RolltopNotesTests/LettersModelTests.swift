@@ -38,6 +38,111 @@ import Testing
         try await idle()
     }
 
+    // MARK: Addresses in letters
+
+    private var checks: Int { mail.checks.withLock { $0 } }
+
+    @Test func addressesAreCheckedAfterAnExchange() async throws {
+        var shown = 0
+        mail.onCheck = { observer in
+            observer.vaultChanged(changes: VaultChanges(contacts: true))
+            return nil
+        }
+        try await launch()
+        #expect(checks == 1)
+        mac.app.notes?.onChange = { shown += 1 }
+        letters.lettersMayHaveArrived()
+        try await idle()
+        #expect(checks == 2 && shown == 1, "The user's other Macs get it, too.")
+
+        // Without an answer from the server there is nothing to check, and it wouldn't work.
+        for error in [LettersError.Offline(message: ""), .NeedsPassword, .RateLimited(retryAfterSeconds: 9), .SignedOut] {
+            answer(lettersReport(error))
+            letters.macDidWake()
+            try await idle()
+        }
+        #expect(checks == 2)
+    }
+
+    /// Letters come and go while a check hangs, and it is never two at a time.
+    @Test func nothingWaitsForACheck() async throws {
+        let gate = Gate()
+        mail.onCheck = { _ in
+            await gate.wait()
+            return nil
+        }
+        mac.store.session = session("token")
+        _ = letters
+        try await account.restore()
+        try await mac.wait { checks == 1 && !letters.isExchanging }
+        for count in 2...4 {
+            letters.lettersMayHaveArrived()
+            try await mac.wait { exchanges == count && !letters.isExchanging }
+        }
+        _ = try letters.write(to: .contact(id: UUID()), title: "Hello", body: "Hello")
+        try await mac.wait { exchanges == 5 && !letters.isExchanging && letters.waiting.isEmpty }
+        #expect(checks == 1)
+        gate.open()
+        try await idle()
+        #expect(checks == 2)
+    }
+
+    /// The connection may be dead after that, and the answer never come.
+    @Test func wakingUpEndsACheckThatHangs() async throws {
+        let gate = Gate()
+        mail.onCheck = { _ in
+            await gate.wait()
+            return nil
+        }
+        mac.store.session = session("token")
+        _ = letters
+        try await account.restore()
+        try await mac.wait { checks == 1 && !letters.isExchanging }
+        mail.onCheck = { _ in nil }
+        letters.macDidWake()
+        try await idle()
+        #expect(checks == 2 && exchanges == 2)
+        gate.open()
+    }
+
+    @Test func addressesThatHaveToWaitAreCheckedLater() async throws {
+        mail.onCheck = { _ in 3600 }
+        try await launch()
+        try await advance(.seconds(3600))
+        #expect(checks == 1)
+        mail.onCheck = { _ in nil }
+        try await advance(.seconds(1))
+        #expect(checks == 2 && exchanges == 1)
+        try await advance(.seconds(7200))
+        #expect(checks == 2)
+    }
+
+    @Test(arguments: SessionEnd.allCases)
+    func aCheckEndsWithTheSession(end: SessionEnd) async throws {
+        mac.client.vaultKey = try #require(try? mac.app.vaultKey())
+        mac.store.session = session("token")
+        try await account.restore()
+        try await account.turnOnLock(password: "password")
+        let gate = Gate(), stopped = Mutex(false)
+        mail.onCheck = { observer in
+            await gate.wait()
+            stopped.withLock { $0 = $0 || observer.shouldStop() }
+            return 60
+        }
+        _ = letters
+        letters.macDidWake()
+        try await mac.wait { checks == 1 }
+        mail.onCheck = { _ in nil }
+        try await end.happen(on: mac)
+        gate.open()
+        try await mac.wait { stopped.withLock { $0 } }
+        try await idle()
+        let count = checks
+        #expect(count == (end == .otherAccount ? 2 : 1))
+        try await advance(.seconds(61))
+        #expect(checks == count)
+    }
+
     // MARK: When
 
     @Test func withoutAnAccountNothingHappens() async throws {

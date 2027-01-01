@@ -520,7 +520,7 @@ Signing up shows the recovery key before the account exists, and asks for three 
 
 A new password needs at least 10 characters. The Rust core checks that (`NEW_PASSWORD_MIN_CHARS` in `core/rolltop-client/src/password.rs`), and only when a password is set.
 
-The name and password fields are marked for password managers. Without an Apple Developer account the app can't be linked to the website, so macOS doesn't suggest the right login by itself. The address isn't marked, and is always typed by hand.
+The name and password fields are marked for password managers. Without an Apple Developer account the app can't be linked to the website, so macOS doesn't suggest the right login by itself. The address isn't marked, and is always typed by hand. Rolltop keeps it on this Mac for the user's letters, [encrypted with the account](#where-notes-are-stored).
 
 ### How much is used
 
@@ -554,11 +554,11 @@ Choose "New" in the Inbox, Drafts or Sent to start with a blank page. File > New
 
 The letter opens in the main pane with three buttons at the bottom right. Its first line is ordinary text unless you make it a heading. The lists show that heading as the title, or the start of the text if there’s no heading.
 
-Whom it goes to always stands above the text, as on paper: the name, and the address below it on as many lines as it needs. Return begins a new one. Rolltop leaves out all spaces and line breaks when it compares addresses, but not commas. An answer shows whose letter it answers. If letters are off on this Mac, Send asks for the password there too, and without an account there is a way to sign up or sign in instead. [`PrivateTextField`](app/Sources/RolltopEditor/View/PrivateTextField.swift) keeps macOS from learning, suggesting or changing anything in the name and address.
+Whom it goes to always stands above the text, as on paper: the name, and the address below it on as many lines as it needs. Return begins a new one. Rolltop leaves out all spaces and line breaks when it compares addresses, but not commas. An answer shows whose letter it answers. If letters are off on this Mac, Send asks for the password there too. It asks for the user's own address in the same place if Rolltop doesn't know it, because they signed in with a version that didn't keep it. That happens once, and the Mac compares it with the account by itself. Without an account there is a way to sign up or sign in instead. [`PrivateTextField`](app/Sources/RolltopEditor/View/PrivateTextField.swift) keeps macOS from learning, suggesting or changing anything in the name and address.
 
 Everyone the user has written to or got a letter from is a contact. While the user types a name, the contacts that have it show below it: ↓ and Return, or a click, choose one. The address book icon beside the name opens [all of them](app/Sources/Rolltop/ContactsSheet.swift), with a search through names and addresses. A small check mark after the address says that it's one of a contact. Changing a contact's name or address makes the letter one to someone new.
 
-A contact has the address that the user typed when they first wrote to them, encrypted in the vault like everything else. The server only gets a hash of it with the name. Letters don't say their writer's address, so it's “not known” for people who have only written to the user. It's also not known for contacts from before Rolltop kept it. Letters reach them without it. Typing it once, in its place, adds it when that letter is sent.
+A contact has the address that the user typed when they first wrote to them, encrypted in the vault like everything else. The server only gets a hash of it with the name. For people who have only written to the user, it's [the one in their letter](#the-writers-address), once Rolltop has checked it. An address that the user typed is never replaced by one from a letter. It's “not known” if it isn't checked yet or isn't true, if the letter came from an older version, and for contacts from before Rolltop kept it. Letters reach them without it. Typing it once, in its place, adds it when that letter is sent.
 
 - **Send** (⌘↩) sends the letter at once. If something is missing, it says what and puts the cursor there. Then the letter closes and is in Sent, where one that is still waiting shows why. If nobody has the name and address, a notice says so, whatever the user is doing by then, and opens the letter again to correct them.
 - **Save Draft** (⌘S) puts it in Drafts. Going elsewhere, locking or quitting does the same with a changed letter.
@@ -571,6 +571,14 @@ The Rust core sends and receives letters. [`LettersModel`](app/Sources/RolltopNo
 A Mac's private letter keys, its sessions and letters that haven't been sent are in a table of the vault that never syncs. They belong to one account: signing out keeps them, and another account on the same Mac gets its own. A Mac asks for the password once to turn on letters, which signing up or in already covers until the app quits.
 
 A letter is encrypted once, with a random key of its own, and the server stores it once. Each of the recipient's Macs gets that key through its own Signal session, with a hash that ties it to exactly this letter. The server deletes the letter when the last of them has it, or after 90 days. [`rolltop_wire`](core/rolltop-wire/src/lib.rs) has the format and what a Mac checks before it saves anything.
+
+### The writer's address
+
+Every letter has the text, and the name and address of who wrote it, like the return address on an envelope. All of that is in the encrypted part, which is padded, so the server can't read it or tell it from the size. Whoever gets the letter sees the name and address. There is no setting for this, and signing up says so. Letters that were waiting to be sent when Rolltop was updated get the address if Rolltop knows it by then and no attempt may have reached the server. Otherwise they go out as they were written. Older versions of Rolltop can read letters with an address and don't show it.
+
+Anyone could write another person's name and address into a letter. So Rolltop looks them up on the server, as it does for a recipient that the user types, and believes them only if they lead to the account that sent the letter. The contact then gets the address, and the name counts as confirmed. Until then, nothing shows the address. It is only in the part of the vault that never syncs, and one that isn't true is deleted.
+
+The letter shows at once, and the check comes after it: one for each contact, not for each letter, and at most 5 in an hour on a Mac, because writing to someone new needs the same lookups. Without a connection it waits. After a false address, Rolltop checks nothing more from that account for a day. The server learns the hash of the name and address that are looked up, as for any recipient. If they are true, it has that hash already, and has just delivered a letter from that account. [`claims.rs`](core/rolltop-letters/src/claims.rs) has the rules.
 
 [`rolltop_letters`](core/rolltop-letters/src/lib.rs) documents what a letter contains, what happens after a lost connection, what a letter costs, and the limits. To try it with several accounts, run `scripts/test-server.sh`.
 
@@ -605,7 +613,7 @@ The app keeps its notes in `~/Library/Application Support/Rolltop/vault.sqlite`,
 
 Signing up for an account keeps that key, and stores it on the server encrypted. Signing in on another Mac encrypts the notes there again with the account's key. Meanwhile the new key is also in the keychain as "Rolltop next vault key"; if the app is interrupted, the next launch finishes or undoes the change. Rolltop reads the current key once at launch. Creating or replacing a key also reads it back before relying on it.
 
-The file `account` beside the vault holds the signed-in account, encrypted with a key made from the vault key. Only the user can read it. Each sign-in has a random number inside the encrypted file that must match `account-state`. Both files are excluded from backups. Signing out clears that number and removes the account file. Putting back an old account file alone cannot undo sign-out. Someone who restores both files and has the vault key can still use a token until the server rejects it. Signing out works offline, so the server may not hear about it.
+The file `account` beside the vault holds the signed-in account with the user's name and address, encrypted with a key made from the vault key. Only the user can read it. Each sign-in has a random number inside the encrypted file that must match `account-state`. Both files are excluded from backups. Signing out clears that number and removes the account file. Putting back an old account file alone cannot undo sign-out. Someone who restores both files and has the vault key can still use a token until the server rejects it. Signing out works offline, so the server may not hear about it.
 
 On the first upgrade from an older version, Rolltop tries once to move the “Rolltop account” item out of the login keychain without a second prompt. If macOS refuses access, sign in again. The notes and their key stay where they are.
 
