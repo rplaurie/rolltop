@@ -254,7 +254,11 @@ Each push to `main` that passes the tests becomes a new version, without a perso
 4. **release** verifies the downloads again on macOS, makes a [GitHub Release](https://github.com/rplaurie/rolltop/releases) with the disk image, the zip for updates, their checksums and the titles of the commits since the last one, and tags the commit.
 5. **publish** builds the Worker and download page with those same files, [applies new D1 migrations](#migrations), then deploys the Worker and offers the zip to installed apps. It is skipped, with a message, until it is [set up](#set-up-publishing).
 
-**Versions.** The next version is the last tag's with the last number raised, such as `v0.1.4` after `v0.1.3`. The workflow never commits it: `main` keeps the version in `core/Cargo.toml`, which only says how low the next one may be. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
+**Versions.** The next version is always higher than the last tag and than the version that is live, which has no tag if it was [published by hand](#release-an-update-by-hand). The workflow takes the higher of the two and raises its last number: after the tag `v0.1.3`, with 0.1.5 live, comes 0.1.6. It never commits that. `main` keeps the version in `core/Cargo.toml`, which is used as it is only if it is higher than both. For a version such as 0.2.0, run `scripts/set-version.sh 0.2.0` and push that. Don't push tags like `v0.2.0` yourself.
+
+The live version is the one in the [update feed](https://rolltop.dev/download/appcast.xml). If the feed can't be read, the run stops instead of guessing; run its failed jobs again later. Only a 404 means that nothing is published yet.
+
+**Running a release again.** Once a commit has its tag, it keeps that version, and another run finishes what the first one didn't. **publish** replaces the live files only with a higher version, or with the same build of the same version: the feed has the signature of the live zip, which has to fit the zip on GitHub. It checks that at its start and again right before the deploy. If someone publishes the same or a higher version by hand during a run, the run stops. Before there is a tag, "Re-run all jobs" then chooses a higher version. After that, the next push does.
 
 **One at a time.** A release that has started is never cancelled. Commits pushed in the meantime go together into the next one, and GitHub shows the runs between as cancelled. Running a workflow again doesn't release its commit twice. Do that only while no other run waits, because it would take the waiting run's place.
 
@@ -311,7 +315,7 @@ From then on, don't use `bun run publish` or `bun run deploy`. They would replac
 
 Add a numbered SQL file to `server/migrations/` and push it with the Worker change. D1 records migrations by filename, so keep existing files unchanged. The current Worker must keep working after the migration, even if the new deployment fails. Add new tables or columns before relying on them.
 
-The **publish** job compares the SQL files with the Git tag for the version served by the live update feed. If they match, it skips D1. If new files were added, or the feed or tag is unavailable, it checks the configured database for pending migrations after the build. It applies only pending files and verifies that none remain before deploying. Editing or removing a migration from the live tag stops publication.
+The **publish** job compares the SQL files with the Git tag for the version served by the live update feed. If they match, it skips D1. If new files were added, or if there is no feed or no such tag, it checks the configured database for pending migrations after the build. It applies only pending files and verifies that none remain before deploying. Editing or removing a migration from the live tag stops publication.
 
 If a migration fails, the old Worker stays live. Fix the cause and retry publication. D1 skips files it already applied, including when the migrations succeeded but deployment failed. No manual approval or GitHub variable update is needed.
 
@@ -365,7 +369,7 @@ Only while [publishing on GitHub](#set-up-publishing) isn't set up:
 3. Run `bun run publish` with the [local profile](#developer-id-and-notarization) set up. macOS asks whether `generate_appcast` may use the key. It stops before the deploy if installed apps wouldn't accept the update.
 4. Push the commit "Release <version>" that it made.
 
-`bun run publish` takes the highest of the version in `core/Cargo.toml`, the published one and the last tag, and raises its last number, also if you have just raised it yourself. To choose a higher version, name it first: `bun run publish 0.2.0`. Every real publish uses the `rolltop` Keychain profile by default. To use another, pass `--notarize PROFILE`. Neither `--sign` nor `--identity` skips notarization.
+`bun run publish` takes the highest of the version in `core/Cargo.toml`, the published one and the last tag, and raises its last number, also if you have just raised it yourself. It stops if it can't read the update feed, because it wouldn't know the published version. To choose a higher version, name it first: `bun run publish 0.2.0`. Every real publish uses the `rolltop` Keychain profile by default. To use another, pass `--notarize PROFILE`. Neither `--sign` nor `--identity` skips notarization.
 
 It commits only the files with the version, on the current branch, and only after the deploy. It never pushes or tags. If something fails, or you press Ctrl-C, it puts those files back. A deploy that seems to have failed may have gone through; just run the command again.
 

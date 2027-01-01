@@ -162,18 +162,16 @@ git tag v0.3.4 && git tag v0.9.0-test
 publish
 committed 0.3.5
 
-begin "a feed that can't be read"
-echo 500 > "$FAKE/status"
-publish
-said "couldn't read"
-committed 0.1.3
-
-begin "an address that doesn't exist before the first deploy"
-echo 000 > "$FAKE/status"
-git tag v0.1.5
-publish
-said "couldn't read"
-committed 0.1.6
+for status in 000 500; do
+  begin "a feed that can't be read, with the status $status"
+  echo "$status" > "$FAKE/status"
+  for version in "" 0.2.0; do
+    publish_fails ${version:+"$version"}
+    said "so the published version isn't known"
+  done
+  steps ""
+  unchanged
+done
 
 begin "a feed without a version"
 echo 200 > "$FAKE/status"

@@ -1,16 +1,19 @@
 #!/usr/bin/env bash
-# Usage: scripts/github-release.sh <version> <folder with the .dmg, the .zip and their checksums>
+# Usage: scripts/github-release.sh <version> <folder with the .dmg, the .zip and their checksums> <address of the update feed>
 #
 # Releases the current commit on GitHub. The release is a draft until all files are there, and
 # publishing it creates the tag, so there is never half a release. Does nothing if this commit
-# is released already. The release workflow runs it, with GH_TOKEN and GH_REPO.
+# is released already, and fails if this version or a higher one was published by hand since it
+# was chosen. The release workflow runs it, with GH_TOKEN and GH_REPO.
 #
 # Prints `released=true`, or `released=false` if a later run has to release this commit.
 set -euo pipefail
 
 version="$1"
 folder="$(cd "$2" && pwd)"
+feed_url="$3"
 cd "$(dirname "$0")/.."
+. scripts/versions.sh
 
 tag="v$version"
 commit="$(git rev-parse HEAD)"
@@ -44,6 +47,14 @@ done
 
 # Checksums alone don't establish who signed an app or whether Apple accepted it.
 scripts/verify-downloads.sh "$version" "$folder" >&2
+
+# Before there is a tag, which would keep this commit at this version.
+published="$(scripts/published-version.sh "$feed_url")"
+if [[ -n "$published" ]] && ! is_higher "$version" "$published"; then
+  echo "error: $published was published by hand while this run made $version, so nothing was released." >&2
+  echo "Run all jobs again to release this commit with a higher version." >&2
+  exit 1
+fi
 
 notes="$(mktemp "${TMPDIR:-/tmp}/rolltop-notes.XXXXXX")"
 trap 'rm -f "$notes"' EXIT

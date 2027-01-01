@@ -145,6 +145,13 @@ diff -u "$temp/expected" "$LOG"
 unzip -Z1 build/Rolltop-1.2.3.zip | grep -x 'Rolltop.app/ticket' >/dev/null
 grep -q ticket build/Rolltop-1.2.3.dmg
 
+# Packaging goes on without an answer from the feed, but not with a version that is too low.
+printf '#!/bin/bash\nexit 3\n' > scripts/check-version.sh
+"${package[@]}" > "$temp/out" 2>&1 || fail "packaging needs the feed"
+grep -q 'warning: nothing checks' "$temp/out" || fail "no warning without the feed"
+printf '#!/bin/bash\nexit 1\n' > scripts/check-version.sh
+reject "${package[@]}"
+
 # Rechecking the public files must require all three signatures and tickets,
 # regardless of the arguments or identity used for local packaging.
 verify=(scripts/verify-downloads.sh 1.2.3 build)

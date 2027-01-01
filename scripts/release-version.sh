@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Usage: scripts/release-version.sh <address of the update feed>
+#
 # Decides which version the current commit is released as. Prints two lines for the release
 # workflow:
 #
@@ -6,10 +8,13 @@
 #   state=released    released already, as `version`
 #   state=superseded  part of a newer release, so there is nothing to do
 #
-# Each release has a tag such as v1.2.3, and nothing is committed: the version is the highest
-# tag's with the last number raised, or the repository's if that is higher.
+# Each release has a tag such as v1.2.3, and nothing is committed. A new version is higher than
+# the highest tag's and the published one, which has no tag if it was published by hand: it is
+# the higher of these two with the last number raised, or the repository's if that is higher.
+# Fails if the published version can't be found out.
 set -euo pipefail
 
+feed_url="$1"
 cd "$(dirname "$0")/.."
 . scripts/versions.sh
 
@@ -27,7 +32,8 @@ elif [[ -n "$(released_versions --contains HEAD | highest_version)" ]]; then
   state=superseded
 else
   version="$(scripts/app-version.sh)"
-  last="$(released_versions | highest_version)"
+  published="$(scripts/published-version.sh "$feed_url")"
+  last="$({ released_versions; echo "$published"; } | highest_version)"
   if [[ -n "$last" ]]; then
     version="$(printf '%s\n' "$version" "$(raise_version "$last")" | highest_version)"
   fi

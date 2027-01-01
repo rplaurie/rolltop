@@ -9,7 +9,7 @@ cd "$(dirname "$0")/.."
 published="${1:-}"
 tag="refs/tags/v$published"
 if [[ ! "$published" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || ! git show-ref --verify --quiet "$tag"; then
-  # First deploy, a manual version without a tag, or an unavailable feed.
+  # First deploy, or a manual version without a tag.
   # Let D1's record of applied files decide what's missing.
   echo true
   exit

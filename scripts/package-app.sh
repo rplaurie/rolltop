@@ -55,7 +55,14 @@ sign="${update_key:+1}"
 if [[ -n "$ci" || "${ROLLTOP_UNSIGNED_UPDATE:-}" == 1 ]]; then sign=""; fi
 if [[ -n "$sign" ]]; then
   feed_url="$(plutil -extract SUFeedURL raw "$app/Contents/Info.plist")"
-  scripts/check-version.sh "$version" "$feed_url"
+  status=0
+  scripts/check-version.sh "$version" "$feed_url" || status=$?
+  # This only makes files, and before the first deploy the address doesn't exist.
+  if ((status == 3)); then
+    echo "warning: nothing checks that $version is higher than the published version." >&2
+  elif ((status)); then
+    exit "$status"
+  fi
 fi
 
 notarize() {

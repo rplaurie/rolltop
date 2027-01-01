@@ -27,6 +27,8 @@ env:
   # the macOS 26 SDK. When an image drops this Xcode, choose one that it has.
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   RUSTUP_TOOLCHAIN: 1.96.0
+  # Says which version is live. Anyone can read it.
+  FEED_URL: https://rolltop.dev/download/appcast.xml
 
 # Actions are pinned to a commit, because a tag can be moved to other code.
 jobs:
@@ -95,7 +97,7 @@ jobs:
 
       - name: Choose the version
         id: version
-        run: scripts/release-version.sh | tee -a "$GITHUB_OUTPUT"
+        run: scripts/release-version.sh "$FEED_URL" | tee -a "$GITHUB_OUTPUT"
 
       - name: Install Rust
         if: steps.version.outputs.state == 'new'
@@ -196,7 +198,7 @@ jobs:
             exit
           fi
           mkdir -p release
-          scripts/github-release.sh "$VERSION" release | tee -a "$GITHUB_OUTPUT"
+          scripts/github-release.sh "$VERSION" release "$FEED_URL" | tee -a "$GITHUB_OUTPUT"
 
   # Offers the release on the download page and to installed apps.
   publish:
@@ -264,8 +266,9 @@ jobs:
           (cd build && shasum -a 256 --check "Rolltop-$VERSION.dmg.sha256" "Rolltop-$VERSION.zip.sha256")
           [[ "$(scripts/app-version.sh)" == "$VERSION" ]] || scripts/set-version.sh "$VERSION"
           # Stops an old run that is started again from replacing a newer version. The same
-          # version is fine: then this run finishes what an earlier one didn't.
-          published="$(ROLLTOP_SAME_VERSION=1 scripts/check-version.sh "$VERSION" https://rolltop.dev/download/appcast.xml)"
+          # version is fine if it is this same build: then this run finishes what an earlier
+          # one didn't.
+          published="$(scripts/check-version.sh "$VERSION" "$FEED_URL" "build/Rolltop-$VERSION.zip")"
           migrate="$(scripts/check-migrations.sh "$published")"
           echo "migrate=$migrate" >> "$GITHUB_OUTPUT"
           scripts/release-notes.sh "$VERSION" > build/release-notes.md
@@ -299,6 +302,12 @@ jobs:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: scripts/apply-migrations.sh
+
+      # The steps above take minutes, in which someone can publish by hand. Without secrets, so
+      # it isn't part of the next step, but nothing may come between the two.
+      - name: Check the live version again
+        if: steps.setup.outputs.ready == 'true'
+        run: scripts/check-version.sh "$VERSION" "$FEED_URL" "build/Rolltop-$VERSION.zip"
 
       - name: Deploy
         if: steps.setup.outputs.ready == 'true'

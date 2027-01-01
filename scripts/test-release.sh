@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Tests the scripts that the release workflow runs, and the one that puts the app on the
-# download page, in a temporary clone with a remote in the next folder. A stand-in takes the place of `gh`, so nothing contacts GitHub.
+# download page, in a temporary clone with a remote in the next folder. Stand-ins take the places
+# of `gh` and `curl`, so nothing contacts GitHub or reads the real update feed.
 set -euo pipefail
 
 root="$(cd "$(dirname "$0")/.." && pwd)"
@@ -48,7 +49,24 @@ case "$command" in
   *) exit 2 ;;
 esac
 GH
-chmod +x "$temp/bin/gh"
+# The published feed is a file, and another has the status that the server answers with.
+mkdir "$temp/feed"
+cat > "$temp/bin/curl" <<'CURL'
+#!/usr/bin/env bash
+[[ "${!#}" == https://example.com/appcast.xml ]] || exit 2
+while [[ "$1" != -o ]]; do shift; done
+echo asked >> "$FAKE_FEED/log"
+cp "$FAKE_FEED/appcast.xml" "$2"
+cat "$FAKE_FEED/status"
+[[ "$(cat "$FAKE_FEED/status")" != 000 && ! -f "$FAKE_FEED/cut" ]] || exit 18
+CURL
+chmod +x "$temp/bin/gh" "$temp/bin/curl"
+export FAKE_FEED="$temp/feed" feed_url=https://example.com/appcast.xml
+answers() { printf '%s' "$1" > "$FAKE_FEED/status"; }
+# Publishes a version by hand: the feed names it, and has no zip that these tests know.
+by_hand() { answers 200; echo "<sparkle:version>$1</sparkle:version>" > "$FAKE_FEED/appcast.xml"; }
+touch "$FAKE_FEED/appcast.xml" "$FAKE_FEED/log"
+answers 404
 export PATH="$temp/bin:$PATH" FAKE_RELEASES="$temp/releases" FAKE_REMOTE="$temp/remote.git"
 
 # A repository with only what the scripts read, as it is now, also what isn't committed.
@@ -80,7 +98,7 @@ commit() {
   git commit --quiet --allow-empty -m "$1"
   git -C "$FAKE_REMOTE" fetch --quiet "$temp/clone" +main:main
 }
-version_is() { equal "$1" "$(scripts/release-version.sh | tr '\n' ' ')" "state=$2 version=$3 "; }
+version_is() { equal "$1" "$(scripts/release-version.sh "$feed_url" | tr '\n' ' ')" "state=$2 version=$3 "; }
 # What the build job makes.
 package() {
   rm -rf "$temp/files"
@@ -91,7 +109,7 @@ package() {
     (cd "$temp/files" && shasum -a 256 "$name" > "$name.sha256")
   done
 }
-release() { scripts/github-release.sh "$1" "$temp/files" 2>/dev/null; }
+release() { scripts/github-release.sh "$1" "$temp/files" "$feed_url" 2>/dev/null; }
 
 commit "Start"
 version_is "the first release has the repository's version" new 0.1.0
@@ -120,7 +138,18 @@ for file in dmg zip; do
   [[ ! -d "$FAKE_RELEASES/v0.1.1" ]] || fail "a .$file with another checksum was released"
 done
 
+# Someone publishes by hand while the workflow builds.
 package 0.1.1
+by_hand 0.1.1
+before="$(wc -l < "$FAKE_RELEASES.log")"
+contains "the same version by hand" "$(fails scripts/github-release.sh 0.1.1 "$temp/files" "$feed_url")" "Run all jobs again"
+by_hand 0.1.2
+fails release 0.1.1 >/dev/null
+answers 500
+contains "a release without the feed" "$(fails scripts/github-release.sh 0.1.1 "$temp/files" "$feed_url")" "couldn't read"
+equal "these releases ask GitHub for nothing" "$(wc -l < "$FAKE_RELEASES.log")" "$before"
+by_hand 0.1.0
+
 FAKE_INTERRUPTED=1 fails release 0.1.1 >/dev/null
 [[ -f "$FAKE_RELEASES/v0.1.1/draft" ]] || fail "an interrupted release isn't a draft"
 equal "an interrupted release has no tag" "$(git ls-remote --tags origin v0.1.1)" ""
@@ -136,9 +165,17 @@ contains "the notes keep the part about the password" "$notes" "$(cat app/Resour
 [[ "$notes" != *Start* ]] || fail "the notes have a commit of the release before"
 
 git fetch --quiet --tags
+# A release that stopped halfway keeps its version, whatever is published.
+answers 500
+: > "$FAKE_FEED/log"
+version_is "a tagged commit without the feed" released 0.1.1
+by_hand 0.3.0
+version_is "a tagged commit after a release by hand" released 0.1.1
 git checkout --quiet "$first^{commit}"
 git tag --delete v0.1.0 >/dev/null
 version_is "a commit in a newer release" superseded ""
+equal "only a new version needs the feed" "$(cat "$FAKE_FEED/log")" ""
+answers 404
 git fetch --quiet --tags
 git checkout --quiet main
 
@@ -148,11 +185,39 @@ version_is "0.1.10 comes after 0.1.9" new 0.1.10
 printf 'version = "0.2.0"\n' > core/Cargo.toml
 commit "Release 0.2.0"
 version_is "a higher version in the repository" new 0.2.0
+
+# The published version counts too, and may have no tag.
+by_hand 0.1.9
+version_is "the repository is higher than the tag and the feed" new 0.2.0
+by_hand 0.2.0
+version_is "the repository's version is live" new 0.2.1
+by_hand 0.2.9
+version_is "the feed is the highest" new 0.2.10
+git tag v0.2.11 HEAD~
+version_is "the tag is higher than the feed" new 0.2.12
+by_hand 0.3.4
+version_is "the feed is higher than the tag" new 0.3.5
+git tag --delete v0.2.11 >/dev/null
+# Nothing is chosen without knowing the published version.
+for status in 000 403 500; do
+  answers "$status"
+  output="$(fails scripts/release-version.sh "$feed_url")"
+  contains "the status $status" "$output" "so the published version isn't known"
+  [[ "$output" != *version=* ]] || fail "chose a version with the status $status"
+done
+by_hand 0.3.4
+touch "$FAKE_FEED/cut"
+contains "a feed that was cut off" "$(fails scripts/release-version.sh "$feed_url")" "isn't known"
+rm "$FAKE_FEED/cut"
+echo "<html>Just a moment</html>" > "$FAKE_FEED/appcast.xml"
+contains "a page that isn't the feed" "$(fails scripts/release-version.sh "$feed_url")" "names no version"
+answers 404
+version_is "a server without a feed" new 0.2.0
 [[ "$(scripts/release-notes.sh 0.2.0)" != *"Release 0"* ]] || fail "the notes have a commit that only raises the version"
 
 git -C "$FAKE_REMOTE" tag v0.2.0 "$first"
 package 0.2.0
-contains "a tag on another commit" "$(fails scripts/github-release.sh 0.2.0 "$temp/files")" "exists already, for another commit"
+contains "a tag on another commit" "$(fails scripts/github-release.sh 0.2.0 "$temp/files" "$feed_url")" "exists already, for another commit"
 git -C "$FAKE_REMOTE" tag --delete v0.2.0 >/dev/null
 
 released="$(git rev-parse HEAD)"
@@ -164,17 +229,11 @@ equal "a commit before a change of the workflows" "$(release 0.2.0)" "released=f
 git checkout --quiet main
 
 git clone --quiet --depth 1 "file://$FAKE_REMOTE" "$temp/shallow"
-contains "a shallow clone" "$(fails "$temp/shallow/scripts/release-version.sh")" "whole history"
+contains "a shallow clone" "$(fails "$temp/shallow/scripts/release-version.sh" "$feed_url")" "whole history"
 
 # Compare against the last live version, even after later tags and unrelated commits.
-cat > "$temp/bin/curl" <<'CURL'
-#!/usr/bin/env bash
-while [[ "$1" != -o ]]; do shift; done
-echo '<sparkle:version>0.1.0</sparkle:version>' > "$2"
-echo 200
-CURL
-chmod +x "$temp/bin/curl"
-live="$(scripts/check-version.sh 0.2.1 https://example.com/appcast.xml)"
+by_hand 0.1.0
+live="$(scripts/check-version.sh 0.2.1 "$feed_url")"
 equal "version used to compare migrations" "$live" 0.1.0
 equal "first deploy" "$(scripts/check-migrations.sh "")" true
 equal "manual version without a tag" "$(scripts/check-migrations.sh 0.1.8)" true
@@ -194,6 +253,54 @@ contains "a deleted migration" "$(fails scripts/check-migrations.sh 0.2.1)" "add
 echo "create table c;" > server/migrations/0001.sql
 commit "Edit a migration"
 contains "an edited migration" "$(fails scripts/check-migrations.sh 0.1.0)" "add a new migration"
+
+# What the publish job checks at its start and right before the deploy, with the zip on GitHub.
+# Signs a feed as Sparkle does, with a key that is made here.
+cat > "$temp/sign-feed.ts" <<'TS'
+import { createPrivateKey, createPublicKey, generateKeyPairSync, sign } from "node:crypto";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+const [keyFile, publicFile, version, zip, feed] = process.argv.slice(2);
+if (!existsSync(keyFile)) {
+  writeFileSync(keyFile, generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" }), { mode: 0o600 });
+}
+const key = createPrivateKey(readFileSync(keyFile));
+writeFileSync(publicFile, createPublicKey(key).export({ format: "der", type: "spki" }).subarray(-32).toString("base64"));
+const signature = (data: Uint8Array) => sign(null, data, key).toString("base64");
+const data = readFileSync(zip);
+const contents = `<sparkle:version>${version}</sparkle:version>
+<enclosure url="https://example.com/Rolltop-${version}.zip" length="${data.length}" sparkle:edSignature="${signature(data)}"/>
+`;
+writeFileSync(feed, `${contents}<!-- sparkle-signatures:\nedSignature: ${signature(Buffer.from(contents))}\n-->\n`);
+TS
+package 0.2.1
+zip="$temp/files/Rolltop-0.2.1.zip"
+# Deploys a zip as this version.
+deployed() {
+  answers 200
+  bun "$temp/sign-feed.ts" "$temp/update.key" app/Resources/update-key.txt "$1" "$2" "$FAKE_FEED/appcast.xml"
+}
+deployed 0.2.1 "$zip"
+equal "a run that stopped after the deploy" "$(scripts/check-version.sh 0.2.1 "$feed_url" "$zip" 2>/dev/null)" 0.2.1
+# As long as the released zip, so that only the signature differs.
+tr 'a' 'b' < "$zip" > "$temp/other.zip"
+deployed 0.2.1 "$temp/other.zip"
+contains "another build of the live version" "$(fails scripts/check-version.sh 0.2.1 "$feed_url" "$zip")" "It stays as it is"
+by_hand 0.2.1
+contains "a live version whose build isn't known" "$(fails scripts/check-version.sh 0.2.1 "$feed_url" "$zip")" "It stays as it is"
+deployed 0.2.2 "$zip"
+contains "a higher live version" "$(fails scripts/check-version.sh 0.2.1 "$feed_url" "$zip")" "0.2.2 is published already"
+by_hand 0.2.0
+equal "a run that stopped before the deploy" "$(scripts/check-version.sh 0.2.1 "$feed_url" "$zip")" 0.2.0
+answers 404
+equal "the first deploy to a server" "$(scripts/check-version.sh 0.2.1 "$feed_url" "$zip" 2>/dev/null)" ""
+answers 500
+status=0
+scripts/check-version.sh 0.2.1 "$feed_url" "$zip" >/dev/null 2>&1 || status=$?
+equal "a deploy without the feed" "$status" 3
+rm app/Resources/update-key.txt
+# The real workflow has to check this last, because the build before it takes minutes.
+contains "the step before the deploy" "$(grep -B 4 -- '- name: Deploy$' "$root/.github/workflows/ci.yml")" \
+  'run: scripts/check-version.sh "$VERSION" "$FEED_URL" "build/Rolltop-$VERSION.zip"'
 
 # Stand in for D1. This must never use a real database or Cloudflare credentials.
 cat > server/cloudflare.config.ts <<'TS'

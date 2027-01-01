@@ -7,7 +7,8 @@
 # before that, the version stays as it was.
 #
 # The new version is the highest of the repository's, the published one and the last release
-# tag's, with the last number raised. To choose a higher one, name it first: 0.2.0.
+# tag's, with the last number raised. To choose a higher one, name it first: 0.2.0. Without an
+# answer from the update feed, this stops.
 #
 # --dry-run packages the app with the new version and checks the deploy, but uploads and
 # commits nothing, and leaves the version as it was.
@@ -77,7 +78,7 @@ last_release="$(released_versions | highest_version)"
 highest="$(printf '%s\n' "$old" ${published:+"$published"} ${last_release:+"$last_release"} | highest_version)"
 version="${wanted:-$(raise_version "$highest")}"
 is_higher "$version" "$highest" || fail "$version isn't higher than $highest, which is the highest version so far." \
-  "The repository has $old, the published version is ${published:-unknown or none}, and the last release tag is ${last_release:+v}${last_release:-none}."
+  "The repository has $old, the published version is ${published:-none}, and the last release tag is ${last_release:+v}${last_release:-none}."
 
 # Puts the files back, however this ends, until `keep` is set.
 keep="" stage=""
