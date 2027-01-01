@@ -21,7 +21,7 @@ struct ComposePane: View {
                 }
             }
             if composer.isDraftGone {
-                Banner("This draft was sent, moved or deleted on another Mac. If you change it, it comes back.", systemImage: "trash") {
+                Banner("This draft was sent, moved or deleted. If you change it, it comes back.", systemImage: "trash") {
                     Button("Close Letter") { composer.leave() }
                 }
             }

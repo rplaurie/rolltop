@@ -17,6 +17,7 @@ struct NoteListView: View {
     var focusedPane: FocusState<Pane?>.Binding
     /// Sends a note as a letter. Nil without letters.
     var send: ((UUID) -> Void)?
+    var openInNewWindow: ((UUID) -> Void)?
     /// Decides which dates are "today". Changes at midnight.
     @State private var now = Date.now
 
@@ -39,7 +40,7 @@ struct NoteListView: View {
                         .padding(.bottom, 20)
                         .id(Self.top)
                     ForEach(ListedNotes(rows: model.notes, change: model.listChanges), id: \.id) { note in
-                        NoteRow(model: model, note: note, now: now, font: font, send: send)
+                        NoteRow(model: model, note: note, now: now, font: font, send: send, openInNewWindow: openInNewWindow)
                     }
                 }
                 .frame(maxWidth: style.textWidth + 2 * NoteRow.inset)
@@ -231,6 +232,7 @@ struct NoteRow: View {
     let now: Date
     let font: EditorFont
     let send: ((UUID) -> Void)?
+    let openInNewWindow: ((UUID) -> Void)?
 
     var body: some View {
         let isSelected = model.listSelection == note.id
@@ -256,6 +258,7 @@ struct NoteRow: View {
         .onDrag { DraggedEntry.provider(for: note.id) } preview: { Text(displayTitle(note.title)).lineLimit(1).padding(8) }
         .contextMenu {
             Button("Open") { model.openNote(note.id) }
+            if let openInNewWindow { Button("Open in New Window") { openInNewWindow(note.id) } }
             Button("Rename") { model.beginRenaming(note.id) }
             MoveMenu(model: model, noteID: note.id)
             if let send { Button("Send…") { send(note.id) } }

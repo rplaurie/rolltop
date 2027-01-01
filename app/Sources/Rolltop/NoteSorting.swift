@@ -36,9 +36,9 @@ struct SortCommands: Commands {
     var body: some Commands {
         CommandGroup(after: .sidebar) {
             Menu("Sort By") {
-                if let notes = app.notes { SortChoices(model: notes) }
+                if let notes = app.frontNotes { SortChoices(model: notes) }
             }
-            .disabled(app.notes?.isListSortable != true)
+            .disabled(app.frontNotes?.isListSortable != true)
             Divider()
         }
     }

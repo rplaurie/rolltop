@@ -9,12 +9,11 @@ struct RolltopApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
 
     var body: some Scene {
-        // One window: every view of the notes shares one open note and one draft.
-        Window("Rolltop", id: "main") {
+        // There is always only one of this. It has the lock screen, and letters are written in it.
+        Window("Rolltop", id: RootView.sceneID) {
             RootView(
                 app: appDelegate.app,
                 settings: appDelegate.settings,
-                focusMode: appDelegate.focusMode,
                 syncStatus: SyncStatusView(sync: appDelegate.sync, account: appDelegate.account),
                 account: appDelegate.account,
                 letters: appDelegate.letterParts,
@@ -30,8 +29,23 @@ struct RolltopApp: App {
             PrintCommands(printer: appDelegate.printer)
             ZoomCommands(settings: appDelegate.settings)
             SortCommands(app: appDelegate.app)
-            FocusModeCommands(app: appDelegate.app, focusMode: appDelegate.focusMode)
+            FocusModeCommands(app: appDelegate.app)
         }
+        WindowGroup("Rolltop", id: FurtherWindow.sceneID, for: UUID.self) { $id in
+            if let id {
+                FurtherWindow(
+                    id: id, app: appDelegate.app, settings: appDelegate.settings,
+                    syncStatus: SyncStatusView(sync: appDelegate.sync, account: appDelegate.account),
+                    letters: appDelegate.letterParts, printer: appDelegate.printer
+                )
+            }
+        }
+        // As the first window without its sidebar.
+        .defaultSize(width: 890, height: 720)
+        // macOS must not keep anything of it, and the notes may be locked at the next launch.
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+        .commandsRemoved()
         Window("Account", id: AccountWindow.id) {
             AccountScene(flow: appDelegate.account, settings: appDelegate.settings)
                 .closesWhenLocked(appDelegate.app)
@@ -92,10 +106,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hasReplied = false
     private var wasWriting = true
     let settings = AppearanceSettings()
-    let focusMode = FocusMode()
     let updates = AppUpdates()
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // All tabs would have the same name, as no title of a note may be in a window's.
+        NSWindow.allowsAutomaticWindowTabbing = false
         Task.detached(priority: .utility) { EditorFont.registerAll() }
         // Before the first window shows, so it never flashes the other theme.
         settings.applyTheme()
@@ -133,10 +148,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closes the notes until the user types the password.
     func lockNow() {
         if let question = account.stopQuestion, !askToStop(question, button: "Lock") { return }
-        guard account.canStop, saveBeforeClosing(app.notes), saveBeforeClosing(letterParts.composer) else { return }
+        guard account.canStop, saveBeforeClosing(app), saveBeforeClosing(letterParts.composer) else { return }
         letterParts.composer.stop()
         account.stop()
-        focusMode.leave()
         do {
             try account.account.lockNow()
             printer.closePanel()
@@ -149,7 +163,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     func applicationWillResignActive(_ notification: Notification) {
-        app.notes?.save()
+        app.save()
         letterParts.composer.save()
     }
 
@@ -162,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if updates?.restart.holdsQuit() == true { return .terminateCancel }
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
-        guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app.notes) else { return .terminateCancel }
+        guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app) else { return .terminateCancel }
         app.cancelTouchID()
         // Quitting a second time doesn't wait for the server.
         guard sync.hasWorkBeforeQuitting || app.keychain.isChanging, !isQuitting else { return .terminateNow }
@@ -209,17 +223,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// Does the next one for all windows.
+@MainActor
+func saveBeforeClosing(_ app: AppModel) -> Bool { app.allWindows.allSatisfy { saveBeforeClosing($0) } }
+
 /// Saves the open note before its window goes away. If it can't be saved, asks
 /// whether to keep editing. Returns whether the window may go.
 @MainActor
-func saveBeforeClosing(_ notes: NotesModel?) -> Bool {
-    guard let notes else { return true }
-    return notes.prepareToClose { askToDiscard($0, title: "This note has changes that couldn’t be saved") }
+func saveBeforeClosing(_ notes: NotesModel) -> Bool {
+    notes.prepareToClose {
+        // Shows which note this is about.
+        if notes.isOnScreen { notes.window?.makeKeyAndOrderFront(nil) }
+        return askToDiscard($0, title: "This note has changes that couldn’t be saved")
+    }
 }
 
 /// The same for the letter that the user is writing.
 @MainActor
 func saveBeforeClosing(_ composer: LetterComposer) -> Bool {
+    composer.editor?.finishComposing()
     if composer.save() { return true }
     guard askToDiscard(composer.saveFailure ?? "", title: "This letter couldn’t be kept as a draft") else { return false }
     composer.closeWithoutSaving()

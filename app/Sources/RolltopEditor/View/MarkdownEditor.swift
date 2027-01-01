@@ -37,12 +37,16 @@ public final class MarkdownEditorController {
         textView.window?.makeFirstResponder(textView)
     }
 
-    /// Replaces the text with one that changed outside the editor, on another Mac for
-    /// example. This doesn't set the text binding. If the result is `.done`, change the
+    /// Replaces the text with one that changed outside the editor, on another Mac or in another
+    /// window. This doesn't set the text binding. If the result is `.done`, change the
     /// text behind the binding before anything else happens.
-    public func replaceText(_ old: String, with new: String) -> TextReplacement {
-        textView?.replaceText(old, with: new) ?? .notShown
+    public func replaceText(_ old: String, with new: String, from origin: TextOrigin = .anotherMac) -> TextReplacement {
+        textView?.replaceText(old, with: new, from: origin) ?? .notShown
     }
+
+    /// Ends what an input method has begun in the text, and keeps and reports what there is of it.
+    /// Call this before the text is saved for the last time, or changed in another window.
+    public func finishComposing() { textView?.finishComposing() }
 
     /// Applies a formatting command to the editor's selection.
     public func perform(_ command: EditorCommand) {

@@ -99,6 +99,61 @@ struct PerformanceTests {
         try await app.measure("take in synced changes", limit: 45) { _ in app.model.takeInSyncedChanges() }
     }
 
+    // MARK: Windows
+
+    @Test func openingNotesInNewWindows() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let notes = app.sample.notes
+        var windows: [KeyWindow] = []
+        for (name, note) in [("a note", { notes[$0 * 100] }), ("a very long note", { _ in app.sample.longNote })] as [(String, (Int) -> UUID)] {
+            // The window comes in several steps.
+            try await app.measure("open \(name) in a new window", limit: 80, lasting: .milliseconds(300), before: { _ in
+                windows.popLast().map(app.closeWindow)
+            }) { windows.append(try app.openWindow(showing: note($0))) }
+            try await app.measure("close the window of \(name)", limit: 50, before: { i in
+                if windows.isEmpty, let window = try? app.openWindow(showing: note(i)) { windows.append(window) }
+            }) { _ in windows.popLast().map(app.closeWindow) }
+        }
+    }
+
+    /// The other window shows another note, or the list that the note is in.
+    @Test func writingWithTwoWindows() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let note = app.sample.notes[1]
+        for (name, other) in [("another note", app.sample.notes[2]), ("the list", nil)] {
+            app.model.closeNote()
+            if let other { app.model.openNote(other) }
+            let window = try app.openWindow(showing: note)
+            try await app.measureWriting("a note beside \(name)", typing: 12, saving: 20)
+            try await app.measure("go to the other window with \(name)", limit: 50, before: { _ in
+                window.comeToFront()
+                _ = window.firstResponder.map { ($0 as? MarkdownTextView)?.insertText("x", replacementRange: NSRange(location: 50, length: 0)) }
+            }) { _ in app.window.comeToFront() }
+            app.closeWindow(window)
+        }
+    }
+
+    @Test func goingToTheWindowWithANote() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let window = try app.openWindow(showing: app.sample.longNote)
+        defer { window.close() }
+        try await app.measure("go to the window with a note", limit: 50, before: { _ in app.window.comeToFront() }) { _ in
+            app.model.openNote(app.sample.longNote)
+        }
+        #expect(window.isKeyWindow && app.model.openNoteID == nil)
+    }
+
+    @Test func writingInALongNoteWithTwoWindows() async throws {
+        let app = try await TestApp()
+        defer { app.close() }
+        let window = try app.openWindow(showing: app.sample.longNote)
+        defer { window.close() }
+        try await app.measureWriting("a very long note beside the list", typing: 25, saving: 40)
+    }
+
     @Test func writingInALongNote() async throws {
         let app = try await TestApp()
         defer { app.close() }
@@ -649,7 +704,10 @@ private final class TestApp {
     let mac: TestMac?
     /// Has the letters, if some were given.
     let madeUp: TestVault?
-    private let window: KeyWindow
+    let window: KeyWindow
+    /// The window that was opened last, or the first one.
+    private var front: KeyWindow
+    private var frontModel: NotesModel
     private let watch = MainThreadWatch()
 
     /// `mail` are the letters in the Inbox, which come with notes of their own.
@@ -689,6 +747,7 @@ private final class TestApp {
         window = try await KeyWindow.open(
             MainWindow(model: model, settings: settings, focusMode: FocusMode(), letters: letters), width: 1100, height: 720
         )
+        (front, frontModel) = (window, model)
         window.styleMask.insert([.fullSizeContentView, .resizable])
         resize(width: 1100)
         model.selectSidebar(.allNotes)
@@ -702,7 +761,24 @@ private final class TestApp {
     }
 
     func settle() async throws {
-        for _ in 0..<5 { try await window.settle() }
+        for _ in 0..<5 { try await front.settle() }
+    }
+
+    /// Opens a note as "Open in New Window" does, apart from what SwiftUI does for its scene.
+    func openWindow(showing note: UUID) throws -> KeyWindow {
+        let new = try #require(NotesModel(showing: note, beside: model))
+        front = window.openAnother(
+            MainWindow(model: new, settings: settings, focusMode: new.focusMode).background(WindowLink(notes: new) { $0.windowDidClose() }),
+            width: 890, height: 720
+        )
+        frontModel = new
+        return front
+    }
+
+    func closeWindow(_ other: KeyWindow) {
+        #expect(frontModel.save())
+        other.close()
+        (front, frontModel) = (window, model)
     }
 
     func resize(width: CGFloat) { window.setContentSize(NSSize(width: width, height: 720)) }
@@ -719,7 +795,7 @@ private final class TestApp {
     /// Checks how long an action, and showing its result, holds up the main thread.
     func measure(
         _ name: String, limit: Double, runs: Int = 12, location: SourceLocation = #_sourceLocation,
-        before prepare: ((Int) -> Void)? = nil, _ action: (Int) throws -> Void
+        lasting time: Duration = .milliseconds(60), before prepare: ((Int) -> Void)? = nil, _ action: (Int) throws -> Void
     ) async throws {
         var times: [Duration] = []
         for run in 0..<runs {
@@ -727,7 +803,7 @@ private final class TestApp {
                 prepare(run)
                 try await Task.sleep(for: .milliseconds(60))
             }
-            times.append(try await watch.longestStretch { try action(run) })
+            times.append(try await watch.longestStretch(for: time) { try action(run) })
         }
         check(name, typical(times), limit: limit, location)
     }
@@ -746,7 +822,7 @@ private final class TestApp {
     }
 
     /// The one with the keyboard focus.
-    func editor() throws -> MarkdownTextView { try #require(window.firstResponder as? MarkdownTextView) }
+    func editor() throws -> MarkdownTextView { try #require(front.firstResponder as? MarkdownTextView) }
 
     func moveCursor(to character: Int) throws {
         let editor = try editor()
@@ -817,7 +893,7 @@ private final class TestApp {
             try await measureSpelling(name, place, location) { type() }
             try await measure("save \(name), \(place)", limit: saving, runs: 8, location: location) { _ in
                 type()
-                #expect(save?() ?? model.save())
+                #expect(save?() ?? frontModel.save())
             }
             try await measure("press Return in \(name), \(place)", limit: typing, runs: 12, location: location) { _ in
                 editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))

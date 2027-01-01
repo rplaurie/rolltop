@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 import Observation
 import RolltopCore
 import RolltopEditor
@@ -42,8 +42,8 @@ public struct PendingDeletion: Equatable {
     }
 }
 
-/// The main window's state: the folder tree, the note list and the open note.
-/// The main pane shows the open note, or the note list if there is none.
+/// The state of one window: its sidebar, its note list and its open note. The main pane shows
+/// the open note, or the note list if there is none. `NotesStore` has what all windows share.
 ///
 /// The open note autosaves shortly after typing stops. Everything that leaves it
 /// saves it first, and stays put if that fails, so its text is never dropped
@@ -53,9 +53,12 @@ public struct PendingDeletion: Equatable {
 /// `takeInSyncedChanges` then shows that. So `savedText` always says which version of the
 /// open note the editor's text was made from. If the vault has another one by the time
 /// it's saved, both texts survive.
+///
+/// A note is open in one window at most, see `NotesStore.bringForward`. Another window can still
+/// delete, move or rename it in its list. That is as if another Mac had done it.
 @MainActor
 @Observable
-public final class NotesModel {
+public final class NotesModel: Identifiable {
     /// How long typing must pause before the note is saved.
     public static let autosaveDelay: Duration = .milliseconds(500)
     /// The longest that text stays unsaved while typing doesn't pause.
@@ -64,6 +67,21 @@ public final class NotesModel {
     static let busyDelay: Duration = .milliseconds(300)
     /// How many notes Recent Notes holds.
     public static let recentNotesLimit = 20
+
+    // MARK: The window
+
+    public let id: UUID
+    /// Whether this is the first window, which is also where the user writes letters. It can be
+    /// closed while others are open, and keeps its state then.
+    public let isFirst: Bool
+    /// What macOS calls the window in its menus. Nothing of a note, because macOS can keep it.
+    public let windowTitle: String
+    /// False while the window is closed.
+    public private(set) var isOnScreen = true
+    /// Set by the view.
+    @ObservationIgnored public private(set) weak var window: NSWindow?
+    public let focusMode: FocusMode
+    @ObservationIgnored let store: NotesStore
 
     // MARK: State
 
@@ -174,21 +192,24 @@ public final class NotesModel {
     public let sidebar: SidebarState
 
     /// The words that the user taught the spelling checker.
-    public private(set) var learnedWords: Set<String> = []
+    public var learnedWords: Set<String> { store.learnedWords }
 
-    /// The letters in the vault.
+    /// The letters in the vault, and which of them this window shows.
     public let mailbox: MailboxModel
 
     /// The editor that shows the open note.
     @ObservationIgnored public weak var editor: MarkdownEditorController?
-    /// Called while the user types and after every change to the vault, except those that
-    /// a sync made.
-    @ObservationIgnored var onChange: () -> Void = {}
+    /// The same for all windows.
+    var onChange: () -> Void {
+        get { store.onChange }
+        set { store.onChange = newValue }
+    }
 
-    @ObservationIgnored let vault: any VaultProtocol
-    @ObservationIgnored private let scheduler: any Scheduler
-    @ObservationIgnored private let defaults: UserDefaults
+    var vault: any VaultProtocol { store.vault }
+    private var scheduler: any Scheduler { store.scheduler }
     @ObservationIgnored private var isRevertingSearch = false
+    /// The id of the open note before it was deleted and got another one. The editor can still have it.
+    @ObservationIgnored private var lostNoteID: UUID?
     /// The open note's body as the editor last loaded or saved it.
     @ObservationIgnored private var savedText = ""
     /// The name before the user began to change it.
@@ -198,25 +219,178 @@ public final class NotesModel {
     /// Whether a sync changed something while a name was being edited.
     @ObservationIgnored private var isRefreshDue = false
     @ObservationIgnored private var takeInTimer: (any ScheduledAction)?
+    /// What other windows have changed and this one doesn't show yet.
+    @ObservationIgnored private var news = VaultChanges()
+    /// Who changed that, if it can be the open note or a folder and not only what lists say of a note.
+    @ObservationIgnored private var newsOrigin: TextOrigin?
+    @ObservationIgnored private var newsTimer: (any ScheduledAction)?
+    /// Whether the list has to be made again once nothing covers it.
+    @ObservationIgnored private var isCoveredListOld = false
     @ObservationIgnored private var pauseTimer: (any ScheduledAction)?
     @ObservationIgnored private var deadlineTimer: (any ScheduledAction)?
-    private var tree = VaultTree()
+    private var tree: VaultTree { store.tree }
 
+    /// The notes of the first window.
     public init(
         vault: any VaultProtocol,
         scheduler: any Scheduler = TaskScheduler(),
         defaults: UserDefaults = .standard
     ) {
-        self.vault = vault
-        self.scheduler = scheduler
-        self.defaults = defaults
+        id = UUID()
+        isFirst = true
+        windowTitle = "Rolltop"
+        focusMode = FocusMode(scheduler: scheduler)
+        store = NotesStore(vault: vault, scheduler: scheduler, defaults: defaults)
         order = NoteOrder(savedIn: defaults)
         sidebar = SidebarState(defaults: defaults)
-        mailbox = MailboxModel(vault: vault)
+        mailbox = MailboxModel(store.letters)
+        mailbox.reload()
         refresh()
-        // Not worth a message: without them, more words are marked.
-        learnedWords = Set((try? vault.learnedWords()) ?? [])
+        join()
+    }
+
+    /// The notes of another window, with `note` open and the sidebar closed. Behind the note is
+    /// the list that `other` shows. Nil if the note is open already, in the window that comes to the
+    /// front then, or if it can't be read, and `other` then says why.
+    init?(showing note: UUID, beside other: NotesModel, id: UUID = UUID()) {
+        if other.store.bringForward(note) { return nil }
+        self.id = id
+        isFirst = false
+        store = other.store
+        let taken = Set(store.windows.map(\.windowTitle))
+        windowTitle = (2...).lazy.map { "Rolltop \($0)" }.first { !taken.contains($0) }!
+        focusMode = FocusMode(scheduler: store.scheduler)
+        order = other.order
+        expandedFolders = other.expandedFolders
+        sidebar = SidebarState(defaults: store.defaults, isShown: false)
+        mailbox = MailboxModel(store.letters)
+        folders = store.tree.folders
+        do {
+            let body = try store.vault.note(id: note).body
+            (openNoteID, text, savedText, listSelection) = (note, body, body, note)
+        } catch {
+            other.errorMessage = Self.describe(error)
+            other.refresh()
+            return nil
+        }
+        switch other.sidebarSelection {
+        case .allNotes, .recentNotes, .folder: (sidebarSelection, sidebarHighlight) = (other.sidebarSelection, other.sidebarSelection)
+        // The user has found the note from there.
+        case .inbox, .drafts, .sent: break
+        }
+        // The note covers it, and sorting all notes would hold up the window.
+        isCoveredListOld = true
+        join()
+    }
+
+    private func join() {
+        store.add(self)
         mailbox.onChange = { [weak self] in self?.onChange() }
+        mailbox.onReload = { [weak self] in
+            guard let self else { return }
+            var changes = $0
+            changes.notes = false
+            store.tell(changes, except: self)
+        }
+    }
+
+    // MARK: Other windows
+
+    /// Whether text that the user typed waits for a pause to be saved.
+    var isTyping: Bool { pauseTimer != nil }
+
+    /// The first of all windows that are open. It shows what belongs to none of them.
+    public var isFirstOnScreen: Bool { (store.windows.first { $0.isOnScreen } ?? store.windows.first) === self }
+
+    /// The view calls this when the window opens, also if it was closed before.
+    public func windowDidOpen(_ window: NSWindow) {
+        self.window = window
+        if !isOnScreen { isOnScreen = true }
+    }
+
+    /// The window has the keyboard from now on. Call this before it gets a key or click.
+    public func windowDidComeToFront() {
+        store.moveToFront(self)
+        takeInNews()
+    }
+
+    /// Brings the window to the front for its open note, also from the Dock or another Space. A letter
+    /// that covers the note leaves, unless it can't be kept.
+    func showOpenNote() {
+        if let window {
+            if window.isMiniaturized { window.deminiaturize(nil) }
+            window.makeKeyAndOrderFront(nil)
+        }
+        windowDidComeToFront()
+        if let leaveLetter, !leaveLetter() { return }
+        editor?.focus()
+    }
+
+    /// The first window can open again, and shows its list then. Its note can open elsewhere meanwhile.
+    public func windowDidClose() {
+        if isOnScreen { isOnScreen = false }
+        store.remove(self)
+        guard isFirst, openNoteID != nil else { return }
+        // The user has been asked about text that can't be saved.
+        save()
+        focusMode.leave()
+        show(nil)
+        reloadList()
+    }
+
+    /// Saves `note` in the window that has it open, if there is one, before its text is read or
+    /// changed elsewhere. Also what an input method hasn't finished there.
+    private func saveOpen(_ note: UUID) {
+        guard let window = store.window(showing: note) else { return }
+        window.editor?.finishComposing()
+        window.save()
+    }
+
+    /// Another window has changed something, or a sync has. This one shows it soon. Without an
+    /// `origin`, it is only what lists say of a note that isn't open here.
+    func hear(_ changes: VaultChanges, from origin: TextOrigin?) {
+        news.add(changes)
+        if let origin, changes.notes { newsOrigin = origin }
+        takeInNews(after: .zero)
+    }
+
+    private func takeInNews(after delay: Duration) {
+        guard newsTimer == nil else { return }
+        newsTimer = scheduler.schedule(after: delay) { [weak self] in
+            guard let self else { return }
+            newsTimer = nil
+            // A long list takes a moment, which the user would feel while typing in the other window.
+            takeInNews(withList: store.front == id || !store.isTyping)
+        }
+    }
+
+    /// Shows what the other windows have changed. The list can wait.
+    private func takeInNews(withList: Bool = true) {
+        newsTimer?.cancel()
+        newsTimer = nil
+        let changes = news, origin = newsOrigin
+        (news, newsOrigin) = (VaultChanges(), nil)
+        if let origin { takeInOpenNote(from: origin) }
+        if changes.drafts { takeInDraft() }
+        mailbox.show(changes)
+        guard changes.notes else { return }
+        if origin != nil, renamingID == nil { showFolders() }
+        if isListCovered {
+            // Nobody sees it, and making it again takes longer than everything else here.
+            isCoveredListOld = true
+            if renamingID != nil { isRefreshDue = true }
+        } else if withList {
+            if renamingID == nil { keepingPlace(reloadList) } else { isRefreshDue = true }
+        } else {
+            news.notes = true
+            takeInNews(after: Self.busyDelay)
+        }
+    }
+
+    /// After something that covered the list has gone.
+    private func uncoverList() {
+        guard isCoveredListOld, !isListCovered else { return }
+        keepingPlace(showTree)
     }
 
     public var isSearching: Bool { !searchText.allSatisfy(\.isWhitespace) }
@@ -229,8 +403,10 @@ public final class NotesModel {
 
     /// Set while the user writes a letter, which covers the main pane. Closes the letter and
     /// keeps what was typed. Returns false, with the letter still there, if that failed.
-    public internal(set) var leaveLetter: (() -> Bool)?
-    /// Set along with it. Shows what a sync has changed in the letter's draft.
+    public internal(set) var leaveLetter: (() -> Bool)? {
+        didSet { uncoverList() }
+    }
+    /// Only the first window has one. Set along with it. Shows what a sync has changed in the letter's draft.
     @ObservationIgnored var takeInDraft: () -> Void = {}
     public var isWritingLetter: Bool { leaveLetter != nil }
     /// Whether the open note is what the main pane shows.
@@ -289,9 +465,10 @@ public final class NotesModel {
         listSelection = notes[min(max(current + offset, 0), last)].id
     }
 
-    /// Opens a note in place of the list. Refused if the open note can't be saved.
+    /// Opens a note in place of the list, unless a window shows it already. That one comes to the
+    /// front then, and this one stays as it is. Refused if the open note can't be saved.
     public func openNote(_ id: UUID) {
-        guard id != openNoteID, canLeaveNote() else { return }
+        guard !store.bringForward(id), canLeaveNote() else { return }
         show(id)
     }
 
@@ -306,6 +483,7 @@ public final class NotesModel {
     /// Puts a note in the main pane, or the list if nil. The highlight stays on
     /// the note that was open. The caller has saved it.
     private func show(_ id: UUID?) {
+        assert(id == nil || store.window(showing: id!) == nil, "A note is open in one window at most.")
         do {
             let body = try id.map { try vault.note(id: $0).body } ?? ""
             openNoteID = id
@@ -329,16 +507,27 @@ public final class NotesModel {
 
     private func refresh() {
         do {
-            tree = try VaultTree(reading: vault)
+            try store.readTree()
         } catch {
             errorMessage = Self.describe(error)
         }
-        folders = tree.folders
-        if let folder = selectedFolder, tree[folder] == nil { sidebarSelection = .allNotes }
+        showTree()
+    }
+
+    /// Shows the folders and notes that have been read, also by another window.
+    private func showTree() {
+        showFolders()
         reloadList()
     }
 
+    private func showFolders() {
+        let new = tree.folders
+        if new != folders { folders = new }
+        if let folder = selectedFolder, tree[folder] == nil { sidebarSelection = .allNotes }
+    }
+
     private func reloadList() {
+        isCoveredListOld = false
         let new = listedNotes()
         // Most syncs change nothing in the list, and then it needn't be drawn again.
         if isListOutdated || new != listed {
@@ -356,7 +545,9 @@ public final class NotesModel {
 
     /// Refreshes after something was moved or deleted. If that took the
     /// highlighted note off the list, highlights the one that took its place.
-    private func refreshKeepingPlace() {
+    private func refreshKeepingPlace() { keepingPlace(refresh) }
+
+    private func keepingPlace(_ refresh: () -> Void) {
         let highlighted = listSelection
         let position = notes.firstIndex { $0.id == highlighted }
         refresh()
@@ -392,7 +583,7 @@ public final class NotesModel {
         // The list mustn't move under a name that's still being edited.
         commitRenaming()
         order.choose(key)
-        order.save(to: defaults)
+        order.save(to: store.defaults)
         reloadList()
     }
 
@@ -403,7 +594,7 @@ public final class NotesModel {
         // An editor on its way out can still report a change. Its note was saved
         // when the user left it, and this text must not reach another note, or another
         // version of this one.
-        guard noteID == openNoteID, generation ?? editorGeneration == editorGeneration,
+        guard noteID == openNoteID || noteID == lostNoteID, generation ?? editorGeneration == editorGeneration,
               !newText.isIdentical(to: text)
         else { return }
         text = newText
@@ -425,23 +616,32 @@ public final class NotesModel {
             return true
         }
         do {
-            let result = try vault.saveNote(
-                id: openNoteID, loadedBody: savedText, title: NoteTitle.title(of: text), body: text
-            )
+            let title = NoteTitle.title(of: text), result: SavedNote
+            do {
+                result = try vault.saveNote(id: openNoteID, loadedBody: savedText, title: title, body: text)
+            } catch VaultError.NotFound {
+                // Deleted in another window, before any sync. The vault has nothing left of it.
+                let note = try vault.createNote(parentId: nil, title: title, body: text)
+                lostNoteID = openNoteID
+                self.openNoteID = note.id
+                result = SavedNote(note: note, conflictCopy: nil)
+            }
             let saved = result.note
             savedText = text
             saveFailure = nil
             isOpenNoteDeleted = false
             onChange()
-            if result.conflictCopy != nil || tree[openNoteID] == nil {
+            if result.conflictCopy != nil || tree[saved.id] == nil {
                 // There is another note now: a conflict copy, or this one again, which may have
                 // been a draft.
                 refreshWhenPossible()
                 mailbox.reloadDrafts()
+                store.tell(VaultChanges(notes: true), except: self)
                 return true
             }
             // The list is sorted again when the user returns to it.
-            tree.update(saved)
+            store.tree.update(saved)
+            store.tell(VaultChanges(notes: true), except: self, from: nil)
             // Not through `notes`: the open note hides the list, and drawing it again would
             // hold up the typing.
             if let index = listed.firstIndex(where: { $0.id == openNoteID }) {
@@ -458,6 +658,7 @@ public final class NotesModel {
 
     private func canLeaveNote() -> Bool {
         if let leaveLetter, !leaveLetter() { return false }
+        editor?.finishComposing()
         if save() { return true }
         isLeavingBlocked = true
         return false
@@ -477,17 +678,22 @@ public final class NotesModel {
     /// Saves before the window closes or the app quits. If that fails, asks
     /// `confirmDiscard`, giving the reason. Returns whether to go ahead.
     public func prepareToClose(confirmDiscard: (_ reason: String) -> Bool) -> Bool {
+        editor?.finishComposing()
         if save() { return true }
         guard confirmDiscard(saveFailure ?? "") else { return false }
         discardChanges()
         return true
     }
 
-    /// Saves everything and closes the vault. This model is of no use after that. Returns
-    /// false, with the vault still open, if the open note can't be saved.
+    /// Saves everything in all windows and closes the vault. Their models are of no use after that.
+    /// Returns false, with the vault still open, if an open note can't be saved.
     func closeVault() -> Bool {
-        commitRenaming()
-        guard save() else { return false }
+        let windows = store.windows
+        for window in windows {
+            window.commitRenaming()
+            window.editor?.finishComposing()
+        }
+        guard windows.allSatisfy({ $0.save() }) else { return false }
         vault.close()
         return true
     }
@@ -506,9 +712,12 @@ public final class NotesModel {
     /// highlight stay where they were.
     public func takeInSyncedChanges(_ changes: VaultChanges = .everything) {
         // These two can save what was typed, which changes the lists.
-        if changes.notes { takeInOpenNote() }
+        if changes.notes { takeInOpenNote(from: .anotherMac) }
         if changes.drafts { takeInDraft() }
-        if changes.notes { refreshWhenPossible() }
+        if changes.notes {
+            refreshWhenPossible()
+            store.tell(VaultChanges(notes: true), except: self, from: .anotherMac)
+        }
         mailbox.reload(changes)
         if changes.contacts { mailbox.onSync() }
     }
@@ -522,16 +731,25 @@ public final class NotesModel {
 
     /// The current text of a note, also if it can't be saved.
     func currentText(of id: UUID) throws -> String {
-        id == openNoteID ? text : try vault.note(id: id).body
+        try store.window(showing: id)?.text ?? vault.note(id: id).body
     }
 
-    /// Reads the folders and notes again, but not while a name is being edited, because
+    /// The user has changed a draft. Another window can show the drafts meanwhile.
+    func draftDidChange() {
+        if store.others(than: self).contains(where: { $0.mailbox.shown == .drafts }) { mailbox.reloadDrafts() }
+        onChange()
+    }
+
+    /// Reads the folders and notes again, but doesn't show them while a name is being edited, because
     /// its row must not move or go away.
     private func refreshWhenPossible() {
-        if renamingID == nil { refreshKeepingPlace() } else { isRefreshDue = true }
+        guard renamingID != nil else { return refreshKeepingPlace() }
+        isRefreshDue = true
+        // The other windows do show them.
+        if !store.others(than: self).isEmpty { try? store.readTree() }
     }
 
-    private func takeInOpenNote() {
+    private func takeInOpenNote(from origin: TextOrigin) {
         takeInTimer?.cancel()
         takeInTimer = nil
         guard let openNoteID else { return }
@@ -541,13 +759,13 @@ public final class NotesModel {
             body = try vault.note(id: openNoteID).body
         } catch VaultError.NotFound {
             // Text that was typed brings the note back.
-            if hasUnsavedText { save() } else { isOpenNoteDeleted = true }
+            if hasUnsavedText { save() } else if !isOpenNoteDeleted { isOpenNoteDeleted = true }
             return
         } catch {
             // The next save says what is wrong.
             return
         }
-        isOpenNoteDeleted = false
+        if isOpenNoteDeleted { isOpenNoteDeleted = false }
         if body.isIdentical(to: savedText) { return }
         if body.isIdentical(to: text) {
             cancelTimers()
@@ -562,14 +780,14 @@ public final class NotesModel {
         }
         // The editor and this model must change together. Otherwise the next key could
         // change the old text in the editor, and be saved as an edit of the new one.
-        switch editor?.replaceText(text, with: body) ?? .notShown {
+        switch editor?.replaceText(text, with: body, from: origin) ?? .notShown {
         case .done:
             text = body
         case .notShown:
             replaceText(body)
         case .busy:
             // `savedText` stays, so if the user types now, that's a conflict.
-            takeInTimer = scheduler.schedule(after: Self.busyDelay) { [weak self] in self?.takeInOpenNote() }
+            takeInTimer = scheduler.schedule(after: Self.busyDelay) { [weak self] in self?.takeInOpenNote(from: origin) }
             return
         }
         savedText = body
@@ -623,7 +841,7 @@ public final class NotesModel {
 
     public func beginRenaming(_ id: UUID) {
         // So the title is the one on screen.
-        if id == openNoteID { save() }
+        saveOpen(id)
         guard let entry = tree[id] else { return }
         renameText = entry.title
         nameBeforeRenaming = entry.title
@@ -650,6 +868,7 @@ public final class NotesModel {
                 replaceText(NoteTitle.replacingTitle(of: text, with: name))
                 save()
             } else {
+                saveOpen(id)
                 let body = try vault.note(id: id).body
                 guard name != NoteTitle.title(of: body) else { return }
                 let renamed = NoteTitle.replacingTitle(of: body, with: name)
@@ -669,9 +888,9 @@ public final class NotesModel {
         return folder != id && !tree.ancestors(of: folder).contains(id)
     }
 
-    /// Only drafts that show can be dragged or moved.
+    /// Only drafts that show can be dragged or moved, also from another window.
     private func draft(_ id: UUID) -> DraftEntry? {
-        guard mailbox.shown == .drafts else { return nil }
+        guard store.windows.contains(where: { $0.mailbox.shown == .drafts }) else { return nil }
         return mailbox.drafts.first { $0.id == id }
     }
 
@@ -683,7 +902,7 @@ public final class NotesModel {
         guard canMove(id, to: folder) else { return false }
         // Its row may leave the list, with the name being edited.
         if id == renamingID { commitRenaming() }
-        if id == openNoteID { save() }
+        saveOpen(id)
         if draft(id) != nil { return moveDraft(id, to: folder) }
         return attempt {
             _ = try vault.moveEntry(id: id, parentId: folder)
@@ -734,6 +953,7 @@ public final class NotesModel {
                 // `move` has reported why it failed.
                 try? vault.delete(id: folder.id)
                 refresh()
+                store.tell(VaultChanges(notes: true), except: self)
             }
         }
     }
@@ -755,7 +975,9 @@ public final class NotesModel {
 
     /// Asks the user to confirm deleting `id`.
     public func requestDeletion(of id: UUID) {
-        if id == openNoteID { save() }
+        saveOpen(id)
+        // Another one can be in the folder.
+        for other in store.others(than: self) { other.save() }
         guard let entry = tree[id] else { return }
         let contents = tree.contents(of: id)
         let folderCount = contents.count { $0.kind == .folder }
@@ -776,6 +998,8 @@ public final class NotesModel {
     public func confirmDeletion() {
         guard let deletion = pendingDeletion else { return }
         pendingDeletion = nil
+        // What was typed in another window meanwhile is asked about, too.
+        for other in store.others(than: self) { other.save() }
         // A sync may have deleted it already, changed it or put more into the folder.
         refreshKeepingPlace()
         guard let entry = tree[deletion.id] else { return }
@@ -805,7 +1029,7 @@ public final class NotesModel {
     public func setLearned(_ word: String, _ isLearned: Bool) {
         do {
             try vault.setWordLearned(word: word, isLearned: isLearned)
-            if isLearned { learnedWords.insert(word) } else { learnedWords.remove(word) }
+            if isLearned { store.learnedWords.insert(word) } else { store.learnedWords.remove(word) }
         } catch {
             errorMessage = Self.describe(error)
         }
@@ -813,13 +1037,14 @@ public final class NotesModel {
 
     // MARK: Errors
 
-    /// Runs `body`, reporting an error in `errorMessage`. Returns whether it
-    /// succeeded.
+    /// Runs `body`, which changes folders or notes, and tells the other windows. Reports an error in
+    /// `errorMessage`. Returns whether it succeeded.
     @discardableResult
     private func attempt(_ body: () throws -> Void) -> Bool {
         do {
             try body()
             onChange()
+            store.tell(VaultChanges(notes: true), except: self)
             return true
         } catch {
             errorMessage = Self.describe(error)

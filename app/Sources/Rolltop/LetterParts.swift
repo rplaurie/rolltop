@@ -1,23 +1,24 @@
 import RolltopNotes
 import SwiftUI
 
-/// What the main window needs for letters besides the notes.
+/// What the windows need for letters besides the notes.
 struct LetterParts {
     let letters: LettersModel
     let composer: LetterComposer
     let account: AccountFlow
 }
 
-/// Starts a letter in the main window, or opens the account window, from any view or menu.
+/// Starts a letter in the first window, or opens the account window, from any view or menu.
 @MainActor
 struct LetterActions {
     let parts: LetterParts
     let openWindow: OpenWindowAction
 
     func compose(_ source: LetterComposer.Source) {
-        parts.composer.start(source)
-        // The menu works without it, too.
-        if parts.composer.source != nil { openWindow(id: "main") }
+        // From another window, this would stop a letter that is just being sent.
+        if !parts.composer.isSending { parts.composer.start(source) }
+        // It may be closed or behind the window that this was chosen in.
+        if parts.composer.source != nil { openWindow(id: RootView.sceneID) }
     }
 
     /// Opens a row of a mailbox: a letter for reading, and a draft for writing.

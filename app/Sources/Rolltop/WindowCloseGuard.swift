@@ -17,6 +17,12 @@ struct WindowCloseGuard: NSViewRepresentable {
     final class GuardView: NSView {
         let guardingDelegate = GuardingDelegate()
 
+        /// The window goes on without this, such as with the lock screen.
+        override func viewWillMove(toWindow newWindow: NSWindow?) {
+            super.viewWillMove(toWindow: newWindow)
+            if let window, window.delegate === guardingDelegate { window.delegate = guardingDelegate.original }
+        }
+
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard let window, window.delegate !== guardingDelegate else { return }

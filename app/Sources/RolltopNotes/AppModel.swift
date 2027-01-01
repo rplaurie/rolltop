@@ -20,6 +20,8 @@ public final class AppModel {
     public let keychain = KeychainQueue()
     private var isChangingKey = false
     @ObservationIgnored private var isChangingLock = false
+    /// The notes of the other windows, by the window. Like `notes`, they belong to the open vault.
+    public private(set) var otherWindows: [UUID: NotesModel] = [:]
     /// The vault that `notes` shows, for syncing.
     @ObservationIgnored private(set) var vault: Vault? {
         didSet { changeCount += 1 }
@@ -82,10 +84,57 @@ public final class AppModel {
         self.init(opener: opener, touchID: .beside(opener.vaultURL))
     }
 
-    /// The notes, once the vault is open.
+    /// The notes in the first window, once the vault is open.
     public var notes: NotesModel? {
         if case .ready(let notes) = state { return notes }
         return nil
+    }
+
+    // MARK: Windows
+
+    /// The notes in the window that the user is in, or was in before Settings for example. Menu
+    /// commands are about these.
+    public var frontNotes: NotesModel? {
+        guard let notes else { return nil }
+        return notes.store.front.flatMap { otherWindows[$0] } ?? notes
+    }
+
+    /// The notes of another window than the first. Nil while the vault is closed.
+    public func notes(inWindow id: UUID) -> NotesModel? { notes == nil ? nil : otherWindows[id] }
+
+    /// Makes the notes for another window, with `note` open. Returns the window's id. Nil if a window
+    /// shows the note already, which comes to the front, or if it can't be read, which `window` then says.
+    public func addWindow(showing note: UUID, from window: NotesModel) -> UUID? {
+        guard notes?.store === window.store, let new = NotesModel(showing: note, beside: window) else { return nil }
+        otherWindows[new.id] = new
+        return new.id
+    }
+
+    /// Call this when a window has closed. The first one keeps its notes.
+    public func windowDidClose(_ window: NotesModel) {
+        window.windowDidClose()
+        if otherWindows[window.id] != nil { otherWindows[window.id] = nil }
+    }
+
+    /// The notes of all windows, the first window's first.
+    public var allWindows: [NotesModel] { notes?.store.windows ?? [] }
+
+    /// Saves the open notes of all windows. Returns the window whose note can't be saved.
+    @discardableResult
+    public func save() -> NotesModel? {
+        // All of them, also after one that failed.
+        allWindows.filter { !$0.save() }.first
+    }
+
+    /// Opens the notes of the other windows again, after the vault has. A window whose note is
+    /// gone closes.
+    private func reopen(_ windows: [(id: UUID, note: UUID?)]) {
+        otherWindows = [:]
+        guard let notes else { return }
+        for window in windows {
+            guard let note = window.note, notes.title(of: note) != nil else { continue }
+            otherWindows[window.id] = NotesModel(showing: note, beside: notes, id: window.id)
+        }
     }
 
     /// Whose password opens the notes. Nil unless they are locked now.
@@ -196,6 +245,7 @@ public final class AppModel {
             guard notes.closeVault() else { throw .unsavedNote }
         }
         let openNote = notes?.openNoteID
+        let windows = allWindows.filter { !$0.isFirst }.map { (id: $0.id, note: $0.openNoteID) }
         let oldLock = lock
         // The lock screen stays until the notes open.
         if lockedName == nil { state = .opening }
@@ -219,6 +269,7 @@ public final class AppModel {
             show(error)
         }
         if let openNote { notes?.openNote(openNote) }
+        reopen(windows)
         if let failure { throw .vault(failure) }
         if case .failed(let error) = state { throw .vault(error) }
         return nil
@@ -240,6 +291,7 @@ public final class AppModel {
         openKey = nil
         vault = nil
         self.lock = nil
+        otherWindows = [:]
         state = .locked(name: lock.name)
         lockCount += 1
         lockedKey = lock.stored

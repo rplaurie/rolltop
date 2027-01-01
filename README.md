@@ -470,6 +470,21 @@ The control at the top right of the list, or View > Sort By, sorts by last edite
 
 Drag a note, a draft or a folder onto a folder to move it there, or onto All Notes to move it to the top level. A closed folder opens when a drag stays over it.
 
+### More windows
+
+“Open in New Window” in a note's context menu shows the note in a window of its own. A note is open in one window at most: whatever would open it again, such as a click in another window's list, brings that window to the front instead. The new window begins with the sidebar closed, and can do what the first one does: with the sidebar open, it goes to other folders and notes without changing what the other windows show. Each window has its own folder, open note, search, sort order, focus mode and undo steps. The text size and everything in Settings are the same in all. Commands in the menus are for the window in front.
+
+[`NotesStore`](app/Sources/RolltopNotes/NotesStore.swift) has what the windows share: the vault, the folders and the letters. Every way to open a note goes through its `bringForward`. [`NotesModel`](app/Sources/RolltopNotes/NotesModel.swift) is one window's state, and [`AppModel`](app/Sources/RolltopNotes/AppModel.swift) has all of them.
+
+- **A note that is deleted, moved or renamed in another window's list** changes in its own window as if another Mac had done it. The window saves first. A new name is one undo step there, and the cursor and the scroll position stay.
+- **A closed window has no open note.** The first window lets go of its note when it closes, and shows its list when it opens again.
+- **Letters are written only in the first window.** “Send…” in another one brings it to the front with the letter. If it was closed, it opens again. If the letter covers a note that the user opens from another window, the letter closes as usual and stays as a draft.
+- **Locking, signing out and quitting** save every window first. Locking then closes all but the first one, which has the lock screen. They don't come back after unlocking.
+- **macOS keeps the titles and places of windows on the disk,** outside the vault. So no window is named after its note: they are “Rolltop”, “Rolltop 2” and so on. Further windows don't open again at the next launch, and there are no tabs, whose names would all say the same.
+- **Opening one comes in steps,** because AppKit takes longer to make the toolbar's buttons than it takes to make everything else: first the window, then the text, then the rest. See `Opening` in [`MainWindow`](app/Sources/Rolltop/MainWindow.swift).
+
+### Shortcuts
+
 | Shortcut | What it does |
 |---|---|
 | ↑, ↓ and Return | Choose and open a note in the list |

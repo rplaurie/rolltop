@@ -51,7 +51,7 @@ public final class LetterComposer {
     /// Nil while no letter is being written.
     public private(set) var source: Source? {
         didSet {
-            // Tells the main window, which shows the letter and asks before it goes elsewhere.
+            // Tells the first window, which shows the letter and asks before it goes elsewhere.
             app.leaveLetter = source == nil ? nil : { [weak self] in self?.leave() ?? true }
             app.takeInDraft = { [weak self] in self?.takeInSyncedDraft() }
         }
@@ -160,7 +160,7 @@ public final class LetterComposer {
             case .waiting(let letter): text = try letters.body(of: letter.id)
             }
         } catch {
-            app.notes?.errorMessage = (error as? LettersError)?.message ?? NotesModel.describe(error)
+            app.frontNotes?.errorMessage = (error as? LettersError)?.message ?? NotesModel.describe(error)
             app.notes?.mailbox.reloadDrafts()
             return
         }
@@ -403,10 +403,10 @@ public final class LetterComposer {
         draftChanged()
     }
 
-    /// Lets the draft sync. The list, which the letter covers, has it once the letter closes.
+    /// Lets the draft sync. The list that the letter covers has it once the letter closes.
     private func draftChanged() {
         isListOutdated = true
-        app.notes?.onChange()
+        app.notes?.draftDidChange()
     }
 
     /// Shows what a sync has changed in the draft, as `NotesModel` does for the open note.

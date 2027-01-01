@@ -3,6 +3,7 @@ import RolltopCore
 @testable import Rolltop
 import RolltopEditor
 import RolltopNotes
+@testable import RolltopTestSupport
 import SwiftUI
 import Synchronization
 import Testing
@@ -76,7 +77,7 @@ struct SidebarClickTests {
 private final class SidebarClicks {
     private let directory = FileManager.default.temporaryDirectory.appending(path: "rolltop-tests-\(UUID().uuidString)")
     private let defaultsName = "rolltop-tests-\(UUID().uuidString)"
-    private let vault: Vault
+    private let vault: TestVault
     private let outer, inner, other: UUID
     private let model: NotesModel
     private let focusMode = FocusMode(scheduler: NeverScheduler())
@@ -86,7 +87,7 @@ private final class SidebarClicks {
     init() async throws {
         watchdog = Watchdog { [directory, defaultsName] in Self.removeFiles(directory, defaultsName) }
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        vault = try Vault.open(path: directory.appending(path: "vault.sqlite").path, key: Data(repeating: 1, count: 32))
+        vault = TestVault(try Vault.open(path: directory.appending(path: "vault.sqlite").path, key: Data(repeating: 1, count: 32)))
         outer = try vault.createFolder(parentId: nil, title: "A outer").id
         inner = try vault.createFolder(parentId: outer, title: "Inner").id
         other = try vault.createFolder(parentId: nil, title: "B other").id
@@ -270,7 +271,7 @@ private final class SidebarClicks {
 
     func aNoteThatCannotBeSavedStaysOpen() async throws {
         let note = try await openNote(from: .folder(other))
-        try vault.delete(id: note)
+        vault.updateError = .Storage(message: "disk full")
         for item in [SidebarItem.folder(other), .folder(outer)] {
             model.isLeavingBlocked = false
             try await click(item)

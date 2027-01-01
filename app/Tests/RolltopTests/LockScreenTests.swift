@@ -24,7 +24,7 @@ import Testing
 
     private func open() async throws -> KeyWindow {
         let root = RootView(
-            app: mac.app, settings: settings, focusMode: FocusMode(),
+            app: mac.app, settings: settings,
             syncStatus: SyncStatusView(sync: mac.sync, account: mac.flow), account: mac.flow,
             letters: LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
         )

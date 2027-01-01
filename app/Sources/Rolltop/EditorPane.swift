@@ -18,7 +18,7 @@ struct EditorPane: View {
                 }
             }
             if model.isOpenNoteDeleted {
-                Banner("This note was deleted on another Mac. If you change it, it comes back.", systemImage: "trash") {
+                Banner("This note was deleted. If you change it, it comes back.", systemImage: "trash") {
                     Button("Close Note") { model.closeNote() }
                 }
             }

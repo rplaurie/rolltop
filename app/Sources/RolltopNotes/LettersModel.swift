@@ -48,7 +48,11 @@ public final class LettersModel {
     public private(set) var macs: [MacWithLetters] = []
     /// Why the last exchange stopped early. Nil if it didn't.
     public private(set) var problem: LettersError?
-    public var sheet: Sheet?
+    public var sheet: Sheet? {
+        didSet { if oldValue == nil, sheet != nil { sheetWindow = app.frontNotes?.id } }
+    }
+    /// The window that shows `sheet`: the one that the user was in.
+    public private(set) var sheetWindow: NotesModel.ID?
     /// Letters that need the user, who has seen that.
     private var seenReturned: Set<UUID> = []
 
@@ -238,7 +242,7 @@ public final class LettersModel {
         } catch .NotFound {
             // It isn't there any more, as `refresh` finds out.
         } catch {
-            app.notes?.mailbox.errorMessage = error.message
+            app.frontNotes?.mailbox.errorMessage = error.message
         }
         refresh()
         start(.user)

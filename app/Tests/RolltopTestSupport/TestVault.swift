@@ -40,6 +40,7 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     var dates: [UUID: (created: Date?, edited: Date?)] = [:]
     /// Called before a note is read.
     var onNote: (UUID) -> Void = { _ in }
+    var onClose: () -> Void = {}
     /// The same for a draft.
     var onDraft: (UUID) -> Void = { _ in }
     /// Whose letters the drafts answer.
@@ -104,7 +105,10 @@ final class TestVault: VaultProtocol, @unchecked Sendable {
     func learnedWords() throws -> [String] { try vault.learnedWords() }
     func setWordLearned(word: String, isLearned: Bool) throws { try vault.setWordLearned(word: word, isLearned: isLearned) }
     func changeKey(newKey: Data) throws { try vault.changeKey(newKey: newKey) }
-    func close() { vault.close() }
+    func close() {
+        onClose()
+        vault.close()
+    }
     func letters(mailbox: LetterMailbox) throws -> [LetterEntry] {
         didRead(mailbox == .inbox ? "inbox" : "sent")
         return mail.lazy.map(\.entry).filter { $0.mailbox == mailbox }.sorted { $0.date > $1.date }

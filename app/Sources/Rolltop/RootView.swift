@@ -3,20 +3,29 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// The notes, or why they can't be shown.
+/// The first window: the notes, or why they can't be shown.
 struct RootView: View {
+    static let sceneID = "main"
+
     let app: AppModel
     let settings: AppearanceSettings
-    let focusMode: FocusMode
     let syncStatus: SyncStatusView
     let account: AccountFlow
     let letters: LetterParts
     var printer: Printer?
+    /// Whether it is closed while others are open. SwiftUI keeps it then, and shows it again as it
+    /// was, so there must be no notes in it: they could be locked by then.
+    @State private var isClosed = false
+    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        content
+        ZStack { if isClosed { Color(nsColor: Palette.paper) } else { content } }
+            .background(WindowLink(notes: app.notes) { isClosed = false } didClose: {
+                app.windowDidClose($0)
+                isClosed = true
+            })
             .background(WindowRestoration(isAllowed: !app.isLockOn))
-            .overlay(alignment: .bottom) { if let printer { PrintProgress(printer: printer) } }
+            .overlay(alignment: .bottom) { if let printer { PrintProgress(printer: printer, window: app.notes?.id) } }
     }
 
     @ViewBuilder private var content: some View {
@@ -24,7 +33,10 @@ struct RootView: View {
         case .opening:
             Color(nsColor: Palette.paper)
         case .ready(let notes):
-            MainWindow(model: notes, settings: settings, focusMode: focusMode, syncStatus: syncStatus, letters: letters)
+            MainWindow(
+                model: notes, settings: settings, focusMode: notes.focusMode, syncStatus: syncStatus, letters: letters,
+                openInNewWindow: { openNote($0, from: notes, in: app, openWindow) }
+            )
         case .failed(let error):
             VaultErrorView(error: error, vaultURL: app.opener.vaultURL, isWaiting: account.isKeychainSlow) {
                 Task { await account.openNotes() }

@@ -405,11 +405,11 @@ open class MarkdownTextView: NSTextView {
     }
 
     /// Makes a change to the source that came from outside the editor.
-    func takeIn(_ edit: TextEdit) {
+    func takeIn(_ edit: TextEdit, named name: String) {
         startUndoStep()
         let old = document.source.substring(with: edit.range) as NSString
         let new = edit.replacement as NSString
-        register(UndoStep.Part(location: edit.range.location, old: old, new: new), .other, after: selectedRange(), named: "Change from Another Mac")
+        register(UndoStep.Part(location: edit.range.location, old: old, new: new), .other, after: selectedRange(), named: name)
         let change = document.apply(edit.range, new)
         let start = document.shownPlace(ofSource: edit.selection.location), end = document.shownPlace(ofSource: NSMaxRange(edit.selection))
         show([change], selection: NSRange(start..<max(start, end)), scrolls: false)

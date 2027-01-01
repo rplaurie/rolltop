@@ -2,7 +2,7 @@ import CoreGraphics
 import Foundation
 import Observation
 
-/// Whether the sidebar shows, and how wide it is. The width is saved.
+/// Whether a window's sidebar shows, and how wide it is. The width is saved.
 @MainActor
 @Observable
 public final class SidebarState {
@@ -10,14 +10,21 @@ public final class SidebarState {
     public static let standardWidth: CGFloat = 210
     private static let key = "sidebarWidth"
 
-    public var isShown = true
+    public var isShown: Bool {
+        didSet { if isShown, !hasBeenShown { hasBeenShown = true } }
+    }
+    /// False until the sidebar shows for the first time. Until then it needn't be made, which takes
+    /// as long as the rest of a new window.
+    public private(set) var hasBeenShown: Bool
     /// In points. Always in `widths`.
     public private(set) var width: CGFloat
 
     @ObservationIgnored private let defaults: UserDefaults
 
-    init(defaults: UserDefaults) {
+    init(defaults: UserDefaults, isShown: Bool = true) {
         self.defaults = defaults
+        self.isShown = isShown
+        hasBeenShown = isShown
         width = (defaults.object(forKey: Self.key) as? Double).map { Self.valid($0) } ?? Self.standardWidth
     }
 

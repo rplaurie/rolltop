@@ -22,7 +22,7 @@ struct AccountCommands: Commands {
                     if sync.state?.needsSignIn == true { Button("Sign In Again…") { open(.signIn) } }
                     if let letters = flow.letters {
                         Button("Macs with Letters…") {
-                            openWindow(id: "main")
+                            openWindow(id: RootView.sceneID)
                             letters.sheet = .macs
                         }
                     }

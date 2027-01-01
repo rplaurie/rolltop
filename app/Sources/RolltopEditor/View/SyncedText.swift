@@ -11,11 +11,32 @@ public enum TextReplacement: Equatable, Sendable {
     case notShown
 }
 
+/// Where a text that changed outside the editor comes from, for the name of the undo step.
+public enum TextOrigin: Sendable {
+    case anotherMac, anotherWindow
+
+    var undoName: String {
+        switch self {
+        case .anotherMac: "Change from Another Mac"
+        case .anotherWindow: "Change from Another Window"
+        }
+    }
+}
+
 extension MarkdownTextView {
+    /// Ends what an input method has begun, and keeps and reports what there is of it. AppKit
+    /// reports it only once the input method is done.
+    func finishComposing() {
+        guard hasMarkedText() else { return }
+        unmarkText()
+        inputContext?.discardMarkedText()
+        didChangeText()
+    }
+
     /// Replaces `old`, if that's what this shows, without reporting it as an edit. The
     /// cursor, the selection and the scroll position stay with their text. The change is
     /// one step for undo, so that the steps before it still fit the text.
-    func replaceText(_ old: String, with new: String) -> TextReplacement {
+    func replaceText(_ old: String, with new: String, from origin: TextOrigin = .anotherMac) -> TextReplacement {
         guard !hasMarkedText(), !isEditingText, !isTrackingMouse,
               undoManager?.isUndoing != true, undoManager?.isRedoing != true
         else { return .busy }
@@ -33,7 +54,7 @@ extension MarkdownTextView {
             let place = change.map(document.sourcePlace(ofShown: shown))
             return { document.shownPlace(ofSource: place) }
         }) {
-            takeIn(edit)
+            takeIn(edit, named: origin.undoName)
         }
         isTakingInText = false
         return shows(new) ? .done : .notShown

@@ -115,7 +115,7 @@ public final class SyncModel {
     }
 
     /// Opens a note that a `SyncProblem` is about.
-    public func showNote(_ id: UUID) { app.notes?.openNote(id) }
+    public func showNote(_ id: UUID) { app.frontNotes?.openNote(id) }
 
     // MARK: When to sync
 

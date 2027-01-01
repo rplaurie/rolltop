@@ -40,12 +40,12 @@ public final class ExportModel {
     /// there, but only once the new one is complete.
     public func export(to destination: URL) async {
         guard !isExporting else { return }
-        guard let notes = app.notes, let vault = app.vault else {
+        guard app.notes != nil, let vault = app.vault else {
             state = .failed(Self.message(for: .closed))
             return
         }
-        guard notes.save() else {
-            state = .failed("Your open note couldn’t be saved, so nothing was exported. \(notes.saveFailure ?? "")")
+        if let unsaved = app.save() {
+            state = .failed("Your open note couldn’t be saved, so nothing was exported. \(unsaved.saveFailure ?? "")")
             return
         }
         guard composer.save() else {

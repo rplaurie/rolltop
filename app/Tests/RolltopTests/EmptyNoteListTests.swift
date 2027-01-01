@@ -154,12 +154,48 @@ final class KeyWindow: NSWindow {
         return window
     }
 
+    /// The window that the test opened this one from.
+    private var opener: KeyWindow?
+
+    /// Opens another window of the same test, in front of this one. `view` gets the keyboard at once.
+    func openAnother(_ view: some View, width: CGFloat, height: CGFloat) -> KeyWindow {
+        let window = KeyWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height), styleMask: [.titled, .closable, .resizable, .fullSizeContentView],
+            backing: .buffered, defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.opener = self
+        window.hideFromUser()
+        window.contentView = NSHostingView(rootView: view)
+        window.orderBack(nil)
+        window.comeToFront()
+        return window
+    }
+
+    /// As a click does in a window that is behind another one.
+    func comeToFront() {
+        let last = Self.current
+        guard last !== self else { return }
+        Self.current = self
+        if let last { NotificationCenter.default.post(name: NSWindow.didResignKeyNotification, object: last) }
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: self)
+    }
+
+    override func makeKeyAndOrderFront(_ sender: Any?) { comeToFront() }
+
     /// Clicks do nothing in a window that isn't open at all. Waits until the other tests
     /// have closed theirs.
     func showOffScreen() async throws {
         if Self.isTaken { await withCheckedContinuation { Self.line.append($0) } }
         Self.isTaken = true
         Self.current = self
+        hideFromUser()
+        orderBack(nil)
+        // It only pretends to be the key window, so nothing else says this.
+        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: self)
+    }
+
+    private func hideFromUser() {
         // macOS animates a window that closes, in a thread that waits for the screen. While the
         // screen is locked, it waits for good, and after 90 windows the process has no threads
         // left for Swift's tasks and the spelling checker.
@@ -167,13 +203,12 @@ final class KeyWindow: NSWindow {
         alphaValue = 0
         ignoresMouseEvents = true
         setFrameOrigin(NSPoint(x: -20_000, y: -20_000))
-        orderBack(nil)
-        // It only pretends to be the key window, so nothing else says this.
-        NotificationCenter.default.post(name: NSWindow.didBecomeKeyNotification, object: self)
     }
 
     override func close() {
-        if Self.current === self {
+        if let opener {
+            if Self.current === self { Self.current = opener }
+        } else if Self.current === self {
             Self.current = nil
             if Self.line.isEmpty { Self.isTaken = false } else { Self.line.removeFirst().resume() }
         }

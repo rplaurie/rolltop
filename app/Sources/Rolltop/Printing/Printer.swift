@@ -4,7 +4,7 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// Prints the open note or letter.
+/// Prints the open note or letter of the window in front.
 @MainActor
 @Observable
 final class Printer {
@@ -21,6 +21,8 @@ final class Printer {
     private(set) var isPrinting = false
     /// Whether the pages of a long text are still being made, so that the user should know.
     private(set) var isSlow = false
+    /// The window whose text is being printed.
+    @ObservationIgnored private(set) var window: NotesModel.ID?
     @ObservationIgnored private let panel: PrintPanelSheet
 
     init(app: AppModel, composer: LetterComposer, account: AccountModel, appearance: AppearanceSettings, settings: PrintSettings = PrintSettings()) {
@@ -34,12 +36,15 @@ final class Printer {
         run = panel.run
     }
 
-    var canPrint: Bool { !isPrinting && PrintableText.isAvailable(in: app.notes, composer: composer) }
+    var canPrint: Bool { !isPrinting && PrintableText.isAvailable(in: app.frontNotes, composer: composer) }
 
     /// Makes the pages of what is open now, off the main thread, and then shows the print panel.
     func print() async {
-        guard canPrint, let text = PrintableText(openIn: app.notes, composer: composer, ownName: account.signedInName) else { return }
+        guard canPrint, let notes = app.frontNotes,
+              let text = PrintableText(openIn: notes, composer: composer, ownName: account.signedInName)
+        else { return }
         isPrinting = true
+        window = notes.id
         let printed = PrintedText(
             title: text.title, facts: text.facts, markdown: text.body, hasTitle: text.hasTitle, style: appearance.editorStyle
         )
@@ -58,8 +63,8 @@ final class Printer {
         }.value
         notice.cancel()
         if isSlow { isSlow = false }
-        // Nothing may show once the notes are locked.
-        guard app.notes != nil, app.lockCount == locks else {
+        // Nothing may show once the notes are locked or the window is closed.
+        guard app.notes != nil, app.lockCount == locks, notes.isOnScreen else {
             isPrinting = false
             return
         }
@@ -67,6 +72,7 @@ final class Printer {
         let operation = PrintView.operation(printing: job, name: text.name, info: info)
         operation.printPanel.options.formUnion([.showsCopies, .showsPageRange, .showsPaperSize, .showsOrientation, .showsScaling, .showsPreview])
         operation.printPanel.addAccessoryController(PrintOptionsController(settings: settings, job: job))
+        panel.parent = notes.window
         run(operation) { [weak self] in
             self?.settings.onChange = { _ in }
             self?.isPrinting = false
@@ -77,15 +83,15 @@ final class Printer {
     func closePanel() { panel.close() }
 }
 
-/// The print panel, as a sheet of the main window.
+/// The print panel, as a sheet of the window with the text.
 @MainActor
 private final class PrintPanelSheet: NSObject {
+    weak var parent: NSWindow?
     private weak var sheet: NSWindow?
     private var whenDone: (@MainActor () -> Void)?
 
     func run(_ operation: NSPrintOperation, whenDone: @escaping @MainActor () -> Void) {
-        let main = NSApp.windows.first { $0.identifier?.rawValue.hasPrefix("main") == true && $0.isVisible }
-        guard let window = main ?? NSApp.mainWindow else {
+        guard let window = parent ?? NSApp.mainWindow else {
             operation.run()
             return whenDone()
         }
@@ -118,9 +124,11 @@ private final class PrintPanelSheet: NSObject {
 /// Says that the pages of a long text are being made.
 struct PrintProgress: View {
     let printer: Printer
+    /// The one that this is in.
+    let window: NotesModel.ID?
 
     var body: some View {
-        if printer.isSlow {
+        if printer.isSlow, printer.window == window {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small).accessibilityHidden(true)
                 Text("Preparing to print…").foregroundStyle(Color(nsColor: Palette.text))

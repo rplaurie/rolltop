@@ -6,8 +6,9 @@ import RolltopCore
 /// note list and the open note. Letters can be read and deleted, but never changed.
 /// `LetterComposer` opens drafts, and `NotesModel` moves them to the desk.
 ///
-/// This reads the vault. `LettersModel` puts letters into it, and has the ones that haven't been
-/// sent. Those are at the top of Sent. Only this one has the rows, and makes them once for each change.
+/// `VaultLetters` reads the vault, for all windows. `LettersModel` puts letters into it, and has the
+/// ones that haven't been sent. Those are at the top of Sent. Only this one has the rows of its
+/// window, and makes them once for each change.
 @MainActor
 @Observable
 public final class MailboxModel {
@@ -111,14 +112,12 @@ public final class MailboxModel {
     /// Goes up with each change of `rows`, so that views don't compare thousands of them.
     public private(set) var listChanges = 0
     @ObservationIgnored private var listed: [Row] = []
-    private var inbox: [LetterEntry] = []
-    private var sent: [LetterEntry] = []
     /// The last edited first.
-    public private(set) var drafts: [DraftEntry] = []
+    public var drafts: [DraftEntry] { shared.drafts }
     /// How many letters in the Inbox haven't been read.
-    public private(set) var unreadCount = 0
+    public var unreadCount: Int { shared.unreadCount }
     /// Everyone the user has written to or got a letter from, by name.
-    public private(set) var contacts: [Contact] = []
+    public var contacts: [Contact] { shared.contacts }
     /// The highlighted row. While a letter is open, that one's.
     public private(set) var selection: UUID?
     public private(set) var openLetter: OpenLetter?
@@ -131,48 +130,65 @@ public final class MailboxModel {
     /// Called after the user changed something that other Macs should know.
     @ObservationIgnored var onChange: () -> Void = {}
     /// Called after a sync may have changed contacts, and with them the keys that the user trusts.
-    @ObservationIgnored var onSync: () -> Void = {}
-    /// The letters that haven't been sent, oldest first. Call `reloadWaiting` when they change.
-    @ObservationIgnored var waiting: () -> [WaitingLetter] = { [] }
-    /// These two reach them.
-    @ObservationIgnored var readWaiting: (UUID) throws -> String = { _ in throw LettersError.NotFound }
-    @ObservationIgnored var discardWaiting: (UUID) throws -> Void = { _ in throw LettersError.NotFound }
-
-    @ObservationIgnored private let vault: any VaultProtocol
-
-    init(vault: any VaultProtocol) {
-        self.vault = vault
-        reload()
+    /// This one and the next three are the same for all windows.
+    var onSync: () -> Void {
+        get { shared.onSync }
+        set { shared.onSync = newValue }
     }
+    /// The letters that haven't been sent, oldest first. Call `reloadWaiting` when they change.
+    var waiting: () -> [WaitingLetter] {
+        get { shared.waiting }
+        set { shared.waiting = newValue }
+    }
+    /// These two reach them.
+    var readWaiting: (UUID) throws -> String {
+        get { shared.readWaiting }
+        set { shared.readWaiting = newValue }
+    }
+    var discardWaiting: (UUID) throws -> Void {
+        get { shared.discardWaiting }
+        set { shared.discardWaiting = newValue }
+    }
+    /// Called after this has read something again, for the other windows.
+    @ObservationIgnored var onReload: (VaultChanges) -> Void = { _ in }
+
+    @ObservationIgnored private let shared: VaultLetters
+    private var vault: any VaultProtocol { shared.vault }
+
+    /// Reads nothing. The caller does, for the first window.
+    init(_ shared: VaultLetters) { self.shared = shared }
 
     /// Reads the drafts again, after the user has changed one.
     func reloadDrafts() { reload(VaultChanges(drafts: true)) }
 
     /// Shows what has changed in the letters that haven't been sent.
-    func reloadWaiting() { if shown == .sent { showRows() } }
+    func reloadWaiting() {
+        if shown == .sent { showRows() }
+        onReload(VaultChanges(letters: true))
+    }
 
     func title(ofDraft id: UUID) -> String? { drafts.first { $0.id == id }?.title }
 
-    func hasLetter(_ id: UUID) -> Bool { inbox.contains { $0.id == id } || sent.contains { $0.id == id } }
+    func hasLetter(_ id: UUID) -> Bool { shared.inbox.contains { $0.id == id } || shared.sent.contains { $0.id == id } }
 
-    /// Reads again what has changed of the letters, drafts and contacts. An open letter that was
-    /// deleted on another Mac closes.
+    /// Reads again what has changed of the letters, drafts and contacts, and shows it.
     func reload(_ changes: VaultChanges = .everything) {
         guard changes.letters || changes.drafts || changes.contacts else { return }
         do {
-            // The names on letters and drafts, and which letter is someone's first, come from the contacts.
-            if changes.letters || changes.contacts {
-                update(\.inbox, to: try vault.letters(mailbox: .inbox))
-                update(\.sent, to: try vault.letters(mailbox: .sent))
-            }
-            if changes.drafts || changes.contacts { update(\.drafts, to: try vault.drafts()) }
-            if changes.contacts { update(\.contacts, to: try vault.contacts()) }
-            if changes.letters { update(\.unreadCount, to: Int(try vault.unreadLetters())) }
+            try shared.read(changes)
         } catch VaultError.Closed {
             // The notes are moving to another key, and a new model comes after that.
         } catch {
             errorMessage = NotesModel.describe(error)
         }
+        show(changes)
+        onReload(changes)
+    }
+
+    /// Shows what has been read again, also by another window. An open letter that was deleted
+    /// there or on another Mac closes.
+    func show(_ changes: VaultChanges) {
+        guard changes.letters || changes.drafts || changes.contacts else { return }
         showRows()
         if changes.letters || changes.contacts, let open = openLetter {
             let address = writersAddress(of: open.row)
@@ -185,18 +201,13 @@ public final class MailboxModel {
         return try? vault.writerAddress(letter: letter.id)
     }
 
-    /// Most syncs change no letters, and then nothing needs to be drawn again.
-    private func update<Value: Equatable>(_ part: ReferenceWritableKeyPath<MailboxModel, Value>, to new: Value) {
-        if new != self[keyPath: part] { self[keyPath: part] = new }
-    }
-
     /// Makes the rows again. If the highlighted one is gone, highlights the one that took its place.
     private func showRows() {
         let old = listed
         let new = switch shown {
-        case .inbox: inbox.map(Row.letter)
-        case .drafts: drafts.map(Row.draft)
-        case .sent: waiting().reversed().map(Row.waiting) + sent.map(Row.letter)
+        case .inbox: shared.inbox.map(Row.letter)
+        case .drafts: shared.drafts.map(Row.draft)
+        case .sent: waiting().reversed().map(Row.waiting) + shared.sent.map(Row.letter)
         case nil: [Row]()
         }
         guard new != old else { return }
@@ -215,7 +226,7 @@ public final class MailboxModel {
     /// A letter that was waiting gets another id when it is sent.
     private func sentCopy(of row: Row) -> LetterEntry? {
         guard shown == .sent, case .waiting(let letter) = row else { return nil }
-        return sent.first { $0.title == letter.title && $0.preview == letter.preview && $0.date >= letter.writtenAt }
+        return shared.sent.first { $0.title == letter.title && $0.preview == letter.preview && $0.date >= letter.writtenAt }
     }
 
     /// A row of the shown list.

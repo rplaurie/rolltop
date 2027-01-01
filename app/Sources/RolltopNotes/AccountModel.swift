@@ -293,7 +293,7 @@ public final class AccountModel {
             // sync with it any more, also not after a crash.
             do {
                 // The notes can't move with this, so don't sign out for nothing.
-                if app.notes?.save() == false { throw AccountFailure.unsavedNote }
+                if app.save() != nil { throw AccountFailure.unsavedNote }
                 try await deleteSaved()
             } catch {
                 end(signedIn.session)

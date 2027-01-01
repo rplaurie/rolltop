@@ -4,16 +4,21 @@ import RolltopNotes
 import SwiftUI
 
 /// The two panes: navigation, and the main pane with the note list or the open
-/// note, or the letter that the user is writing.
+/// note, or the letter that the user is writing. Every window with notes shows this. Letters are
+/// written only in the first one.
 struct MainWindow: View {
     @Bindable var model: NotesModel
     let settings: AppearanceSettings
     let focusMode: FocusMode
     var syncStatus: SyncStatusView?
     var letters: LetterParts?
+    /// Nil in tests that have only one window.
+    var openInNewWindow: ((UUID) -> Void)?
     /// Where both panes are in the window.
     @State private var panesFrame = CGRect.zero
     @State private var windowWidth: CGFloat = 0
+    /// How much of a further window shows already.
+    @State private var opening = Opening.window
     @State private var controller = MarkdownEditorController()
     /// For the letter that the user is writing.
     @State private var letterController = MarkdownEditorController()
@@ -34,6 +39,30 @@ struct MainWindow: View {
     private var sidebarAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: transitionDuration) }
 
     private static let leastPaneWidth: CGFloat = 380
+
+    /// Making all of a window takes longer than opening it may. So a further one comes in steps, with
+    /// a frame after each. The first window has the time that unlocking takes.
+    private enum Opening: Int {
+        /// Empty paper, with the sidebar's button, which gives the toolbar its height.
+        case window
+        case text
+        /// The list under the note.
+        case list
+        /// The editor's buttons, and then the other ones. They take longer than everything else.
+        case textButtons
+        case all
+    }
+
+    private func shows(_ step: Opening) -> Bool { model.isFirst || opening.rawValue >= step.rawValue }
+
+    private func showRest() {
+        guard !shows(.all) else { return }
+        // Later than the next turn of the run loop, which can come before the frame.
+        DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(5)) {
+            opening = Opening(rawValue: opening.rawValue + 1) ?? .all
+            showRest()
+        }
+    }
 
     /// How wide the sidebar can be in this window.
     private var sidebarLimit: CGFloat {
@@ -109,9 +138,9 @@ struct MainWindow: View {
                 DispatchQueue.main.async { focusedPane = .search }
             }
             // Nothing else says so to someone who can't see that the letter has closed.
-            .onChange(of: letters?.composer.sentCount) { AccessibilityNotification.Announcement("Sending your letter").post() }
+            .onChange(of: model.isFirst ? letters?.composer.sentCount : nil) { AccessibilityNotification.Announcement("Sending your letter").post() }
             .modifier(NotesAlerts(model: model))
-            .modifier(MailboxAlerts(mailbox: model.mailbox, letters: letters?.letters, settings: settings))
+            .modifier(MailboxAlerts(window: model.id, mailbox: model.mailbox, letters: letters?.letters, settings: settings))
     }
 
     /// Puts the keyboard focus in what the main pane shows.
@@ -135,10 +164,17 @@ struct MainWindow: View {
                 guard !model.sidebar.isShown, focusedPane != .noteList else { return }
                 if focusedPane != nil || !model.isListCovered { focusMainPane() }
             }
-            .toolbar { toolbar }
-            .navigationTitle("Rolltop")
+            // From right to left. With an `if` inside a toolbar, opening and closing a note would take
+            // 10 ms longer. Hidden buttons aren't enough, because SwiftUI makes views for them too.
+            .background { if shows(.all) { Color.clear.toolbar { otherButtons } } }
+            .background { if shows(.textButtons) { Color.clear.toolbar { textButtons } } }
+            .background { if shows(.all) { Color.clear.toolbar { backButton } } }
+            .toolbar { sidebarButton }
+            .navigationTitle(model.windowTitle)
             .toolbar(removing: .title)
-            .background(WindowCloseGuard { saveBeforeClosing(model) && letters.map { saveBeforeClosing($0.composer) } ?? true })
+            .background(WindowCloseGuard {
+                saveBeforeClosing(model) && (!model.isFirst || letters.map { saveBeforeClosing($0.composer) } ?? true)
+            })
             .toolbarBackground(.hidden, for: .windowToolbar)
             .background(PaneFade(content: PaneContent(model), duration: transitionDuration))
             .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
@@ -154,6 +190,7 @@ struct MainWindow: View {
                 model.editor = controller
                 controller.onEscape = { [focusMode] in focusMode.leave() }
                 focusedPane = .noteList
+                showRest()
             }
     }
 
@@ -161,19 +198,10 @@ struct MainWindow: View {
     private var panes: some View {
         HStack(spacing: 0) {
             SidebarColumn(isShown: model.sidebar.isShown, width: sidebarWidth) {
-                ScrollViewReader { proxy in
-                    SidebarView(model: model, focusedPane: $focusedPane)
-                        .onChange(of: model.renamingID) {
-                            // A new folder may be out of sight, and its name can't take the
-                            // focus there. The list has its row only after this update.
-                            guard let id = model.renamingID else { return }
-                            DispatchQueue.main.async { proxy.scrollTo(id) }
-                        }
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter(syncStatus: syncStatus) }
+                if model.sidebar.hasBeenShown { sidebar.transition(.identity) } else { Color.clear }
             }
             // Stays in place under the open note or a new letter, so it keeps its scroll position.
-            list
+            Group { if shows(.list) { list } else { Color.clear } }
                 .opacity(model.isListCovered ? 0 : 1)
                 .disabled(model.isListCovered)
                 .accessibilityHidden(model.isListCovered)
@@ -193,6 +221,20 @@ struct MainWindow: View {
         }
     }
 
+    private var sidebar: some View {
+        ScrollViewReader { proxy in
+            SidebarView(model: model, focusedPane: $focusedPane)
+                // Naming a folder can be what shows the sidebar for the first time.
+                .onChange(of: model.renamingID, initial: true) {
+                    // A new folder may be out of sight, and its name can't take the
+                    // focus there. The list has its row only after this update.
+                    guard let id = model.renamingID else { return }
+                    DispatchQueue.main.async { proxy.scrollTo(id) }
+                }
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) { SidebarFooter(syncStatus: syncStatus) }
+    }
+
     /// The notes, or the letters if the Inbox, Drafts or Sent is selected.
     @ViewBuilder private var list: some View {
         if let letters, model.isMailboxShown {
@@ -210,7 +252,7 @@ struct MainWindow: View {
         } else {
             NoteListView(
                 model: model, style: settings.editorStyle, focusedPane: $focusedPane,
-                send: letterActions.map { actions in { actions.compose(.note($0)) } }
+                send: letterActions.map { actions in { actions.compose(.note($0)) } }, openInNewWindow: openInNewWindow
             )
         }
     }
@@ -221,7 +263,7 @@ struct MainWindow: View {
         Color.clear
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
             .overlay(alignment: .topLeading) {
-                if let noteID = model.openNoteID, pane.width > 0 {
+                if let noteID = model.openNoteID, pane.width > 0, shows(.text) {
                     let placement = EditorPlacement(
                         paneX: pane.minX,
                         paneWidth: pane.width,
@@ -261,7 +303,8 @@ struct MainWindow: View {
     }
 
     @ViewBuilder private var returnedLetter: some View {
-        if let letters {
+        // Once, and somewhere where the user sees it.
+        if let letters, model.isFirstOnScreen {
             ReturnedLetter(letters: letters.letters, settings: settings) {
                 letterActions?.compose(.waiting($0))
             } showSent: {
@@ -310,24 +353,24 @@ struct MainWindow: View {
     /// Whether an open note's buttons fit above the main pane, with New Note next to them.
     private var hasRoomForButtons: Bool { pane.width == 0 || pane.width >= 680 }
 
-    /// The buttons on the left keep their places while the list shows, and only can't be seen.
-    /// If they came and went with the note, AppKit would add their views again each time, which
-    /// took longer than everything else about opening a note. In a narrow window they do come
-    /// and go, or they would push New Note into the menu for what doesn't fit.
-    ///
-    /// The ones on the right always come and go. They share their glass with New Note, and AppKit
-    /// updates the glass of the others only when an item comes or goes.
     @ToolbarContentBuilder
-    private var toolbar: some ToolbarContent {
+    private var sidebarButton: some ToolbarContent {
         if #available(macOS 26, *) {
             // No glass above the sidebar.
             sidebarToggle.sharedBackgroundVisibility(.hidden)
         } else {
             sidebarToggle
         }
-        let hasNote = model.isNoteShown, isWriting = model.isWritingLetter
-        let hasText = hasNote || (isWriting && letters?.composer.canEdit == true)
-        let letter = model.isLetterOpen && letterActions != nil ? model.mailbox.openLetter : nil
+    }
+
+    /// The open letter, if its buttons are in the toolbar.
+    private var letterInToolbar: MailboxModel.OpenLetter? {
+        model.isLetterOpen && letterActions != nil ? model.mailbox.openLetter : nil
+    }
+
+    @ToolbarContentBuilder
+    private var backButton: some ToolbarContent {
+        let hasNote = model.isNoteShown, isWriting = model.isWritingLetter, letter = letterInToolbar
         ToolbarItem(placement: .navigation) {
             Button { goBack() } label: {
                 Label(hasNote ? "Close Note" : "Close Letter", systemImage: "chevron.left")
@@ -337,12 +380,34 @@ struct MainWindow: View {
         }
         .glass(hasNote || isWriting || letter != nil)
         .hidden(!hasNote && !isWriting && letter == nil && !hasRoomForButtons)
+    }
+
+    /// The editor's buttons.
+    ///
+    /// These and the back button keep their places while the list shows, and only can't be seen.
+    /// If they came and went with the note, AppKit would add their views again each time, which
+    /// took longer than everything else about opening a note. In a narrow window they do come
+    /// and go, or they would push New Note into the menu for what doesn't fit.
+    @ToolbarContentBuilder
+    private var textButtons: some ToolbarContent {
+        let hasNote = model.isNoteShown, isWriting = model.isWritingLetter
+        let hasText = hasNote || (isWriting && letters?.composer.canEdit == true)
+        let letter = letterInToolbar
         ToolbarItemGroup {
             MarkdownToolbar(controller: isWriting ? letterController : controller).invisible(!hasText)
         }
         .glass(hasText)
         // An open letter's own buttons need the room.
         .hidden(letter != nil || (!hasText && !hasRoomForButtons))
+    }
+
+    /// The buttons of an open note or letter, and New Note.
+    ///
+    /// The ones of a note or letter always come and go. They share their glass with New Note, and AppKit
+    /// updates the glass of the others only when an item comes or goes.
+    @ToolbarContentBuilder
+    private var otherButtons: some ToolbarContent {
+        let isWriting = model.isWritingLetter, letter = letterInToolbar
         ToolbarItem {
             Button { reply() } label: {
                 Label("Reply", systemImage: "arrowshape.turn.up.left")
@@ -469,6 +534,7 @@ private struct NotesAlerts: ViewModifier {
 
 /// The same for letters, and what `LettersModel` asks.
 private struct MailboxAlerts: ViewModifier {
+    let window: NotesModel.ID
     @Bindable var mailbox: MailboxModel
     let letters: LettersModel?
     let settings: AppearanceSettings
@@ -498,7 +564,7 @@ private struct MailboxAlerts: ViewModifier {
             } message: { message in
                 Text(message)
             }
-            .sheet(item: Binding(get: { letters?.sheet }, set: { letters?.sheet = $0 })) { sheet in
+            .sheet(item: Binding(get: { letters?.sheetWindow == window ? letters?.sheet : nil }, set: { letters?.sheet = $0 })) { sheet in
                 if let letters {
                     LettersSheet(sheet: sheet, letters: letters, settings: settings) { letters.sheet = nil }
                 }
