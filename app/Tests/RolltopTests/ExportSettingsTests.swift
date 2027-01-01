@@ -21,7 +21,7 @@ import Testing
     init() throws {
         mac = try TestMac()
         directory = try TemporaryDirectory()
-        model = ExportModel(app: mac.app, composer: mac.composer)
+        model = ExportModel(app: mac.app, composers: mac.composers)
         try mac.write("A note")
     }
 

@@ -26,7 +26,7 @@ import Testing
         let root = RootView(
             app: mac.app, settings: settings,
             syncStatus: SyncStatusView(sync: mac.sync, account: mac.flow), account: mac.flow,
-            letters: LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
+            letters: LetterParts(letters: mac.letters, composers: mac.composers, account: mac.flow)
         )
         return try await KeyWindow.open(root, width: 900, height: 600)
     }

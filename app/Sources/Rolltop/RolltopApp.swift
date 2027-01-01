@@ -9,7 +9,7 @@ struct RolltopApp: App {
     @NSApplicationDelegateAdaptor private var appDelegate: AppDelegate
 
     var body: some Scene {
-        // There is always only one of this. It has the lock screen, and letters are written in it.
+        // There is always only one of this. It has the lock screen.
         Window("Rolltop", id: RootView.sceneID) {
             RootView(
                 app: appDelegate.app,
@@ -94,11 +94,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         try? Letters(client: client, vault: $0, session: $1)
     }
     private(set) lazy var letterParts = LetterParts(
-        letters: letters, composer: LetterComposer(app: app, letters: letters), account: account
+        letters: letters, composers: LetterComposers(app: app, letters: letters), account: account
     )
-    private(set) lazy var export = ExportModel(app: app, composer: letterParts.composer)
+    private(set) lazy var export = ExportModel(app: app, composers: letterParts.composers)
     private(set) lazy var printer = Printer(
-        app: app, composer: letterParts.composer, account: account.account, appearance: settings
+        app: app, composers: letterParts.composers, account: account.account, appearance: settings
     )
     private var dockBadge: DockBadge?
     private let network = NetworkWatcher()
@@ -122,7 +122,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.activate()
         ZoomCommands.handleKeys(for: settings)
         account.letters = letters
-        AccountEvents.connect(app: app, account: account.account, sync: sync, letters: letters, composer: letterParts.composer)
+        AccountEvents.connect(app: app, account: account.account, sync: sync, letters: letters, composers: letterParts.composers)
         dockBadge = DockBadge(letters: letters, show: DockIcon(tile: NSApp.dockTile).show)
         startWatchingForSync()
         Task { await account.openNotes() }
@@ -148,8 +148,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// Closes the notes until the user types the password.
     func lockNow() {
         if let question = account.stopQuestion, !askToStop(question, button: "Lock") { return }
-        guard account.canStop, saveBeforeClosing(app), saveBeforeClosing(letterParts.composer) else { return }
-        letterParts.composer.stop()
+        guard account.canStop, saveBeforeClosing(app), saveBeforeClosing(letterParts.composers) else { return }
+        letterParts.composers.stop()
         account.stop()
         do {
             try account.account.lockNow()
@@ -164,7 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillResignActive(_ notification: Notification) {
         app.save()
-        letterParts.composer.save()
+        letterParts.composers.save()
     }
 
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
@@ -176,7 +176,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         if updates?.restart.holdsQuit() == true { return .terminateCancel }
         if let question = account.stopQuestion, !askToStop(question, button: "Quit") { return .terminateCancel }
-        guard saveBeforeClosing(letterParts.composer), saveBeforeClosing(app) else { return .terminateCancel }
+        guard saveBeforeClosing(letterParts.composers), saveBeforeClosing(app) else { return .terminateCancel }
         app.cancelTouchID()
         // Quitting a second time doesn't wait for the server.
         guard sync.hasWorkBeforeQuitting || app.keychain.isChanging, !isQuitting else { return .terminateNow }
@@ -238,11 +238,16 @@ func saveBeforeClosing(_ notes: NotesModel) -> Bool {
     }
 }
 
-/// The same for the letter that the user is writing.
+/// The same for the letters that the user is writing, and then for one of them.
+@MainActor
+func saveBeforeClosing(_ composers: LetterComposers) -> Bool { composers.all.allSatisfy { saveBeforeClosing($0) } }
+
 @MainActor
 func saveBeforeClosing(_ composer: LetterComposer) -> Bool {
     composer.editor?.finishComposing()
     if composer.save() { return true }
+    // Shows which letter this is about.
+    if let notes = composer.notes, notes.isOnScreen { notes.window?.makeKeyAndOrderFront(nil) }
     guard askToDiscard(composer.saveFailure ?? "", title: "This letter couldn’t be kept as a draft") else { return false }
     composer.closeWithoutSaving()
     return true

@@ -501,7 +501,7 @@ import Testing
         #expect(!composer.suggestions.isOpen)
         composer.start(.blank)
         composer.shownName = "b"
-        composer.forgetAddressees()
+        mac.composers.forgetAddressees()
         #expect(!composer.suggestions.isOpen && composer.name.isEmpty)
     }
 

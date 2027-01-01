@@ -9,6 +9,8 @@ final class VaultLetters {
     private(set) var inbox: [LetterEntry] = []
     private(set) var sent: [LetterEntry] = []
     private(set) var drafts: [DraftEntry] = []
+    /// Whether a letter that is being written has changed a draft since `drafts` was read.
+    @ObservationIgnored var areDraftsOutdated = false
     private(set) var unreadCount = 0
     private(set) var contacts: [Contact] = []
 
@@ -29,7 +31,10 @@ final class VaultLetters {
             update(\.inbox, to: try vault.letters(mailbox: .inbox))
             update(\.sent, to: try vault.letters(mailbox: .sent))
         }
-        if changes.drafts || changes.contacts { update(\.drafts, to: try vault.drafts()) }
+        if changes.drafts || changes.contacts {
+            update(\.drafts, to: try vault.drafts())
+            areDraftsOutdated = false
+        }
         if changes.contacts { update(\.contacts, to: try vault.contacts()) }
         if changes.letters { update(\.unreadCount, to: Int(try vault.unreadLetters())) }
     }

@@ -590,7 +590,7 @@ import Testing
         #expect(app.lockedName == nil && second.text == long && second.saveFailure != nil)
         #expect(app.save() === second)
 
-        let export = ExportModel(app: app, composer: mac.composer)
+        let export = ExportModel(app: app, composers: mac.composers)
         await export.export(to: URL(filePath: "/dev/null/never"))
         guard case .failed(let message) = export.state else { Issue.record("It was exported"); return }
         #expect(message.contains(try #require(second.saveFailure)))
@@ -610,10 +610,10 @@ import Testing
 
     // MARK: Letters
 
-    @Test func lettersAreWrittenInTheFirstWindow() throws {
+    @Test func aNoteIsSentWhileAnotherWindowHasIt() throws {
         let second = try openWindow("One"), one = try id("One")
         second.edit(one, text: "# One\nnot saved")
-        mac.composer.start(.note(one))
+        try mac.composers.start(.note(one), in: first())
         #expect(mac.composer.text == "# One\nnot saved")
         #expect(try first().isWritingLetter && !second.isWritingLetter)
         #expect(second.noteTarget == one)

@@ -6,7 +6,7 @@ import SwiftUI
 /// The open letter, in the user's own font and size. It can't be changed.
 struct LetterPane: View {
     let open: MailboxModel.OpenLetter
-    let mailbox: MailboxModel
+    let model: NotesModel
     let parts: LetterParts
     let style: EditorStyle
     var controller: MarkdownEditorController?
@@ -57,7 +57,7 @@ struct LetterPane: View {
             }
             if case .waiting = open.row {
                 HStack(spacing: 8) {
-                    LetterButtons(row: open.row, mailbox: mailbox, actions: LetterActions(parts: parts, openWindow: openWindow))
+                    LetterButtons(row: open.row, actions: LetterActions(parts: parts, window: model, openWindow: openWindow))
                 }
             }
             Divider().overlay(Color(nsColor: Palette.line)).padding(.top, size * 0.4)

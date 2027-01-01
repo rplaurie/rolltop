@@ -25,7 +25,7 @@ import Testing
         appearance = AppearanceSettings(defaults: mac.defaults, setAppearance: { _ in })
         settings = PrintSettings(defaults: mac.defaults)
         printer = Printer(
-            app: mac.app, composer: mac.composer, account: mac.flow.account, appearance: appearance, settings: settings
+            app: mac.app, composers: mac.composers, account: mac.flow.account, appearance: appearance, settings: settings
         )
         printer.run = { _, _ in Issue.record("Something was printed") }
     }

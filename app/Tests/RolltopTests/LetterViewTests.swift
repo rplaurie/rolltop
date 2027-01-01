@@ -16,7 +16,7 @@ import Testing
     /// The notes of `vault`, whose letters are made up.
     private let notes: NotesModel
     private let focusMode = FocusMode()
-    private var parts: LetterParts { LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow) }
+    private var parts: LetterParts { LetterParts(letters: mac.letters, composers: mac.composers, account: mac.flow) }
 
     init() throws {
         mac = try TestMac()
@@ -43,7 +43,7 @@ import Testing
                 MailboxView(model: notes, parts: parts, style: .standard, focusedPane: $pane)
                     .onAppear { pane = .noteList }
                 if let open = notes.mailbox.openLetter {
-                    LetterPane(open: open, mailbox: notes.mailbox, parts: parts, style: .standard)
+                    LetterPane(open: open, model: notes, parts: parts, style: .standard)
                 }
             }
         }
@@ -68,7 +68,7 @@ import Testing
             if let notes = mac.app.notes {
                 MainWindow(
                     model: notes, settings: settings, focusMode: focusMode,
-                    letters: LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
+                    letters: LetterParts(letters: mac.letters, composers: mac.composers, account: mac.flow)
                 )
             }
         }

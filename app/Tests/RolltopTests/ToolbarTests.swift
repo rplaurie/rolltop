@@ -44,7 +44,7 @@ import Testing
     @Test func aLetterFromANoteKeepsTheItems() async throws {
         let mac = try TestMac()
         mac.store.session = session("token")
-        let parts = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
+        let parts = LetterParts(letters: mac.letters, composers: mac.composers, account: mac.flow)
         try await mac.flow.account.restore()
         try mac.write("# Note")
         let model = try #require(mac.app.notes)

@@ -20,7 +20,7 @@ struct MailboxView: View {
     private var font: EditorFont { style.typeface }
     private var mailbox: MailboxModel { model.mailbox }
     private var letters: LettersModel { parts.letters }
-    private var actions: LetterActions { LetterActions(parts: parts, openWindow: openWindow) }
+    private var actions: LetterActions { LetterActions(parts: parts, window: model, openWindow: openWindow) }
 
     var body: some View {
         let rows = ListedLetters(rows: mailbox.rows, change: mailbox.listChanges)
@@ -114,7 +114,7 @@ struct MailboxView: View {
         case .downArrow: mailbox.moveSelection(by: 1)
         default:
             guard press.phase == .down, let id = mailbox.selection else { return .ignored }
-            actions.open(id, in: mailbox)
+            actions.open(id)
         }
         return .handled
     }
@@ -159,7 +159,7 @@ private struct LetterRow: View {
         }
     }
 
-    private func open() { actions.open(row.id, in: mailbox) }
+    private func open() { actions.open(row.id) }
 
     /// As a note's row, because a button can't be dragged.
     private func draft(_ draft: DraftEntry) -> some View {
@@ -169,8 +169,9 @@ private struct LetterRow: View {
             .onDrag { DraggedEntry.provider(for: draft.id) } preview: { Text(row.shownTitle).lineLimit(1).padding(8) }
             .contextMenu {
                 Button("Open") { open() }
+                Button("Open in New Window") { actions.openInNewWindow(row.id) }
                 MoveMenu(model: model, noteID: draft.id)
-                LetterButtons(row: row, mailbox: mailbox, actions: actions)
+                LetterButtons(row: row, actions: actions)
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(isSelected ? [.isButton, .isSelected] : .isButton)
@@ -184,7 +185,8 @@ private struct LetterRow: View {
             .focusable(false)
             .contextMenu {
                 Button("Open") { open() }
-                LetterButtons(row: row, mailbox: mailbox, actions: actions)
+                Button("Open in New Window") { actions.openInNewWindow(row.id) }
+                LetterButtons(row: row, actions: actions)
             }
             .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
@@ -241,13 +243,16 @@ struct RowButtonStyle: ButtonStyle {
 /// What can be done with a letter, for menus and for the open letter.
 struct LetterButtons: View {
     let row: MailboxModel.Row
-    let mailbox: MailboxModel
     let actions: LetterActions
+    private var mailbox: MailboxModel { actions.window.mailbox }
 
     var body: some View {
         switch row {
         case .letter(let letter):
-            if letter.mailbox == .inbox { Button("Reply") { actions.compose(.reply(letter)) } }
+            if letter.mailbox == .inbox {
+                Button("Reply") { actions.compose(.reply(letter)) }
+                Button("Reply in New Window") { actions.composeInNewWindow(.reply(letter)) }
+            }
             Button("Delete…", role: .destructive) { mailbox.requestDeletion(of: row) }
         case .draft:
             Button("Delete…", role: .destructive) { mailbox.requestDeletion(of: row) }

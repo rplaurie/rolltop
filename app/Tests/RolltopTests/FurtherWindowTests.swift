@@ -15,12 +15,18 @@ import Testing
     private let settings: AppearanceSettings
     private let parts: LetterParts
     private let printer: Printer
+    private let hello = letter("Hello")
 
     init() async throws {
         mac = try TestMac()
+        mac.app.contents = { [hello] in
+            let vault = TestVault($0)
+            vault.mail = [hello]
+            return vault
+        }
         settings = AppearanceSettings(defaults: settingsDomain.defaults, setAppearance: { _ in })
-        parts = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
-        printer = Printer(app: mac.app, composer: mac.composer, account: mac.flow.account, appearance: settings)
+        parts = LetterParts(letters: mac.letters, composers: mac.composers, account: mac.flow)
+        printer = Printer(app: mac.app, composers: mac.composers, account: mac.flow.account, appearance: settings)
         try mac.write("# Secret plan\n\nFirst words")
         try mac.write("# Another\n\nOther words")
         try await mac.flow.account.signIn(name: "Ada", address: "12 St James’s Square", password: "password")
@@ -38,7 +44,10 @@ import Testing
 
     private func openAnother(_ title: String, from window: KeyWindow) async throws -> (KeyWindow, NotesModel) {
         let note = try #require(first().notes.first { $0.title == title }).id
-        let id = try #require(mac.app.addWindow(showing: note, from: first()))
+        return try await show(#require(mac.app.addWindow(showing: note, from: first())), from: window)
+    }
+
+    private func show(_ id: UUID, from window: KeyWindow) async throws -> (KeyWindow, NotesModel) {
         let view = FurtherWindow(
             id: id, app: mac.app, settings: settings, syncStatus: SyncStatusView(sync: mac.sync, account: mac.flow),
             letters: parts, printer: printer
@@ -217,17 +226,66 @@ import Testing
         #expect(try first().isFirstOnScreen)
     }
 
-    @Test func aLetterFromANoteIsInTheFirstWindow() async throws {
+    @Test func aLetterFromANoteIsInItsWindow() async throws {
         let window = try await openFirst()
         defer { window.close() }
         let (new, model) = try await openAnother("Secret plan", from: window)
         defer { new.close() }
-        mac.composer.start(.note(try #require(model.openNoteID)))
-        window.comeToFront()
-        for _ in 0..<3 { try await window.settle() }
-        #expect(editors(in: window).contains { $0.string.contains("First words") })
-        #expect(editors(in: new).count == 1 && editors(in: new)[0].isEditable)
-        #expect(window.firstResponder !== window && window.firstResponder is NSTextView)
+        mac.composers.start(.note(try #require(model.openNoteID)), in: model)
+        for _ in 0..<3 { try await new.settle() }
+        #expect(editors(in: new).contains { $0.isEditable && $0.string.contains("First words") })
+        #expect(editors(in: window).isEmpty)
+        #expect(new.firstResponder !== new && new.firstResponder is NSTextView)
+        // It closes before the window does, and stays as a draft.
+        let composer = mac.composers.composer(in: model)
+        composer.edit("Dear Ben", generation: composer.generation)
+        #expect(new.delegate?.windowShouldClose?(new) == true)
+        #expect(try mac.app.vault?.drafts().count == 1)
+    }
+
+    @Test func aLetterToReadAndItsAnswer() async throws {
+        let window = try await openFirst()
+        defer { window.close() }
+        try first().selectSidebar(.inbox)
+        let id = try #require(mac.app.addWindow(showingLetter: hello.entry.id, from: first()))
+        let (reading, model) = try await show(id, from: window)
+        defer { reading.close() }
+        for _ in 0..<5 { try await reading.settle() }
+        let text = try #require(editors(in: reading).first)
+        #expect(text.string == "Hello\n\nText" && !text.isEditable && reading.firstResponder === text)
+
+        let answer = try #require(mac.composers.startInNewWindow(.reply(hello.entry), from: model))
+        let (writing, other) = try await show(answer, from: reading)
+        defer { writing.close() }
+        for _ in 0..<5 { try await writing.settle() }
+        let editor = try #require(writing.firstResponder as? MarkdownTextView)
+        #expect(editor.isEditable && editor.string.hasPrefix("Re: Hello"))
+        // The letter can be read next to it.
+        #expect(editors(in: reading).count == 1 && model.isLetterOpen)
+        editor.insertText("Dear Ben", replacementRange: NSRange(location: (editor.string as NSString).length, length: 0))
+        let composer = mac.composers.composer(in: other)
+        #expect(composer.text.hasSuffix("Dear Ben"))
+
+        // Its window has nothing else to show.
+        #expect(writing.isVisible)
+        composer.leave()
+        try await mac.wait { !writing.isVisible }
+        #expect(reading.isVisible && window.isVisible)
+        #expect(try mac.app.vault?.drafts().count == 1)
+    }
+
+    /// The app quits after its last window, and the letter may still be on its way.
+    @Test func theLastWindowStaysAfterItsLetter() async throws {
+        let window = try await openFirst()
+        defer { window.close() }
+        let id = try #require(mac.composers.startInNewWindow(.blank, from: first()))
+        let (writing, model) = try await show(id, from: window)
+        defer { writing.close() }
+        window.orderOut(nil)
+        NotificationCenter.default.post(name: NSWindow.willCloseNotification, object: window)
+        mac.composers.composer(in: model).leave()
+        for _ in 0..<5 { try await writing.settle() }
+        #expect(writing.isVisible && !model.isWritingLetter && !model.isDone)
     }
 
     @Test func questionsAboutLettersAreAskedOnce() async throws {

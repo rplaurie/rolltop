@@ -32,7 +32,7 @@ import Testing
 
     @Test func nothingIsOpen() {
         #expect(text() == nil)
-        #expect(!PrintableText.isAvailable(in: nil, composer: mac.composer))
+        #expect(!PrintableText.isAvailable(in: nil))
         notes.selectSidebar(.inbox)
         #expect(text() == nil)
     }

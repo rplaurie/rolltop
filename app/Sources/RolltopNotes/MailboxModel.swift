@@ -95,7 +95,8 @@ public final class MailboxModel {
             closeLetter()
             guard shown != oldValue else { return }
             selection = nil
-            showRows()
+            // This shows them, too.
+            if shown == .drafts, shared.areDraftsOutdated { reloadDrafts() } else { showRows() }
         }
     }
     /// The rows of the shown list, newest first.
@@ -160,6 +161,10 @@ public final class MailboxModel {
 
     /// Reads the drafts again, after the user has changed one.
     func reloadDrafts() { reload(VaultChanges(drafts: true)) }
+
+    /// The user has changed a draft in the letter that covers this list. It is read again once a list of
+    /// drafts shows.
+    func draftDidChange() { shared.areDraftsOutdated = true }
 
     /// Shows what has changed in the letters that haven't been sent.
     func reloadWaiting() {

@@ -9,7 +9,7 @@ import SwiftUI
 @Observable
 final class Printer {
     @ObservationIgnored private let app: AppModel
-    @ObservationIgnored private let composer: LetterComposer
+    @ObservationIgnored private let composers: LetterComposers
     @ObservationIgnored private let account: AccountModel
     @ObservationIgnored private let appearance: AppearanceSettings
     @ObservationIgnored private let settings: PrintSettings
@@ -25,9 +25,9 @@ final class Printer {
     @ObservationIgnored private(set) var window: NotesModel.ID?
     @ObservationIgnored private let panel: PrintPanelSheet
 
-    init(app: AppModel, composer: LetterComposer, account: AccountModel, appearance: AppearanceSettings, settings: PrintSettings = PrintSettings()) {
+    init(app: AppModel, composers: LetterComposers, account: AccountModel, appearance: AppearanceSettings, settings: PrintSettings = PrintSettings()) {
         self.app = app
-        self.composer = composer
+        self.composers = composers
         self.account = account
         self.appearance = appearance
         self.settings = settings
@@ -36,12 +36,12 @@ final class Printer {
         run = panel.run
     }
 
-    var canPrint: Bool { !isPrinting && PrintableText.isAvailable(in: app.frontNotes, composer: composer) }
+    var canPrint: Bool { !isPrinting && PrintableText.isAvailable(in: app.frontNotes) }
 
     /// Makes the pages of what is open now, off the main thread, and then shows the print panel.
     func print() async {
         guard canPrint, let notes = app.frontNotes,
-              let text = PrintableText(openIn: notes, composer: composer, ownName: account.signedInName)
+              let text = PrintableText(openIn: notes, composer: composers.composer(in: notes), ownName: account.signedInName)
         else { return }
         isPrinting = true
         window = notes.id

@@ -37,17 +37,13 @@ public final class AppModel {
     @ObservationIgnored private(set) var changeCount = 0
     /// Goes up each time the user locks the notes. Windows that show something then close.
     public private(set) var lockCount = 0
-    /// The `NotesModel.leaveLetter` of the notes, also of those that open after a move to
-    /// another key: the letter stays meanwhile.
-    @ObservationIgnored var leaveLetter: (() -> Bool)? {
-        didSet { notes?.leaveLetter = leaveLetter }
-    }
-    /// The same for `NotesModel.takeInDraft`.
-    @ObservationIgnored var takeInDraft: () -> Void = {} {
-        didSet { notes?.takeInDraft = takeInDraft }
-    }
-    /// Called when the user has locked the notes. `AccountEvents` sets this and the next one.
+    /// The letters that are being written, by window, with nil for the first one. They stay while the
+    /// notes move to another key.
+    @ObservationIgnored private var letters: [NotesModel.ID?: LetterLink] = [:]
+    /// Called when the user has locked the notes. `AccountEvents` sets this and the next two.
     @ObservationIgnored var onLock: () -> Void = {}
+    /// Called when a window has closed, while its notes are still there.
+    @ObservationIgnored var onWindowClose: (NotesModel) -> Void = { _ in }
     /// Called when the vault has opened, also if it was open before.
     @ObservationIgnored var onOpen: () -> Void = {}
     /// What the notes and letters are read from. Tests put made-up letters in between.
@@ -110,8 +106,32 @@ public final class AppModel {
         return new.id
     }
 
+    /// The same for a letter of the Inbox or Sent.
+    public func addWindow(showingLetter letter: UUID, from window: NotesModel) -> UUID? {
+        guard notes?.store === window.store, let box = window.mailbox.shown,
+              let new = NotesModel(showingLetter: letter, in: box, beside: window)
+        else { return nil }
+        otherWindows[new.id] = new
+        return new.id
+    }
+
+    /// Makes the notes for a window in which the user writes a letter, and which closes with it.
+    func addWindow(forLetterFrom window: NotesModel) -> NotesModel? {
+        guard notes?.store === window.store else { return nil }
+        let new = NotesModel(forLetterBeside: window)
+        otherWindows[new.id] = new
+        return new
+    }
+
+    /// Tells a window that the user is writing a letter in it, or with nil that they no longer are.
+    func setLetter(_ letter: LetterLink?, inWindow id: NotesModel.ID?) {
+        letters[id] = letter
+        if let window = id == nil ? notes : id.flatMap(notes(inWindow:)) { window.setLetter(letter) }
+    }
+
     /// Call this when a window has closed. The first one keeps its notes.
     public func windowDidClose(_ window: NotesModel) {
+        onWindowClose(window)
         window.windowDidClose()
         if otherWindows[window.id] != nil { otherWindows[window.id] = nil }
     }
@@ -126,14 +146,37 @@ public final class AppModel {
         allWindows.filter { !$0.save() }.first
     }
 
-    /// Opens the notes of the other windows again, after the vault has. A window whose note is
-    /// gone closes.
-    private func reopen(_ windows: [(id: UUID, note: UUID?)]) {
+    /// What a window shows, to open it again.
+    private struct OpenWindow {
+        let id: NotesModel.ID
+        let note: UUID?
+        let letter: (id: UUID, box: MailboxModel.Box)?
+        let closesWithLetter: Bool
+
+        @MainActor
+        init(_ window: NotesModel) {
+            (id, note, closesWithLetter) = (window.id, window.openNoteID, window.closesWithLetter)
+            letter = window.mailbox.openLetter.flatMap { open in window.mailbox.shown.map { (open.row.id, $0) } }
+        }
+    }
+
+    /// Opens the notes of the other windows again, after the vault has. A window whose note or letter is
+    /// gone closes, unless the user is writing a letter in it.
+    private func reopen(_ windows: [OpenWindow]) {
         otherWindows = [:]
         guard let notes else { return }
         for window in windows {
-            guard let note = window.note, notes.title(of: note) != nil else { continue }
-            otherWindows[window.id] = NotesModel(showing: note, beside: notes, id: window.id)
+            var new: NotesModel?
+            if let note = window.note, notes.title(of: note) != nil {
+                new = NotesModel(showing: note, beside: notes, id: window.id)
+            } else if let letter = window.letter {
+                new = NotesModel(showingLetter: letter.id, in: letter.box, beside: notes, id: window.id)
+            }
+            if new == nil, letters[window.id] != nil {
+                new = NotesModel(forLetterBeside: notes, id: window.id, closesWithLetter: window.closesWithLetter)
+            }
+            new?.setLetter(letters[window.id])
+            otherWindows[window.id] = new
         }
     }
 
@@ -188,8 +231,7 @@ public final class AppModel {
         vault = opened.vault
         lock = opened.lock
         let notes = NotesModel(vault: contents(opened.vault))
-        notes.leaveLetter = leaveLetter
-        notes.takeInDraft = takeInDraft
+        notes.setLetter(letters[nil])
         state = .ready(notes)
         lockedKey = nil
         lockMayHaveChanged()
@@ -245,7 +287,7 @@ public final class AppModel {
             guard notes.closeVault() else { throw .unsavedNote }
         }
         let openNote = notes?.openNoteID
-        let windows = allWindows.filter { !$0.isFirst }.map { (id: $0.id, note: $0.openNoteID) }
+        let windows = allWindows.filter { !$0.isFirst }.map(OpenWindow.init)
         let oldLock = lock
         // The lock screen stays until the notes open.
         if lockedName == nil { state = .opening }

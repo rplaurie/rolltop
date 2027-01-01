@@ -11,6 +11,24 @@ public enum SidebarItem: Hashable, Sendable {
     case inbox
     case drafts
     case sent
+
+    /// Nil for notes.
+    var mailbox: MailboxModel.Box? {
+        switch self {
+        case .inbox: .inbox
+        case .drafts: .drafts
+        case .sent: .sent
+        case .allNotes, .recentNotes, .folder: nil
+        }
+    }
+
+    init(_ mailbox: MailboxModel.Box) {
+        self = switch mailbox {
+        case .inbox: .inbox
+        case .drafts: .drafts
+        case .sent: .sent
+        }
+    }
 }
 
 /// The parts of the window that can have the keyboard focus.
@@ -43,7 +61,8 @@ public struct PendingDeletion: Equatable {
 }
 
 /// The state of one window: its sidebar, its note list and its open note. The main pane shows
-/// the open note, or the note list if there is none. `NotesStore` has what all windows share.
+/// the open note, or the note list if there is none. `NotesStore` has what all windows share, and
+/// `LetterComposers` has the letter that the user is writing in each.
 ///
 /// The open note autosaves shortly after typing stops. Everything that leaves it
 /// saves it first, and stays put if that fails, so its text is never dropped
@@ -71,8 +90,7 @@ public final class NotesModel: Identifiable {
     // MARK: The window
 
     public let id: UUID
-    /// Whether this is the first window, which is also where the user writes letters. It can be
-    /// closed while others are open, and keeps its state then.
+    /// Whether this is the first window. It can be closed while others are open, and keeps its state then.
     public let isFirst: Bool
     /// What macOS calls the window in its menus. Nothing of a note, because macOS can keep it.
     public let windowTitle: String
@@ -91,12 +109,7 @@ public final class NotesModel: Identifiable {
     public private(set) var sidebarSelection: SidebarItem = .allNotes {
         didSet {
             sidebarHighlight = sidebarSelection
-            mailbox.shown = switch sidebarSelection {
-            case .inbox: .inbox
-            case .drafts: .drafts
-            case .sent: .sent
-            default: nil
-            }
+            mailbox.shown = sidebarSelection.mailbox
         }
     }
     /// The sidebar's highlighted row. Differs from `sidebarSelection` only for a
@@ -249,13 +262,12 @@ public final class NotesModel: Identifiable {
         join()
     }
 
-    /// The notes of another window, with `note` open and the sidebar closed. Behind the note is
-    /// the list that `other` shows. Nil if the note is open already, in the window that comes to the
-    /// front then, or if it can't be read, and `other` then says why.
-    init?(showing note: UUID, beside other: NotesModel, id: UUID = UUID()) {
-        if other.store.bringForward(note) { return nil }
+    /// The notes of another window, with `list` and the sidebar closed. The caller puts something above
+    /// the list, and calls `join`.
+    private init(beside other: NotesModel, id: UUID, list: SidebarItem, closesWithLetter: Bool = false) {
         self.id = id
         isFirst = false
+        self.closesWithLetter = closesWithLetter
         store = other.store
         let taken = Set(store.windows.map(\.windowTitle))
         windowTitle = (2...).lazy.map { "Rolltop \($0)" }.first { !taken.contains($0) }!
@@ -265,21 +277,48 @@ public final class NotesModel: Identifiable {
         sidebar = SidebarState(defaults: store.defaults, isShown: false)
         mailbox = MailboxModel(store.letters)
         folders = store.tree.folders
+        (sidebarSelection, sidebarHighlight) = (list, list)
+        mailbox.shown = list.mailbox
+        // Something covers it, and sorting all notes would hold up the window.
+        isCoveredListOld = true
+    }
+
+    /// The notes of another window, with `note` open. Behind the note is the list that `other` shows.
+    /// Nil if the note is open already, in the window that comes to the front then, or if it can't be
+    /// read, and `other` then says why.
+    convenience init?(showing note: UUID, beside other: NotesModel, id: UUID = UUID()) {
+        if other.store.bringForward(note) { return nil }
+        // The user can have found the note from a mailbox.
+        self.init(beside: other, id: id, list: other.isMailboxSelected ? .allNotes : other.sidebarSelection)
         do {
-            let body = try store.vault.note(id: note).body
+            let body = try vault.note(id: note).body
             (openNoteID, text, savedText, listSelection) = (note, body, body, note)
         } catch {
             other.errorMessage = Self.describe(error)
             other.refresh()
             return nil
         }
-        switch other.sidebarSelection {
-        case .allNotes, .recentNotes, .folder: (sidebarSelection, sidebarHighlight) = (other.sidebarSelection, other.sidebarSelection)
-        // The user has found the note from there.
-        case .inbox, .drafts, .sent: break
+        join()
+    }
+
+    /// The same with a letter of the Inbox or Sent open, and the list that has it behind it. Nil also if
+    /// the letter is gone.
+    convenience init?(showingLetter letter: UUID, in box: MailboxModel.Box, beside other: NotesModel, id: UUID = UUID()) {
+        if other.store.bringForward(letter: letter) { return nil }
+        self.init(beside: other, id: id, list: SidebarItem(box))
+        // Opening it marks it as read, which the other windows have to hear.
+        join()
+        mailbox.open(letter)
+        if mailbox.openLetter == nil {
+            if let message = mailbox.errorMessage { other.mailbox.errorMessage = message }
+            store.remove(self)
+            return nil
         }
-        // The note covers it, and sorting all notes would hold up the window.
-        isCoveredListOld = true
+    }
+
+    /// The notes of a window in which the user writes a letter. Behind it is the list that `other` shows.
+    convenience init(forLetterBeside other: NotesModel, id: UUID = UUID(), closesWithLetter: Bool = true) {
+        self.init(beside: other, id: id, list: other.sidebarSelection, closesWithLetter: closesWithLetter)
         join()
     }
 
@@ -314,14 +353,19 @@ public final class NotesModel: Identifiable {
         takeInNews()
     }
 
-    /// Brings the window to the front for its open note, also from the Dock or another Space. A letter
-    /// that covers the note leaves, unless it can't be kept.
-    func showOpenNote() {
+    /// Brings the window to the front, also from the Dock or another Space.
+    public func bringToFront() {
         if let window {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         }
         windowDidComeToFront()
+    }
+
+    /// Brings the window to the front for its open note. A letter that covers the note leaves, unless it
+    /// can't be kept.
+    func showOpenNote() {
+        bringToFront()
         if let leaveLetter, !leaveLetter() { return }
         editor?.focus()
     }
@@ -395,6 +439,8 @@ public final class NotesModel: Identifiable {
 
     public var isSearching: Bool { !searchText.allSatisfy(\.isWhitespace) }
 
+    private var isMailboxSelected: Bool { sidebarSelection.mailbox != nil }
+
     /// Whether the main pane belongs to the Inbox, Drafts or Sent. An open note is above it.
     public var isMailboxShown: Bool { mailbox.shown != nil && !isSearching }
 
@@ -406,9 +452,26 @@ public final class NotesModel: Identifiable {
     public internal(set) var leaveLetter: (() -> Bool)? {
         didSet { uncoverList() }
     }
-    /// Only the first window has one. Set along with it. Shows what a sync has changed in the letter's draft.
+    /// Set along with it. Shows what a sync has changed in the letter's draft.
     @ObservationIgnored var takeInDraft: () -> Void = {}
     public var isWritingLetter: Bool { leaveLetter != nil }
+
+    func setLetter(_ letter: LetterLink?) {
+        takeInDraft = letter?.takeInDraft ?? {}
+        leaveLetter = letter?.leave
+    }
+
+    /// Whether the window was opened only for a letter that the user writes. Not any more once they
+    /// have gone to something else in it.
+    private(set) var closesWithLetter = false
+    /// Whether the window has nothing left to show, and should close. Not before the user has read what
+    /// went wrong.
+    public var isDone: Bool { closesWithLetter && !isWritingLetter && errorMessage == nil && mailbox.errorMessage == nil }
+
+    /// Keeps the window after its letter, because it is the only one: without any, the app would quit.
+    public func stayOpen() {
+        if closesWithLetter { closesWithLetter = false }
+    }
     /// Whether the open note is what the main pane shows.
     public var isNoteShown: Bool { openNoteID != nil && !isWritingLetter }
     /// Whether an open note or a new letter is above the list.
@@ -470,6 +533,11 @@ public final class NotesModel: Identifiable {
     public func openNote(_ id: UUID) {
         guard !store.bringForward(id), canLeaveNote() else { return }
         show(id)
+    }
+
+    /// Opens a letter of the shown mailbox, unless another window shows it.
+    public func openLetter(_ id: UUID) {
+        if !store.bringForward(letter: id) { mailbox.open(id) }
     }
 
     /// Saves the open note and returns to the list. Refused if it can't be saved.
@@ -658,6 +726,7 @@ public final class NotesModel: Identifiable {
 
     private func canLeaveNote() -> Bool {
         if let leaveLetter, !leaveLetter() { return false }
+        stayOpen()
         editor?.finishComposing()
         if save() { return true }
         isLeavingBlocked = true
@@ -736,6 +805,7 @@ public final class NotesModel: Identifiable {
 
     /// The user has changed a draft. Another window can show the drafts meanwhile.
     func draftDidChange() {
+        mailbox.draftDidChange()
         if store.others(than: self).contains(where: { $0.mailbox.shown == .drafts }) { mailbox.reloadDrafts() }
         onChange()
     }

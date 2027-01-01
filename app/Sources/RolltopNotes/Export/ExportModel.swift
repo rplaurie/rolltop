@@ -19,13 +19,13 @@ public final class ExportModel {
     public private(set) var state = State.idle
 
     @ObservationIgnored private let app: AppModel
-    @ObservationIgnored private let composer: LetterComposer
+    @ObservationIgnored private let composers: LetterComposers
     @ObservationIgnored private var task: Task<ExportSummary, any Error>?
     @ObservationIgnored private var partial: PartialFile?
 
-    public init(app: AppModel, composer: LetterComposer) {
+    public init(app: AppModel, composers: LetterComposers) {
         self.app = app
-        self.composer = composer
+        self.composers = composers
     }
 
     public var isLocked: Bool { app.lockedName != nil }
@@ -48,8 +48,8 @@ public final class ExportModel {
             state = .failed("Your open note couldn’t be saved, so nothing was exported. \(unsaved.saveFailure ?? "")")
             return
         }
-        guard composer.save() else {
-            state = .failed("Your letter couldn’t be kept as a draft, so nothing was exported. \(composer.saveFailure ?? "")")
+        if let unsaved = composers.save() {
+            state = .failed("Your letter couldn’t be kept as a draft, so nothing was exported. \(unsaved.saveFailure ?? "")")
             return
         }
         state = .exporting(done: 0, total: 0)

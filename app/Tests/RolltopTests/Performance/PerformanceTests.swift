@@ -206,7 +206,7 @@ struct PerformanceTests {
         let app = try await TestApp(hasAccount: true)
         defer { app.close() }
         let mac = try #require(app.mac)
-        let export = ExportModel(app: mac.app, composer: mac.composer)
+        let export = ExportModel(app: mac.app, composers: mac.composers)
         var window: NSWindow?
         // It takes about 54 ms, and the goal is 50. macOS's tab bar causes 24 of them. The
         // Account tab isn't part of it: SwiftUI makes it when it's chosen.
@@ -311,6 +311,41 @@ struct PerformanceTests {
             mailbox.requestDeletion(of: mailbox.rows[$0 * 10])
             mailbox.confirmDeletion()
         }
+    }
+
+    @Test func lettersInNewWindows() async throws {
+        let app = try await TestApp(hasAccount: true, mail: Self.manyLetters())
+        defer { app.close() }
+        let model = app.model
+        model.selectSidebar(.inbox)
+        let unread = model.mailbox.rows.filter(\.isUnread).map(\.id)
+        var windows: [KeyWindow] = []
+        try await app.measure("open a letter in a new window", limit: 80, lasting: .milliseconds(300), before: { _ in
+            windows.popLast().map(app.closeWindow)
+        }) { windows.append(try app.openWindow(#require(NotesModel(showingLetter: unread[$0 * 100], in: .inbox, beside: model)))) }
+        windows.popLast().map(app.closeWindow)
+    }
+
+    @Test func writingALetterInANewWindow() async throws {
+        let app = try await TestApp(hasAccount: true)
+        defer { app.close() }
+        let composers = try #require(app.mac?.composers), model = app.model
+        var open: (window: KeyWindow, model: NotesModel)?
+        func close() {
+            guard let last = open else { return }
+            app.closeWindow(last.window)
+            app.mac?.app.windowDidClose(last.model)
+            open = nil
+        }
+        func write() throws {
+            let id = try #require(composers.startInNewWindow(.blank, from: model))
+            let new = try #require(app.mac?.app.notes(inWindow: id))
+            open = (try app.openWindow(new), new)
+        }
+        try await app.measure("start a letter in a new window", limit: 80, lasting: .milliseconds(300), before: { _ in close() }) { _ in
+            try write()
+        }
+        close()
     }
 
     /// The sidebar's popover reads this on the main thread when it opens, and then in the background.
@@ -700,6 +735,7 @@ private final class TestApp {
     let vault: Vault
     let model: NotesModel
     let settings: AppearanceSettings
+    let letters: LetterParts?
     /// Has the account and the letters, if they were asked for.
     let mac: TestMac?
     /// Has the letters, if some were given.
@@ -724,7 +760,7 @@ private final class TestApp {
             })
             mac.store.session = session("token")
             if usesRealOutbox { mac.makeLetters = { vault, _ in try? OfflineLetters(vault: vault) } }
-            letters = LetterParts(letters: mac.letters, composer: mac.composer, account: mac.flow)
+            letters = LetterParts(letters: mac.letters, composers: mac.composers, account: mac.flow)
             try await mac.flow.account.restore()
             try await mac.wait { mac.letters.isIdle }
             vault = try #require(mac.app.vault)
@@ -744,6 +780,7 @@ private final class TestApp {
             (mac, madeUp) = (nil, nil)
         }
         settings = AppearanceSettings(defaults: defaults, setAppearance: { _ in })
+        self.letters = letters
         window = try await KeyWindow.open(
             MainWindow(model: model, settings: settings, focusMode: FocusMode(), letters: letters), width: 1100, height: 720
         )
@@ -766,9 +803,12 @@ private final class TestApp {
 
     /// Opens a note as "Open in New Window" does, apart from what SwiftUI does for its scene.
     func openWindow(showing note: UUID) throws -> KeyWindow {
-        let new = try #require(NotesModel(showing: note, beside: model))
+        try openWindow(#require(NotesModel(showing: note, beside: model)))
+    }
+
+    func openWindow(_ new: NotesModel) throws -> KeyWindow {
         front = window.openAnother(
-            MainWindow(model: new, settings: settings, focusMode: new.focusMode).background(WindowLink(notes: new) { $0.windowDidClose() }),
+            MainWindow(model: new, settings: settings, focusMode: new.focusMode, letters: letters).background(WindowLink(notes: new) { $0.windowDidClose() }),
             width: 890, height: 720
         )
         frontModel = new

@@ -17,18 +17,18 @@ public struct PrintableText: Equatable, Sendable {
 
     /// Whether there is something to print. Doesn't read the text, which changes with every key.
     @MainActor
-    public static func isAvailable(in notes: NotesModel?, composer: LetterComposer) -> Bool {
+    public static func isAvailable(in notes: NotesModel?) -> Bool {
         guard let notes else { return false }
         return notes.isWritingLetter || notes.openNoteID != nil || notes.isLetterOpen
     }
 
-    /// Nil if nothing is open. `ownName` is that of the signed-in user.
+    /// Nil if nothing is open. `composer` is the one of the same window. `ownName` is that of the signed-in user.
     @MainActor
     public init?(
         openIn notes: NotesModel?, composer: LetterComposer, ownName: String?,
         date: (Date) -> String = { $0.formatted(date: .long, time: .shortened) }
     ) {
-        guard Self.isAvailable(in: notes, composer: composer), let notes else { return nil }
+        guard Self.isAvailable(in: notes), let notes else { return nil }
         if notes.isWritingLetter {
             let name = composer.recipient == .person && composer.recipientName.isEmpty ? nil : composer.recipientName
             let facts = LetterFacts.facts(unsentTo: name, ownName: ownName, writtenAt: nil, mayBeSent: false, date: date)

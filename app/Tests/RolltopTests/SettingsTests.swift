@@ -109,7 +109,7 @@ import Testing
 
     /// The window takes the size of the open tab.
     @Test func theTabsFitWithEveryTextSizeAndFont() async throws {
-        let export = ExportModel(app: mac.app, composer: mac.composer)
+        let export = ExportModel(app: mac.app, composers: mac.composers)
         let tabs = (
             formatting: NSHostingView(rootView: FormattingSettings(settings: settings).settingsTab()),
             account: NSHostingView(rootView: AccountTab(account: mac.flow, export: export).settingsTab())
@@ -132,7 +132,7 @@ import Testing
     }
 
     private var accountTab: some View {
-        AccountTab(account: mac.flow, export: ExportModel(app: mac.app, composer: mac.composer)).settingsTab()
+        AccountTab(account: mac.flow, export: ExportModel(app: mac.app, composers: mac.composers)).settingsTab()
     }
 
     private var height: CGFloat { NSHostingView(rootView: accountTab).fittingSize.height }
@@ -171,7 +171,7 @@ import Testing
     @Test func openingSettingsAsksNothingYet() async throws {
         mac.store.session = session("token")
         await mac.flow.restore()
-        let view = SettingsView(settings: settings, account: mac.flow, export: ExportModel(app: mac.app, composer: mac.composer))
+        let view = SettingsView(settings: settings, account: mac.flow, export: ExportModel(app: mac.app, composers: mac.composers))
         let window = try await KeyWindow.open(view, width: 460, height: 300)
         defer { window.close() }
         try await window.settle()

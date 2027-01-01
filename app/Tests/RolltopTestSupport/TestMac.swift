@@ -35,17 +35,19 @@ final class TestMac {
             app: app, account: flow.account, make: makeLetters,
             scheduler: scheduler, defaults: settings.defaults, jitter: jitter, now: now
         )
-        let composer = LetterComposer(app: app, letters: letters, scheduler: scheduler)
+        let composers = LetterComposers(app: app, letters: letters, scheduler: scheduler)
         let sync = SyncModel(
             app: app, account: flow.account, client: clientInUse, connect: connect, scheduler: scheduler, jitter: jitter
         )
         flow.letters = letters
-        AccountEvents.connect(app: app, account: flow.account, sync: sync, letters: letters, composer: composer)
-        return (sync: sync, letters: letters, composer: composer)
+        AccountEvents.connect(app: app, account: flow.account, sync: sync, letters: letters, composers: composers)
+        return (sync: sync, letters: letters, composers: composers)
     }()
     var sync: SyncModel { models.sync }
     var letters: LettersModel { models.letters }
-    var composer: LetterComposer { models.composer }
+    var composers: LetterComposers { models.composers }
+    /// The first window's.
+    var composer: LetterComposer { composers.first }
     private let clientInUse: any AccountClientProtocol
     private let wrapper: any PasswordWrapper
 

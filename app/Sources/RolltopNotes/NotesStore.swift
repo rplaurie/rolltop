@@ -57,6 +57,14 @@ final class NotesStore {
         return true
     }
 
+    /// The same for a letter that can be read in another window. It can be in two at once, when a
+    /// letter that the user writes covers it in one of them: they may want to look at it meanwhile.
+    func bringForward(letter: UUID) -> Bool {
+        let window = windows.first { $0.isOnScreen && $0.isLetterOpen && $0.mailbox.openLetter?.row.id == letter }
+        window?.bringToFront()
+        return window != nil
+    }
+
     /// Forgets a window that closes. The first one stays, because it can open again.
     func remove(_ model: NotesModel) {
         members.removeAll { $0.model == nil || $0.model === model && !model.isFirst }

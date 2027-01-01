@@ -4,8 +4,7 @@ import RolltopNotes
 import SwiftUI
 
 /// The two panes: navigation, and the main pane with the note list or the open
-/// note, or the letter that the user is writing. Every window with notes shows this. Letters are
-/// written only in the first one.
+/// note, or the letter that the user is writing. Every window with notes shows this.
 struct MainWindow: View {
     @Bindable var model: NotesModel
     let settings: AppearanceSettings
@@ -28,7 +27,9 @@ struct MainWindow: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.openWindow) private var openWindow
 
-    private var letterActions: LetterActions? { letters.map { LetterActions(parts: $0, openWindow: openWindow) } }
+    private var letterActions: LetterActions? { letters.map { LetterActions(parts: $0, window: model, openWindow: openWindow) } }
+    /// Has the letter that the user is writing in this window.
+    private var composer: LetterComposer? { letters?.composers.composer(in: model) }
 
     /// How long focus mode takes to start and end.
     private var focusDuration: TimeInterval { reduceMotion ? 0 : 0.3 }
@@ -138,7 +139,10 @@ struct MainWindow: View {
                 DispatchQueue.main.async { focusedPane = .search }
             }
             // Nothing else says so to someone who can't see that the letter has closed.
-            .onChange(of: model.isFirst ? letters?.composer.sentCount : nil) { AccessibilityNotification.Announcement("Sending your letter").post() }
+            // The letter's own window may have closed with it.
+            .onChange(of: composer?.sentCount) {
+                if model.isFirstOnScreen { AccessibilityNotification.Announcement("Sending your letter").post() }
+            }
             .modifier(NotesAlerts(model: model))
             .modifier(MailboxAlerts(window: model.id, mailbox: model.mailbox, letters: letters?.letters, settings: settings))
     }
@@ -172,9 +176,7 @@ struct MainWindow: View {
             .toolbar { sidebarButton }
             .navigationTitle(model.windowTitle)
             .toolbar(removing: .title)
-            .background(WindowCloseGuard {
-                saveBeforeClosing(model) && (!model.isFirst || letters.map { saveBeforeClosing($0.composer) } ?? true)
-            })
+            .background(WindowCloseGuard { saveBeforeClosing(model) && composer.map { saveBeforeClosing($0) } ?? true })
             .toolbarBackground(.hidden, for: .windowToolbar)
             .background(PaneFade(content: PaneContent(model), duration: transitionDuration))
             .focusModeChrome(focusMode, pane: pane, duration: focusDuration)
@@ -245,7 +247,7 @@ struct MainWindow: View {
                 .overlay {
                     if let open = mailbox.openLetter {
                         LetterPane(
-                            open: open, mailbox: mailbox, parts: letters, style: settings.editorStyle, controller: readingController
+                            open: open, model: model, parts: letters, style: settings.editorStyle, controller: readingController
                         )
                     }
                 }
@@ -294,9 +296,9 @@ struct MainWindow: View {
 
     /// The letter that the user is writing, above everything in the main pane.
     @ViewBuilder private var letter: some View {
-        if let letters, model.isWritingLetter, pane.width > 0 {
+        if let letters, let composer, model.isWritingLetter, pane.width > 0, shows(.text) {
             ComposePane(
-                composer: letters.composer, account: letters.account, settings: settings, controller: letterController
+                composer: composer, account: letters.account, settings: settings, controller: letterController
             )
             .frame(width: pane.width)
         }
@@ -391,7 +393,7 @@ struct MainWindow: View {
     @ToolbarContentBuilder
     private var textButtons: some ToolbarContent {
         let hasNote = model.isNoteShown, isWriting = model.isWritingLetter
-        let hasText = hasNote || (isWriting && letters?.composer.canEdit == true)
+        let hasText = hasNote || (isWriting && composer?.canEdit == true)
         let letter = letterInToolbar
         ToolbarItemGroup {
             MarkdownToolbar(controller: isWriting ? letterController : controller).invisible(!hasText)
@@ -452,7 +454,7 @@ struct MainWindow: View {
                 Label(newLetter ? "New Letter" : "New Note", systemImage: "square.and.pencil")
             }
             .help(newLetter ? "Write a new letter (⌥⌘N)" : "New note (⌘N)")
-            .disabled(newLetter && letters?.composer.isSending == true)
+            .disabled(newLetter && composer?.isSending == true)
         }
     }
 }

@@ -18,7 +18,7 @@ import Testing
     init() throws {
         mac = try TestMac()
         directory = try TemporaryDirectory()
-        model = ExportModel(app: mac.app, composer: mac.composer)
+        model = ExportModel(app: mac.app, composers: mac.composers)
     }
 
     private func contents(_ name: String) throws -> String {
@@ -139,7 +139,7 @@ import Testing
         notes.createNote(in: nil)
         vault.updateError = .Storage(message: "disk full")
         try notes.edit(#require(notes.openNoteID), text: "Words")
-        let model = ExportModel(app: mac.app, composer: mac.composer)
+        let model = ExportModel(app: mac.app, composers: mac.composers)
         await model.export(to: file)
         guard case .failed(let message) = model.state else { Issue.record("exported"); return }
         #expect(message.contains("couldn’t be saved, so nothing was exported") && message.contains("disk full"))

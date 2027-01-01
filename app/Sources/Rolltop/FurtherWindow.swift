@@ -3,8 +3,8 @@ import RolltopEditor
 import RolltopNotes
 import SwiftUI
 
-/// What "Open in New Window" opens. It can do all that the first window does, except that letters
-/// are written there. It closes when the notes are locked, and never opens by itself.
+/// What "Open in New Window" and "Reply in New Window" open. It can do all that the first window does.
+/// It closes when the notes are locked, and never opens by itself.
 struct FurtherWindow: View {
     /// The id of the scene. Its value is the id of a window, which says nothing about the note.
     static let sceneID = "notes"
@@ -39,6 +39,12 @@ struct FurtherWindow: View {
             // The lock screen is in the first window. Without any window, the app would quit.
             if app.notes == nil { openWindow(id: RootView.sceneID) }
             dismiss()
+        }
+        // It was only for a letter, which is sent or closed.
+        .onChange(of: notes?.isDone == true) {
+            guard let notes, notes.isDone else { return }
+            // The app would quit without any window, and the letter might still be on its way.
+            if app.allWindows.contains(where: { $0 !== notes && $0.isOnScreen }) { dismiss() } else { notes.stayOpen() }
         }
     }
 }
