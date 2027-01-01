@@ -167,6 +167,57 @@ import Testing
         #expect(mac.client.usageAsked.last == "signed in")
     }
 
+    /// What VoiceOver finds in a view: labels, or the text of what has none.
+    private func spoken(in element: Any) -> [String] {
+        // SwiftUI's elements have these methods, but don't say that they are `NSAccessibilityProtocol`.
+        guard let element = element as? NSObject else { return [] }
+        func ask(_ selector: Selector) -> Any? {
+            element.responds(to: selector) ? element.perform(selector)?.takeUnretainedValue() : nil
+        }
+        let own = [#selector(NSView.accessibilityLabel), #selector(NSView.accessibilityValue)].compactMap { ask($0) as? String }
+        let children = ask(#selector(NSView.accessibilityChildren)) as? [Any] ?? []
+        return own.filter { !$0.isEmpty } + children.flatMap(spoken)
+    }
+
+    @Test func theAccountTabShowsTheAddressWithItsLines() async throws {
+        func signIn(at address: String) async {
+            var session = session("token")
+            session.address = address
+            mac.store.session = session
+            // Else the height changes when the numbers come.
+            mac.client.usage = nil
+            await mac.flow.restore()
+            await mac.flow.usage.refresh()
+        }
+        func size() -> NSSize { NSHostingView(rootView: accountTab).fittingSize }
+
+        await signIn(at: "12 St James’s Square")
+        let oneLine = size()
+        await signIn(at: "12 St James’s Square\nLondon")
+        let line = size().height - oneLine.height
+        #expect(line > 10)
+
+        // As many lines as the core keeps, and the longest address, as one word.
+        await signIn(at: (1...8).map { "Line \($0)" }.joined(separator: "\n"))
+        #expect(size().width == 460 && size().height > oneLine.height + 6 * line * 0.8)
+        await signIn(at: String(repeating: "W", count: 256))
+        #expect(size().width == 460 && size().height > oneLine.height + 3 * line * 0.8)
+
+        await signIn(at: "12 St James’s Square\nLondon")
+        let window = try await KeyWindow.open(accountTab, width: 460, height: 600)
+        defer { window.close() }
+        // SwiftUI makes its elements only once VoiceOver, or something like it, says that it is there.
+        func setVoiceOver(_ isOn: Bool) {
+            NSApplication.shared.perform(NSSelectorFromString("accessibilitySetValue:forAttribute:"), with: isOn as NSNumber, with: "AXEnhancedUserInterface")
+        }
+        setVoiceOver(true)
+        defer { setVoiceOver(false) }
+        try await window.settle()
+        let texts = spoken(in: try #require(window.contentView))
+        #expect(texts.contains("Your address: 12 St James’s Square\nLondon"), "\(texts)")
+        #expect(mac.client.typed.isEmpty)
+    }
+
     /// Settings opens with the other tab, and must not take longer for this one.
     @Test func openingSettingsAsksNothingYet() async throws {
         mac.store.session = session("token")

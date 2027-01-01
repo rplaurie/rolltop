@@ -111,9 +111,15 @@ private struct AccountSettings: View {
             if let name = flow.account.lockedName {
                 Text("The notes of “\(name)” are locked. Unlock them to see and change the account.")
                     .foregroundStyle(Color(nsColor: Palette.secondaryText))
-            } else if let name = flow.account.signedInName {
-                Text("Signed in as “\(name)”")
-                    .lineLimit(2)
+            } else if let name = flow.account.signedInName, let address = flow.account.signedInAddress {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Signed in as “\(name)”")
+                        .lineLimit(2)
+                    // All of it: the core keeps at most eight lines and 256 letters.
+                    Text(verbatim: address)
+                        .foregroundStyle(Color(nsColor: Palette.secondaryText))
+                        .accessibilityLabel("Your address: \(address)")
+                }
                 HStack {
                     Button("Change Password…") { open(.changePassword) }
                     Button("Sign Out…") { open(.signOut) }

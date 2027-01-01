@@ -687,7 +687,7 @@ The theme, font, text size, paragraph spacing, spelling checks and sort order ar
 Settings has two tabs. Changes apply at once, also to open notes and letters.
 
 - **Formatting:** theme, font, text size, paragraph spacing, and whether [spelling](#spelling) is checked. The spacing is a multiple of the text size. It goes between paragraphs and around lists, quotes and code, but not between their rows. "Normal" is the default.
-- **Account:** the account with [how much of it is used](#how-much-is-used), [the lock](#the-lock) with Touch ID, and the [export](#export).
+- **Account:** the name and address of whoever is signed in, with [how much of it is used](#how-much-is-used), [the lock](#the-lock) with Touch ID, and the [export](#export).
 
 [`EditorFont`](app/Sources/RolltopEditor/Appearance/EditorFont.swift) lists the fonts. To add one, put its four files and its licence in a folder in `Resources/Fonts`, and add it there, in `scripts/licences.ts` and [below](#third-party-data).
 

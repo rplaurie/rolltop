@@ -64,6 +64,9 @@ public final class AccountModel {
     /// The name of the signed-in account as the user typed it, or nil.
     public var signedInName: String? { session?.name }
 
+    /// The address of the signed-in account with the lines that the user typed, or nil.
+    public var signedInAddress: String? { session?.address }
+
     /// The name of the account that `.otherAccount` was about.
     public var waitingName: String? { waiting?.signedIn.session.name }
 
