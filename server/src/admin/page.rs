@@ -33,15 +33,16 @@ td { text-align: right; }
 .wide th { width: 6rem; }
 .wide td:last-child { width: 13rem; }
 .numbers th, .numbers td { padding: 0.2rem 0; border-bottom: 1px solid var(--line); }
+.numbers tr > * + * { padding-left: 0.5rem; }
 .numbers thead th { color: var(--secondary-text); }
 .numbers thead th + th { text-align: right; }
 details { margin-top: 0.75rem; }
 summary { cursor: pointer; color: var(--link); }
 @media (max-width: 34rem) {
   .bars th { width: 8.25rem; }
-  .bars td:last-child { width: 5rem; }
+  .bars td:last-child { width: 5.75rem; padding-left: 0.5rem; }
   .wide th { width: 5rem; }
-  .wide td:last-child { width: 11rem; }
+  .wide td:last-child { width: 11rem; padding-left: 0; }
 }
 @media (forced-colors: active) { .bar, .column { fill: CanvasText; } }
 ";
