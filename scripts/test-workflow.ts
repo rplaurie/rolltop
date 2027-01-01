@@ -55,9 +55,8 @@ check("the permissions", workflow.permissions, { contents: "read" });
 check("the jobs with other permissions", named((job) => job.permissions !== undefined), ["test", "release"]);
 check("the permissions of the tests", jobs.test.permissions, { actions: "read", contents: "read" });
 check("the permissions of the release", jobs.release.permissions, { contents: "write" });
-check("the jobs in `signing`", named((job) => job.environment === "signing"), ["sign"]);
 check("the jobs in `release`", named((job) => job.environment === "release"), ["prepare", "feed", "publish"]);
-check("the jobs in an environment", named((job) => job.environment !== undefined), ["sign", "prepare", "feed", "publish"]);
+check("the jobs in an environment", named((job) => job.environment !== undefined), ["prepare", "feed", "publish"]);
 check("the concurrency", workflow.concurrency, {
   group: "${{ github.event_name == 'push' && 'main' || format('pull-request-{0}', github.event.number) }}",
   "cancel-in-progress": "${{ github.event_name == 'pull_request' }}",

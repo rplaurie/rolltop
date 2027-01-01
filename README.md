@@ -427,16 +427,22 @@ bun run publish
 
 #### Signing on GitHub
 
-1. In Settings > Environments, create or open `signing`. Under Deployment branches and tags, select only the branch `main`. Check this before adding any secrets. This environment is separate from `release`.
-2. In Keychain Access, under My Certificates, select only this team's Developer ID Application identity with its private key. Export it as a password-protected .p12 outside the repository. Store its Base64 contents and password separately. For notarization, create a team API key in App Store Connect and save the .p8 outside the repository. Use the key ID and issuer ID from App Store Connect. Run these commands from the linked repository and enter the requested values at the prompts.
+The signing credentials are [secrets of the `rplaurie` organization](https://docs.github.com/en/actions/how-tos/write-workflows/choose-what-workflows-do/use-secrets#creating-secrets-for-an-organization), so its other apps can use them too. Only an owner of the organization can set them.
+
+Unlike the secrets in the `release` environment, they aren't limited to `main`: anyone who can push any branch to a repository with access can use them. Give write access only to people who may sign as this team. Pull requests from forks don't get them.
+
+1. In Keychain Access, under My Certificates, select only this team's Developer ID Application identity with its private key. Export it as a password-protected .p12 outside the repository. For notarization, create a team API key in App Store Connect and save the .p8 outside the repository. Use the key ID and issuer ID from App Store Connect.
+2. Store the Base64 contents of the .p12, its password and the API key as separate secrets. `gh` needs the `admin:org` scope for this, which `gh auth refresh --scopes admin:org` adds. Enter the requested values at the prompts.
 
    ```sh
-   base64 -i /path/to/Rolltop.p12 | gh secret set DEVELOPER_ID_P12 --env signing
-   gh secret set P12_PASSWORD --env signing
-   gh secret set NOTARY_PRIVATE_KEY --env signing < /path/to/AuthKey.p8
-   gh secret set NOTARY_KEY_ID --env signing
-   gh secret set NOTARY_ISSUER --env signing
+   base64 -i /path/to/Rolltop.p12 | gh secret set DEVELOPER_ID_P12 --org rplaurie --visibility all
+   gh secret set P12_PASSWORD --org rplaurie --visibility all
+   gh secret set NOTARY_PRIVATE_KEY --org rplaurie --visibility all < /path/to/AuthKey.p8
+   gh secret set NOTARY_KEY_ID --org rplaurie --visibility all
+   gh secret set NOTARY_ISSUER --org rplaurie --visibility all
    ```
+
+   Without `--visibility`, only private repositories get a secret, and this one is public. To give access to some repositories only, replace `--visibility all` with `--repos rolltop,<other>`. Don't set a secret with the same name in this repository, because GitHub would use that one instead.
 
 3. Keep the originals in secure storage and remove temporary exports. Never put credentials in logs, caches or artifacts. Only the signing step receives these secrets. It imports the identity into a [temporary runner keychain](https://docs.github.com/en/actions/how-tos/deploy/deploy-to-third-party-platforms/sign-xcode-applications), checks the [Apple Developer ID G2 intermediate](https://www.apple.com/certificateauthority/), and removes the keychain and temporary files on exit. A missing secret or failed check stops the release. A retry for an existing tag uses the files already on GitHub.
 
