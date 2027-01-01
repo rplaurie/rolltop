@@ -538,6 +538,48 @@ import Testing
         #expect(mac.mail.written.map(\.recipient) == [.contact(id: Self.people[3].id)])
     }
 
+    @Test func aClickOutsideOrTheXClosesTheAddressBook() async throws {
+        let window = try await openLetterWithContacts()
+        defer { window.close() }
+
+        /// As the app gets it from macOS, so that it goes by the event monitors first.
+        func click(_ point: NSPoint, in clicked: NSWindow) async throws {
+            for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                NSApp.sendEvent(try #require(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: clicked.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1
+                )))
+                try await window.settle()
+            }
+        }
+
+        func openAddressBook() async throws -> NSWindow {
+            let name = try #require(field("Name", in: window))
+            window.makeFirstResponder(name)
+            window.sendEvent(try key("\u{19}", 48, .shift))
+            try await window.settle()
+            try await window.press(.space)
+            try await mac.wait { window.attachedSheet?.firstResponder is PrivateTextView }
+            return try #require(window.attachedSheet)
+        }
+
+        var sheet = try await openAddressBook()
+        // A click in it, on its title, leaves it open.
+        try await click(NSPoint(x: 60, y: sheet.frame.height - 35), in: sheet)
+        #expect(window.attachedSheet === sheet)
+        try await click(NSPoint(x: 5, y: 5), in: window)
+        try await mac.wait { window.attachedSheet == nil }
+
+        sheet = try await openAddressBook()
+        let content = try #require(sheet.contentView)
+        let search = try #require(sheet.firstResponder as? PrivateTextView)
+        // The X is above the end of the search field.
+        let end = search.convert(NSPoint(x: search.bounds.maxX, y: search.bounds.minY), to: nil)
+        try await click(NSPoint(x: end.x, y: (end.y + content.bounds.height) / 2), in: sheet)
+        try await mac.wait { window.attachedSheet == nil }
+        #expect(mac.composer.source == .blank && mac.composer.recipient == .person)
+    }
+
     @Test func aReplyOnlySaysWhomItGoesTo() async throws {
         try await signIn()
         mac.composer.start(.reply(vault.mail[0].entry))

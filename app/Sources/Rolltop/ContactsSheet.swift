@@ -39,9 +39,10 @@ struct ContactsSheet: View {
                     .font(Font(font.font(.bold, size: (size * 1.4).rounded())))
                     .accessibilityAddTraits(.isHeader)
                 Spacer()
-                PaperButton(title: "Cancel", font: font, size: size, isQuiet: true, action: close)
+                PaperButton(title: "Close", systemImage: "xmark", font: font, size: size, isQuiet: true, action: close)
                     .keyboardShortcut(.cancelAction)
-                    // The word ends where the field does.
+                    .help("Close")
+                    // The icon ends where the field does.
                     .padding(.trailing, -size * 0.5)
             }
             searchField.padding(.top, size * 0.6).padding(.bottom, size)
@@ -53,6 +54,7 @@ struct ContactsSheet: View {
         .frame(width: min(size * 30, 640), height: min(size * 38, 720, (NSScreen.main?.visibleFrame.height ?? 800) - 160))
         .foregroundStyle(Color(nsColor: Palette.text))
         .background(Color(nsColor: Palette.paper))
+        .onClickOutsideSheet(perform: close)
     }
 
     /// What is typed here is someone's name or address too, so macOS must not learn it.
