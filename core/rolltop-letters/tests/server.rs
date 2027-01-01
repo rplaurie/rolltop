@@ -120,7 +120,7 @@ impl<'a> Desk<'a> {
                 session.account_id.clone(),
                 identity(name),
                 name.into(),
-                Some(ADDRESS.into()),
+                ADDRESS.into(),
             ),
             server: Flaky {
                 server: SignedInServer { client, session },
@@ -134,7 +134,7 @@ impl<'a> Desk<'a> {
     /// Exchanges letters as after opening the app, so it looks at everything that waits.
     fn exchange_anew(&self, name: &str) -> Report {
         let account = self.server.server.session.account_id.clone();
-        let letters = Letters::new(account, identity(name), name.into(), Some(ADDRESS.into()));
+        let letters = Letters::new(account, identity(name), name.into(), ADDRESS.into());
         let (report, result) = letters.exchange(&self.mac, &self.server, Some(self.key));
         result.unwrap();
         report

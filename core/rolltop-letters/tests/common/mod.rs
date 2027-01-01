@@ -201,8 +201,6 @@ pub struct FakeMail {
     world: RefCell<World>,
     /// Counts down with each request, of any Mac.
     fault: Cell<Option<(u32, Fault)>>,
-    /// The next answer to this request gets lost.
-    lost_answer: Cell<Option<&'static str>>,
     /// Whether a [`Watched`] vault is in use.
     is_vault_held: Cell<bool>,
 }
@@ -224,10 +222,6 @@ impl FakeMail {
     /// Lets `requests` more through, and then something goes wrong with one.
     pub fn fail_after(&self, requests: u32, fault: Fault) {
         self.fault.set(Some((requests, fault)));
-    }
-
-    pub fn lose_answer_to(&self, request: &'static str) {
-        self.lost_answer.set(Some(request));
     }
 
     /// Whether the fault hasn't happened yet. Then it won't.
@@ -273,11 +267,7 @@ impl Session<'_> {
             }));
         }
         let answer = work(&mut world);
-        let is_lost = self.mail.lost_answer.get() == Some(name);
-        if is_lost {
-            self.mail.lost_answer.set(None);
-        }
-        if is_lost || fault == Some(Fault::AnswerLost) {
+        if fault == Some(Fault::AnswerLost) {
             return Err(lost());
         }
         answer
@@ -692,7 +682,7 @@ fn letters(owner: &Person, time: &Time) -> Letters {
         owner.account.clone(),
         owner.identity.clone(),
         owner.name.into(),
-        Some(ADDRESS.into()),
+        ADDRESS.into(),
         move || time.now(),
     )
 }

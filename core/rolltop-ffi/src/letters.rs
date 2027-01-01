@@ -338,10 +338,6 @@ pub enum LettersError {
     #[error("the vault failed: {message}")]
     Vault { message: String },
 
-    /// The session has no address, or another account's. Every letter says its writer's. See
-    /// `session_with_address`.
-    #[error("the user's address isn't known")]
-    NeedsAddress,
     /// Nobody can have the recipient's name or address. It is one of the first three cases of
     /// `AccountError`.
     #[error("{problem}")]
@@ -385,7 +381,6 @@ impl From<core::Error> for LettersError {
             E::Rule(error) => Self::Recipient {
                 problem: error.into(),
             },
-            E::NeedsAddress => Self::NeedsAddress,
             E::ToYourself => Self::ToYourself,
             E::TooLarge => Self::TooLarge,
             E::MayBeSent => Self::MayBeSent,
@@ -587,8 +582,7 @@ impl Letters {
     }
 
     /// Puts a snapshot of a note into the outbox, as Markdown. The next exchange sends it. The
-    /// letter also says the user's name and address. Fails with `NeedsAddress` if the session
-    /// has none.
+    /// letter also says the user's name and address.
     pub fn write(&self, to: LetterRecipient, title: String, body: String) -> Result<Uuid> {
         let to = match to {
             LetterRecipient::Contact { id } => core::To::Contact(id),
@@ -823,7 +817,7 @@ mod tests {
             account_id: account.to_text(),
             identity: identity.to_text(),
             token: SessionToken::from_bytes([2; 32]).to_text(),
-            address: Some(address.into()),
+            address: address.into(),
         };
         let letters = Letters::new(client.clone(), vault.clone(), session.clone()).unwrap();
         let person = |name: &str| LetterRecipient::Person {
@@ -864,13 +858,6 @@ mod tests {
             Some(LettersError::Offline { .. })
         ));
         assert!(letters.macs().unwrap().is_empty());
-
-        // Somebody who signed in with an older version of the app.
-        session.address = None;
-        let old = Letters::new(client.clone(), vault.clone(), session.clone()).unwrap();
-        let error = old.write(person("Ben Jonson"), "Title".into(), "# Text".into());
-        assert_eq!(error, Err(LettersError::NeedsAddress));
-        assert_eq!(old.outbox().unwrap().letters.len(), 1);
 
         letters.retry(id).unwrap();
         letters.discard(id).unwrap();

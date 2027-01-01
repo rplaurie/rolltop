@@ -139,9 +139,6 @@ public final class LettersModel {
 
     public var needsPassword: Bool { hasAccount && problem == .NeedsPassword }
 
-    /// Whether the user has to say their own address before they can write: see `setAddress`.
-    public var needsAddress: Bool { account.needsAddress }
-
     /// How many letters haven't been read. The one place for this number.
     public var unreadCount: Int { app.notes?.mailbox.unreadCount ?? 0 }
 
@@ -291,16 +288,6 @@ public final class LettersModel {
             try await current.letters.turnOn(password: password)
         } catch {
             throw error as? LettersError ?? .UnexpectedAnswer
-        }
-    }
-
-    /// Keeps the user's own address, which all their letters have. Returns whether it is the
-    /// account's. Needs no connection.
-    func setAddress(_ address: String) async throws(LettersError) -> Bool {
-        do {
-            return try await account.setAddress(address)
-        } catch {
-            throw account.session == nil ? .SignedOut : .Stopped
         }
     }
 

@@ -106,8 +106,7 @@ struct SavedAccount: Codable {
     var accountId: String
     var identity: String
     var token: String
-    /// Missing if the user signed in with a version of Rolltop that didn't keep it.
-    var address: String?
+    var address: String
 
     static func data(_ session: AccountSession) throws -> Data {
         try JSONEncoder().encode(SavedAccount(
@@ -141,7 +140,8 @@ struct SavedAccount: Codable {
         (try? openSession(vaultKey: vaultKey, sealed: sealed)).flatMap(session)
     }
 
-    /// Nil if the data isn't an account. The user then has to sign in again.
+    /// Nil if the data isn't an account, or is from before Rolltop kept the address. The user then
+    /// has to sign in again.
     static func session(_ data: Data) -> AccountSession? {
         guard let saved = try? JSONDecoder().decode(SavedAccount.self, from: data) else { return nil }
         return AccountSession(

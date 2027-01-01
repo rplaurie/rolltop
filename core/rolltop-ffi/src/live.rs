@@ -88,7 +88,7 @@ mod tests {
             account_id: "id".into(),
             identity: "identity".into(),
             token: "A".repeat(43),
-            address: None,
+            address: "address".into(),
         };
         let live = LiveConnection::new(client.clone(), session.clone()).unwrap();
         let waiting = live.clone();

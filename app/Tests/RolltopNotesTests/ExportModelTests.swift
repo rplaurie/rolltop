@@ -78,9 +78,9 @@ import Testing
     @Test func unsentLettersOfAnAccountThatWasSignedOut() async throws {
         let vault = try #require(mac.app.vault)
         let bytes = String(repeating: "A", count: 43)
-        var session = sessionWithoutAddress(bytes)
-        session.accountId = String(bytes.prefix(22))
-        session.address = "12 Shady Lane, London"
+        let session = AccountSession(
+            name: "Ada", accountId: String(bytes.prefix(22)), identity: bytes, token: bytes, address: "12 Shady Lane, London"
+        )
         // Writing doesn't use the network.
         let letters = try Letters(client: AccountClient(), vault: vault, session: session)
         _ = try letters.write(to: .person(name: "Benjamin", address: "12 St James’s Square"), title: "Hello", body: "# Hello\n\nBen")
@@ -96,9 +96,10 @@ import Testing
     @Test func noKeysOrAccounts() async throws {
         let password = "a long password"
         try await mac.flow.account.signIn(name: "Ada", address: "address", password: password)
-        var session = sessionWithoutAddress(String(repeating: "D", count: 42) + "A")
-        session.accountId = String(repeating: "B", count: 21) + "A"
-        session.address = "12 Shady Lane, London"
+        let session = AccountSession(
+            name: "Ada", accountId: String(repeating: "B", count: 21) + "A", identity: String(repeating: "C", count: 42) + "A",
+            token: String(repeating: "D", count: 42) + "A", address: "12 Shady Lane, London"
+        )
         let answered = String(repeating: "E", count: 21) + "A"
         let vault = try #require(mac.app.vault)
         let letters = try Letters(client: AccountClient(), vault: vault, session: session)

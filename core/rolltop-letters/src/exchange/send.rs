@@ -62,7 +62,7 @@ impl<V: SharedVault, S: Server> Run<'_, V, S> {
 
     fn send(&mut self, id: &LetterId) -> Result<()> {
         for _ in 0..MAX_ROUNDS {
-            let address = self.letters.address.as_deref();
+            let address = &self.letters.address;
             let entry = self.with(|vault| outbox::load_to_send(vault, self.me(), id, address))?;
             let Some(entry) = entry else {
                 return Ok(());

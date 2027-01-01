@@ -10,7 +10,7 @@ use std::thread;
 use futures_channel::oneshot;
 use rolltop_client as core;
 use rolltop_crypto::{AccountMasterKey, RecoveryKey, RecoveryKeyError};
-use rolltop_letters::{is_identity_of, tidy_address};
+use rolltop_letters::tidy_address;
 use rolltop_wire::account::{AccountId, Session, SessionToken};
 use rolltop_wire::{Address, ApiError, Field as AccountField, Identity, Name, RuleError};
 use zeroize::Zeroizing;
@@ -181,29 +181,9 @@ pub struct AccountSession {
     /// What the server knows the name and address by.
     pub identity: String,
     pub token: String,
-    /// The user's address, for their letters: see `session_with_address`. Nil if they signed in
-    /// with a version of the app that didn't keep it. Only those they write to ever get it.
-    #[uniffi(default = None)]
-    pub address: Option<String>,
+    /// The user's address, for their letters. Only those they write to ever get it.
+    pub address: String,
 }
-
-/// Adds the address that the user has typed to a session without one. Nil if it isn't the
-/// account's. It asks no server, and is fast.
-#[uniffi::export]
-pub fn session_with_address(session: AccountSession, address: String) -> Option<AccountSession> {
-    if address.len() > MAX_TYPED_ADDRESS {
-        return None;
-    }
-    let identity = Identity::from_text(&session.identity)?;
-    let address = tidy_address(&address);
-    is_identity_of(&identity, &session.name, &address).then_some(AccountSession {
-        address: Some(address),
-        ..session
-    })
-}
-
-/// Far more than an address can have, also with spaces and invisible characters. In bytes.
-const MAX_TYPED_ADDRESS: usize = 16 * 1024;
 
 /// The result of signing in or resetting the password.
 #[derive(Clone, uniffi::Record)]
@@ -218,7 +198,7 @@ pub struct SignedIn {
 struct Person {
     name: String,
     identity: Identity,
-    address: Option<String>,
+    address: String,
 }
 
 impl Person {
@@ -226,7 +206,7 @@ impl Person {
         Ok(Self {
             identity: Identity::of(&Name::new(name)?, &Address::new(address)?),
             name: name.trim().to_owned(),
-            address: Some(tidy_address(address)),
+            address: tidy_address(address),
         })
     }
 
@@ -520,48 +500,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_session_gets_only_the_accounts_address() {
-        let old = Person::new(" Ada Lovelace ", "12 St James's Square, London").unwrap();
-        let old = AccountSession {
-            name: old.name,
-            account_id: "id".into(),
-            identity: old.identity.to_text(),
-            token: "A".repeat(43),
-            address: None,
-        };
-        let add = |typed: &str| session_with_address(old.clone(), typed.into());
-        // What the account was made with, as far as the server can tell.
-        for (typed, kept) in [
-            (
-                "12 st james's square, LONDON",
-                "12 st james's square, LONDON",
-            ),
-            (
-                "\n 12 St  James's\u{200B} Square,\r\n\n\u{202E}London ",
-                "12 St James's Square,\nLondon",
-            ),
-        ] {
-            let expected = AccountSession {
-                address: Some(kept.into()),
-                ..old.clone()
-            };
-            assert!(add(typed) == Some(expected), "{typed}");
-        }
-        for wrong in [
-            "",
-            "London",
-            "12 St James's Square London",
-            "13 St James's Square, London",
-            &format!("12 St James's Square, London{}", " ".repeat(20_000)),
-        ] {
-            assert!(add(wrong).is_none(), "{wrong:.40}");
-        }
-
-        // Signing up or in gives the same.
-        let person = Person::new("Ada Lovelace", "12 St James's \n\n Square, London").unwrap();
-        let address = person.address.as_deref();
-        assert_eq!(address, Some("12 St James's\nSquare, London"));
-        assert!(add(address.unwrap()).is_some());
+    fn a_session_has_the_address_as_it_was_typed() {
+        let person = Person::new(
+            " Ada Lovelace ",
+            "\n 12 St  James's\u{200B} Square,\r\n\n\u{202E}London ",
+        )
+        .unwrap();
+        let session = person.session(&Session {
+            account_id: AccountId::from_bytes([1; 16]),
+            token: SessionToken::from_bytes([2; 32]),
+        });
+        assert_eq!(session.name, "Ada Lovelace");
+        assert_eq!(session.address, "12 St James's Square,\nLondon");
+        // The tidy one is the account's too.
+        let again = Person::new(&session.name, &session.address).unwrap();
+        assert_eq!(again.identity.to_text(), session.identity);
     }
 
     /// Every address is refused or unreachable, so nothing leaves this Mac.
@@ -606,7 +559,7 @@ mod tests {
             identity: Identity::of(&Name::new(name).unwrap(), &Address::new(address).unwrap())
                 .to_text(),
             token: "A".repeat(43),
-            address: None,
+            address: address.into(),
         };
         let change = |new: &str| {
             block_on(client.change_password(session.clone(), "old".into(), new.into())).err()

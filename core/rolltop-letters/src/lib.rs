@@ -114,7 +114,7 @@ use rolltop_vault::uuid::Uuid;
 use rolltop_vault::{SharedVault, Vault, VaultError};
 use rolltop_wire::account::AccountId;
 use rolltop_wire::letters::LetterId;
-use rolltop_wire::{Address, ApiError, Identity, Name, RuleError};
+use rolltop_wire::{ApiError, Identity, RuleError};
 
 use crate::exchange::{Run, State};
 use crate::outbox::Writer;
@@ -160,10 +160,6 @@ pub enum Error {
     /// The name or address can't be anyone's.
     #[error(transparent)]
     Rule(#[from] RuleError),
-    /// A letter says where it is from, and the user signed in before the app kept that. Ask for
-    /// their address, and make new [`Letters`] with it.
-    #[error("the user's own address isn't known")]
-    NeedsAddress,
     /// The recipient is the user.
     #[error("a letter can't go to its writer")]
     ToYourself,
@@ -260,8 +256,8 @@ pub struct Letters {
     account: AccountId,
     identity: Identity,
     name: String,
-    /// The user's own, if it is known.
-    address: Option<String>,
+    /// The user's own, too.
+    address: String,
     clock: Box<dyn Fn() -> SystemTime + Send + Sync>,
     /// Locked during an exchange.
     state: Mutex<State>,
@@ -284,24 +280,10 @@ pub fn unsent_letters(vault: &impl SharedVault) -> Result<Vec<Unsent>> {
     with(vault, |vault| outbox::unsent(vault))
 }
 
-/// Whether an account has this name and address.
-pub fn is_identity_of(identity: &Identity, name: &str, address: &str) -> bool {
-    matches!(
-        (Name::new(name), Address::new(address)),
-        (Ok(name), Ok(address)) if Identity::of(&name, &address) == *identity
-    )
-}
-
 impl Letters {
     /// For a signed-in account. `name` and `address` are the user's own, as they typed them: they
-    /// go into every letter. Without an address, or with one that isn't the account's, everything
-    /// works except [`write`](Self::write).
-    pub fn new(
-        account: AccountId,
-        identity: Identity,
-        name: String,
-        address: Option<String>,
-    ) -> Self {
+    /// go into every letter.
+    pub fn new(account: AccountId, identity: Identity, name: String, address: String) -> Self {
         Self::with_clock(account, identity, name, address, SystemTime::now)
     }
 
@@ -311,15 +293,14 @@ impl Letters {
         account: AccountId,
         identity: Identity,
         name: String,
-        address: Option<String>,
+        address: String,
         clock: impl Fn() -> SystemTime + Send + Sync + 'static,
     ) -> Self {
-        let address = address.map(|address| tidy_address(&address));
         Self {
-            address: address.filter(|address| is_identity_of(&identity, &name, address)),
             account,
             identity,
             name,
+            address: tidy_address(&address),
             clock: Box::new(clock),
             state: Mutex::default(),
             recheck: AtomicBool::default(),
@@ -342,7 +323,7 @@ impl Letters {
             account: &self.account,
             identity: &self.identity,
             name: &self.name,
-            address: self.address.as_deref(),
+            address: &self.address,
         };
         let now = self.now();
         with(vault, |vault| {

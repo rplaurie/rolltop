@@ -70,18 +70,6 @@ fn is_old(desk: &Desk<'_>, id: &LetterId) -> bool {
     !String::from_utf8_lossy(&item.expect("the letter").1).contains(r#"\"address\""#)
 }
 
-/// Letters of somebody who signed in before the app kept their address.
-fn without_address(owner: &Person, time: &Time) -> Letters {
-    let (time, identity) = (time.clone(), owner.identity.clone());
-    Letters::with_clock(
-        owner.account.clone(),
-        identity,
-        owner.name.into(),
-        None,
-        move || time.now(),
-    )
-}
-
 /// Returns how many contacts have got an address.
 #[track_caller]
 fn check(desk: &Desk<'_>) -> (usize, Option<u64>) {
@@ -343,65 +331,31 @@ fn many_strangers_leave_the_user_most_lookups() {
     }
 }
 
-#[test]
-fn nobody_writes_without_their_address() {
-    set_up!(mail, time, ada, ben, mal, a, b1, _b2, _m);
-    let _ = mal;
-    let wrong = Letters::new(
-        ada.account.clone(),
-        ada.identity.clone(),
-        ada.name.into(),
-        Some("221B Baker Street".into()),
-    );
-    for letters in [without_address(&ada, &time), wrong] {
-        let error = letters.write(&a.mac, &ben.by_address(), "", "Hello");
-        assert!(matches!(error, Err(Error::NeedsAddress)), "{error:?}");
-        assert_eq!(a.outbox(), []);
-    }
-    // Everything else goes on.
-    a.letters = without_address(&ada, &time);
-    b1.write(&ada.by_address(), "Hello");
-    b1.exchange();
-    a.exchange();
-    assert_eq!((a.inbox(), check(&a)), (vec!["Hello".into()], (1, None)));
-}
-
 /// Those that were waiting when the app was updated.
 #[test]
 fn an_older_letter_gets_the_address_if_it_is_certain_that_nobody_has_it() {
     set_up!(mail, time, ada, ben, mal, a, b1, b2, _m);
     let _ = mal;
-    // The user hasn't been asked yet, and the letter was sent long ago as far as they know.
-    a.write(&ben.by_address(), "As it was");
+    // It may have arrived, so it stays the same letter.
+    a.write(&ben.by_address(), "May be sent");
     make_old(&a);
-    a.letters = without_address(&ada, &time);
+    rewrite(&a, |entry| {
+        let changed = entry.replace(r#""may_be_sent":false"#, r#""may_be_sent":true"#);
+        assert_ne!(changed, entry);
+        changed
+    });
     a.exchange();
     b1.exchange();
-    assert_eq!(b1.inbox(), ["As it was"]);
-    assert!(claims(&b1).is_empty());
+    b2.exchange();
+    assert_eq!((a.outbox(), mail.borrow().deliveries), (vec![], 1));
+    assert!(claims(&b1).is_empty() && claims(&b2).is_empty());
     assert_eq!(check(&b1), (0, None));
     assert_unknown(&b1, &ada);
-
-    // It may have arrived, so it stays the same letter.
-    a.restart();
-    let id = a.write(&a.contact(&ben), "Lost answer");
-    make_old(&a);
-    a.letters = without_address(&ada, &time);
-    mail.lose_answer_to("send");
-    assert!(a.try_exchange().1.is_err());
-    assert!(a.outbox()[0].may_be_sent && is_old(&a, &id));
-    a.restart();
-    b1.exchange();
-    a.exchange();
-    b2.exchange();
-    assert_eq!((a.outbox(), mail.borrow().deliveries), (vec![], 2));
-    assert!(claims(&b1).is_empty() && claims(&b2).is_empty());
 
     // It was refused, so nobody has it.
     a.write(&a.contact(&ben), "Full");
     make_old(&a);
     mail.borrow_mut().is_full = true;
-    a.letters = without_address(&ada, &time);
     a.exchange();
     assert!(matches!(a.outbox()[0].status, Status::MailboxFull { .. }));
     a.restart();
@@ -411,7 +365,7 @@ fn an_older_letter_gets_the_address_if_it_is_certain_that_nobody_has_it() {
     mail.borrow_mut().is_full = false;
     time.pass(HOUR);
     a.exchange();
-    let all = ["As it was", "Full", "Lost answer"];
+    let all = ["Full", "May be sent"];
     assert_eq!(a.sent(), all);
     let online = Online::new();
     for desk in [&b1, &b2, &b1] {

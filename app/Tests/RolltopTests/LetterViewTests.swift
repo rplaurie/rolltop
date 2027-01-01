@@ -626,43 +626,6 @@ import Testing
         #expect(mac.mail.written.isEmpty)
     }
 
-    /// Somebody who signed in before Rolltop kept the user's address, with letters turned off too.
-    @Test func theUsersAddressIsAskedForWithTheKeyboard() async throws {
-        mac.store.session = sessionWithoutAddress("token")
-        _ = mac.letters
-        try await mac.flow.account.restore()
-        try await turnOffLetters()
-        mac.composer.start(.reply(vault.mail[0].entry))
-        let window = try await openMainWindow()
-        defer { window.close() }
-        #expect(field("Your address", in: window) == nil)
-        try await pressSend(in: window)
-        try await mac.wait { window.firstResponder is PrivateTextView }
-        let own = try #require(window.firstResponder as? PrivateTextView)
-        #expect(own.accessibilityLabel() == "Your address" && own.accessibilityHelp() == mac.composer.failure)
-        #expect(!own.isAutomaticTextCompletionEnabled && own.contentType == nil && own.inlinePredictionType == .no)
-        try await type("12 Shady Lane,", in: window) { mac.composer.ownAddress == "12 Shady Lane," }
-        own.doCommand(by: #selector(NSResponder.insertNewline(_:)))
-        try await type("London", in: window) { mac.composer.ownAddress == "12 Shady Lane,\nLondon" }
-
-        // Tab goes on to the password and to the text, and Shift-Tab back again.
-        let password = try #require(views(NSSecureTextField.self, in: window).first)
-        own.doCommand(by: #selector(NSResponder.insertTab(_:)))
-        try await mac.wait { password.currentEditor() != nil && window.firstResponder === password.currentEditor() }
-        mac.composer.password = "password"
-        mac.mail.onExchange = { letters, _ in
-            letters.waiting = []
-            return lettersReport()
-        }
-        try await pressSend(in: window)
-        try await mac.wait { mac.composer.source == nil && mac.letters.isIdle }
-        #expect(mac.mail.written.count == 1)
-        mac.composer.start(.reply(vault.mail[0].entry))
-        try await window.settle()
-        try await pressSend(in: window)
-        try await mac.wait { mac.mail.written.count == 2 }
-    }
-
     @Test func anOpenLetterShowsTheAddressOnceItIsKnown() async throws {
         vault.people = [Contact(id: lettersContact, name: "Ben", isNameConfirmed: false)]
         notes.takeInLetters()

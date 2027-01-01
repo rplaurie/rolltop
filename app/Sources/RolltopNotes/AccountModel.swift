@@ -331,28 +331,6 @@ public final class AccountModel {
         }
     }
 
-    /// Whether the user signed in with a version of Rolltop that didn't keep their address. Their
-    /// letters need it.
-    var needsAddress: Bool { session != nil && session?.address == nil }
-
-    /// Keeps the address that the user has typed, if it is the account's. Returns whether it is.
-    /// Needs no connection.
-    func setAddress(_ address: String) async throws(AccountFailure) -> Bool {
-        var isRight = false
-        do throws(AccountFailure) {
-            try await run {
-                guard let session else { throw AccountError.SessionEnded }
-                guard let complete = sessionWithAddress(session: session, address: address) else { return }
-                isRight = true
-                try await keep(complete)
-            }
-        } catch {
-            // It is known until Rolltop quits, and then the next letter asks again.
-            guard case .sessionNotSaved = error else { throw error }
-        }
-        return isRight
-    }
-
     private func deleteSaved() async throws(AccountFailure) {
         let store = store
         try await app.keychain.change {

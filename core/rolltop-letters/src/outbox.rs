@@ -242,7 +242,7 @@ pub(crate) struct Writer<'a> {
     pub account: &'a AccountId,
     pub identity: &'a Identity,
     pub name: &'a str,
-    pub address: Option<&'a str>,
+    pub address: &'a str,
 }
 
 /// Puts a letter in the outbox.
@@ -254,7 +254,6 @@ pub(crate) fn write(
     body: &str,
     now: SystemTime,
 ) -> Result<LetterId> {
-    let own_address = writer.address.ok_or(Error::NeedsAddress)?;
     let mut typed_address = None;
     let (account, identity, name, is_name_confirmed) = match to {
         To::Contact(id) => {
@@ -283,7 +282,7 @@ pub(crate) fn write(
     let contents = Contents {
         id: id.clone(),
         name: writer.name.to_owned(),
-        address: own_address.to_owned(),
+        address: writer.address.to_owned(),
         title: title.to_owned(),
         body: body.to_owned(),
     };
@@ -311,20 +310,19 @@ pub(crate) fn write(
 /// certainly hasn't accepted. The recipient could otherwise get it twice, and the copy in Sent
 /// wouldn't be theirs. Its envelopes have the earlier JSON, so they go.
 ///
-/// One that the server may have accepted goes out as it is, and so do all while the address isn't
-/// known: the user has sent them already, and isn't there to be asked.
+/// One that the server may have accepted goes out as it is.
 pub(crate) fn load_to_send(
     vault: &mut Vault,
     me: &AccountId,
     id: &LetterId,
-    address: Option<&str>,
+    address: &str,
 ) -> Result<Option<Entry>> {
     let Some(mut entry) = load(vault, me, id)? else {
         return Ok(None);
     };
-    let Some(address) = address.filter(|_| !entry.may_be_sent) else {
+    if entry.may_be_sent {
         return Ok(Some(entry));
-    };
+    }
     let mut contents = entry.read_contents()?;
     if !contents.address.is_empty() {
         return Ok(Some(entry));

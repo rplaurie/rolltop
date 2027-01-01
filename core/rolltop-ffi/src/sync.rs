@@ -342,7 +342,7 @@ mod tests {
             account_id: AccountId::from_bytes([1; 16]).to_text(),
             identity: "identity".into(),
             token: SessionToken::from_bytes([2; 32]).to_text(),
-            address: None,
+            address: "address".into(),
         };
         block_on(client.sync(vault.clone(), session, observer))
     }
