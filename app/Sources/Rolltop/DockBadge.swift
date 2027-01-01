@@ -5,8 +5,8 @@ import RolltopNotes
 /// There is no badge if there are none, or while nobody is signed in, which includes locked
 /// notes.
 ///
-/// Apple doesn't say whether this needs the permission for notifications, which Rolltop never
-/// asks for. Others report that macOS hides the badge without it.
+/// This needs no permission for notifications, which Rolltop never asks for. Others report that
+/// macOS hides its own badge without it, but `DockIcon` draws the number as part of the icon.
 @MainActor
 final class DockBadge {
     private let letters: LettersModel

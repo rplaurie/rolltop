@@ -31,6 +31,9 @@ public enum Palette {
     /// The dots under a misspelled word.
     public static let misspelling = color("misspelling", light: 0xD8483C, dark: 0xF07A6E)
 
+    /// Behind the white number on the app's icon, which is the same in both themes.
+    public static let badge = color("badge", light: 0x12854A, dark: 0x12854A)
+
     private static func color(_ name: String, light: Int, dark: Int, alpha: (light: CGFloat, dark: CGFloat) = (1, 1)) -> NSColor {
         let light = NSColor(rgb: light, alpha: alpha.light), dark = NSColor(rgb: dark, alpha: alpha.dark)
         return NSColor(name: "Rolltop.\(name)") { appearance in

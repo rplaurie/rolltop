@@ -22,6 +22,7 @@ import Testing
         }
         #expect(try contrast(Palette.syntax, on: Palette.paper, theme) >= 4.5)
         #expect(try contrast(Palette.link, on: Palette.paper, theme) >= 4.5)
+        #expect(try contrast(.white, on: Palette.badge, theme) >= 4.5)
     }
 
     /// Code has its background over the paper, or over the highlight of selected text.

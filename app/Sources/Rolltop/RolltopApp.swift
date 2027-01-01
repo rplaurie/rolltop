@@ -108,7 +108,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         ZoomCommands.handleKeys(for: settings)
         account.letters = letters
         AccountEvents.connect(app: app, account: account.account, sync: sync, letters: letters, composer: letterParts.composer)
-        dockBadge = DockBadge(letters: letters) { NSApp.dockTile.badgeLabel = $0 }
+        dockBadge = DockBadge(letters: letters, show: DockIcon(tile: NSApp.dockTile).show)
         startWatchingForSync()
         Task { await account.openNotes() }
         updates?.start()
