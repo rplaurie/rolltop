@@ -174,7 +174,7 @@ public final class LettersModel {
         case .keyChanged:
             return "Not sent. The key of \(LettersNotice.person(letter.recipientName)) has changed, and you haven’t accepted the new one."
         case .tooManyTries(let until):
-            return "Not sent yet, after too many tries. Rolltop tries again \(dates.time(ofRetry: until))."
+            return "Not sent yet, because you’ve reached a limit for sending letters. Rolltop tries again \(dates.time(ofRetry: until))."
         case .mailboxFull(let until):
             return "Not sent yet. \(name) has too many unread letters waiting. Rolltop tries again \(dates.time(ofRetry: until))."
         case .waiting:

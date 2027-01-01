@@ -690,7 +690,7 @@ import Testing
         let now = try Date("2026-03-10T22:00:00Z", strategy: .iso8601)
         let dates = NoteDates(now: now, calendar: calendar, locale: Locale(identifier: "en_GB"))
         func status(_ status: LetterStatus) -> String { letters.status(of: waitingLetter(status: status), dates: dates) }
-        #expect(status(.tooManyTries(until: now.addingTimeInterval(1800))) == "Not sent yet, after too many tries. Rolltop tries again at 22:30.")
+        #expect(status(.tooManyTries(until: now.addingTimeInterval(1800))) == "Not sent yet, because you’ve reached a limit for sending letters. Rolltop tries again at 22:30.")
         #expect(status(.mailboxFull(until: now.addingTimeInterval(3 * 3600))).hasSuffix("tries again tomorrow at 01:00."))
         #expect(status(.tooManyTries(until: now)).hasSuffix("tries again in a moment."))
         #expect(status(.noSuchPerson).contains("Nobody has this name and address"))
