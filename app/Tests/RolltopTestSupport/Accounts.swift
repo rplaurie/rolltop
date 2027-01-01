@@ -22,15 +22,13 @@ func report(
 }
 
 func usage(
-    stored: UInt64 = 3_400_000, of limit: UInt64 = 14_000_000, serverIsFull: Bool = false,
-    letterBytes: UInt64 = 1_200_000, letters: UInt64 = 0
+    stored: UInt64 = 3_400_000, of limit: UInt64 = 14_000_000, serverIsFull: Bool = false, letters: UInt64 = 12
 ) -> AccountUsage {
     let isGrowing = limit < 100_000_000
     return AccountUsage(
         storage: AccountStorage(used: stored, limit: limit, limitGrowsInSeconds: isGrowing ? 3600 : nil, serverIsFull: serverIsFull),
         storageGrowth: isGrowing ? AccountStorageGrowth(perDay: 1_000_000, upTo: 100_000_000) : nil,
-        letterBytes: AccountAllowance(used: letterBytes, limit: limit + 10_000_000),
-        letters: AccountAllowance(used: letters, limit: 120)
+        letters: AccountAllowance(used: letters, limit: 100)
     )
 }
 

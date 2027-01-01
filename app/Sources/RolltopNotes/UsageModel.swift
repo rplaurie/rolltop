@@ -116,11 +116,8 @@ public struct UsageLine: Equatable, Sendable {
         return Self(amount: "\(size(used)) of \(size(limit))", used: used, limit: limit, notes: [warning, growth])
     }
 
-    /// Of the two limits, the one that is nearer to full.
     public static func letters(_ usage: AccountUsage) -> Self {
-        let (day, hour) = (usage.letterBytes, usage.letters)
-        let isHour = share(of: hour.used, in: hour.limit) > share(of: day.used, in: day.limit)
-        let (used, limit) = isHour ? (hour.used, hour.limit) : (day.used, day.limit)
+        let (used, limit) = (usage.letters.used, usage.letters.limit)
         let warning: String? = if used >= limit {
             "You can’t send more right now. Letters wait on this Mac, and Rolltop sends them by itself."
         } else if share(of: used, in: limit) >= low {
@@ -129,10 +126,10 @@ public struct UsageLine: Equatable, Sendable {
             nil
         }
         return Self(
-            amount: isHour ? "\(used) of \(limit) letters sent this hour" : "\(size(used)) of \(size(limit)) sent today",
+            amount: "\(used) of \(limit) letters sent today",
             used: used, limit: limit,
-            // Not at midnight or on the hour.
-            notes: [warning, "Room for more comes back bit by bit, within \(isHour ? "an hour" : "a day")."]
+            // One after the other, and not at midnight.
+            notes: [warning, "Room for more comes back bit by bit, within a day."]
         )
     }
 }

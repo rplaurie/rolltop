@@ -30,8 +30,7 @@ struct UsageRow: View {
     private static let placeholder = AccountUsage(
         storage: AccountStorage(used: 0, limit: 2_000_000, limitGrowsInSeconds: nil, serverIsFull: false),
         storageGrowth: AccountStorageGrowth(perDay: 1_000_000, upTo: 100_000_000),
-        letterBytes: AccountAllowance(used: 0, limit: 12_000_000),
-        letters: AccountAllowance(used: 0, limit: 120)
+        letters: AccountAllowance(used: 0, limit: 100)
     )
 
     var body: some View {

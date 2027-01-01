@@ -18,9 +18,7 @@ pub struct UsageResponse {
     /// `None` once the storage limit doesn't grow any more.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_growth: Option<StorageGrowth>,
-    /// The bytes of the letters sent, within a day.
-    pub letter_bytes: Allowance,
-    /// How many letters were sent, within an hour.
+    /// How many letters were sent, within a day.
     pub letters: Allowance,
 }
 
@@ -58,14 +56,12 @@ mod tests {
                 per_day: 4,
                 up_to: 5,
             }),
-            letter_bytes: Allowance { used: 6, limit: 7 },
-            letters: Allowance { used: 8, limit: 9 },
+            letters: Allowance { used: 6, limit: 7 },
         };
         let json = serde_json::json!({
             "storage": { "used": 1, "limit": 2, "limit_grows_in_seconds": 3 },
             "storage_growth": { "per_day": 4, "up_to": 5 },
-            "letter_bytes": { "used": 6, "limit": 7 },
-            "letters": { "used": 8, "limit": 9 },
+            "letters": { "used": 6, "limit": 7 },
         });
         assert_eq!(serde_json::to_value(usage).unwrap(), json);
         assert_eq!(

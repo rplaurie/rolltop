@@ -37,8 +37,11 @@
 //! # Networks
 //!
 //! What the young accounts of one [network](crate::rate_limit::Network::wide) add in a day
-//! is limited too. An account with the full quota has been there for months, and isn't
-//! held up by its neighbours.
+//! is limited too, and so are the bytes of the letters they send. An account with the full
+//! quota has been there for months, and isn't held up by its neighbours.
+//!
+//! How much one account sends is limited by the
+//! [number of its letters](crate::letters::LETTERS_BY_ACCOUNT), not by their size.
 
 use rolltop_wire::ApiError;
 use rolltop_wire::usage::StorageGrowth;
@@ -47,7 +50,8 @@ use worker::Env;
 
 use crate::api::{ApiResult, Server};
 use crate::db::{CurrentSession, Sizes};
-use crate::rate_limit::{ByteLimit, DAY, HOUR};
+use crate::letters::LETTERS_BY_ACCOUNT;
+use crate::rate_limit::{ByteLimit, ByteUse, DAY, HOUR};
 
 const FIRST_QUOTA: u64 = 2_000_000;
 const QUOTA_PER_DAY: u64 = 1_000_000;
@@ -91,9 +95,6 @@ const GROWTH_BY_NETWORK: ByteLimit = ByteLimit::new("growth by network", 50_000_
 /// The mailboxes' storage is shared as well: on the free plan, all of them together have
 /// 5 GB. A letter can stay there for 90 days.
 const LETTERS_BY_NETWORK: ByteLimit = ByteLimit::new("letters by network", 50_000_000, DAY);
-/// What an account can send in letters a day, on top of its quota. With this, a few of the
-/// longest letters go out on the first day, to any number of Macs.
-const EXTRA_FOR_LETTERS: u64 = 10_000_000;
 
 fn days(age: u64) -> u64 {
     age / u64::from(DAY)
@@ -118,11 +119,6 @@ pub fn storage_growth(age: u64) -> Option<StorageGrowth> {
         per_day: QUOTA_PER_DAY,
         up_to: MAX_QUOTA,
     })
-}
-
-/// How many bytes an account of this age can send in letters.
-pub fn letters_by_account(age: u64) -> ByteLimit {
-    ByteLimit::new("letters by account", quota(age) + EXTRA_FOR_LETTERS, DAY)
 }
 
 /// Whether an account of this age can't add anything to something that has `size` bytes: a
@@ -186,45 +182,27 @@ impl Server {
     }
 
     /// Counts a letter that takes `bytes` in the recipient's mailbox: its body once, and each
-    /// device's envelope. The answer gives them
-    /// back, if the letter isn't queued.
-    pub async fn count_letter(
-        &self,
-        session: &CurrentSession,
-        bytes: u64,
-    ) -> ApiResult<CountedLetter> {
-        let counted = CountedLetter {
-            by_account: letters_by_account(session.age),
-            by_network: session.is_young(),
-            bytes,
-        };
-        self.count_bytes(&counted.uses(self, session)).await?;
-        Ok(counted)
+    /// device's envelope. [`Server::give_back_letter`] undoes it, if the letter isn't queued.
+    pub async fn count_letter(&self, session: &CurrentSession, bytes: u64) -> ApiResult<()> {
+        let by_account = (&LETTERS_BY_ACCOUNT, &session.account_id[..]);
+        let by_network = self.letter_bytes(session, bytes);
+        self.count_all(&[by_account], &by_network).await
     }
 
-    pub async fn give_back_letter(&self, session: &CurrentSession, counted: CountedLetter) {
-        self.give_back(&counted.uses(self, session)).await;
+    pub async fn give_back_letter(&self, session: &CurrentSession, bytes: u64) {
+        let by_account = (&LETTERS_BY_ACCOUNT, &session.account_id[..]);
+        let by_network = self.letter_bytes(session, bytes);
+        self.give_back(&[by_account], &by_network).await;
     }
-}
 
-/// What [`Server::count_letter`] has counted.
-pub struct CountedLetter {
-    by_account: ByteLimit,
-    by_network: bool,
-    bytes: u64,
-}
-
-impl CountedLetter {
-    fn uses<'a>(
-        &'a self,
-        server: &'a Server,
-        session: &'a CurrentSession,
-    ) -> Vec<(&'a ByteLimit, &'a [u8], u64)> {
-        let mut uses = vec![(&self.by_account, &session.account_id[..], self.bytes)];
-        if self.by_network {
-            uses.push((&LETTERS_BY_NETWORK, server.network.wide(), self.bytes));
-        }
-        uses
+    /// What a letter counts towards its network's limit.
+    fn letter_bytes(&self, session: &CurrentSession, bytes: u64) -> Vec<ByteUse<'_>> {
+        let by_network = (&LETTERS_BY_NETWORK, self.network.wide(), bytes);
+        session
+            .is_young()
+            .then_some(by_network)
+            .into_iter()
+            .collect()
     }
 }
 
@@ -282,6 +260,6 @@ mod tests {
         let push = (MAX_BATCH_BYTES + MAX_PUSH_RECORDS * STORED_OVERHEAD) as u64;
         assert!(PUSHED_BY_ACCOUNT.allows(push) && GROWTH_BY_NETWORK.allows(push));
         let letter = (LetterBody::MAX_LEN + MAX_DEVICES * KeyCiphertext::MAX_LEN) as u64;
-        assert!(letters_by_account(0).allows(letter) && LETTERS_BY_NETWORK.allows(letter));
+        assert!(LETTERS_BY_NETWORK.allows(letter));
     }
 }

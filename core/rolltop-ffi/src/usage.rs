@@ -13,9 +13,7 @@ pub struct AccountUsage {
     pub storage: AccountStorage,
     /// Nil once the storage limit doesn't grow any more.
     pub storage_growth: Option<AccountStorageGrowth>,
-    /// The bytes of the letters sent, within a day.
-    pub letter_bytes: AccountAllowance,
-    /// How many letters were sent, within an hour.
+    /// How many letters were sent, within a day.
     pub letters: AccountAllowance,
 }
 

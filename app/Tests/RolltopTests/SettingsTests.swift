@@ -246,6 +246,6 @@ import Testing
         #expect(storage(.known(usage(), trouble: .offline)).hasSuffix(" You’re offline, so this is from earlier."))
         #expect(storage(.unknown(.offline)) == "Not known while you’re offline.")
         #expect(UsageRow(label: "", state: .known(usage(), trouble: nil), line: UsageLine.letters).spoken
-            == "1.2 MB of 24 MB sent today. Room for more comes back bit by bit, within a day.")
+            == "12 of 100 letters sent today. Room for more comes back bit by bit, within a day.")
     }
 }

@@ -290,6 +290,9 @@
 //!      client goes back to step 2 with that, keeping the letter id.
 //!    - `MailboxFull`: try again later, with the same request.
 //!
+//!    An account can send 100 letters a day. Each counts once, when it is accepted. After that,
+//!    the answer is `RateLimited`, but a letter that was accepted before is still `Accepted`.
+//!
 //! **If the answer is lost,** the client sends the letter again with the same letter id, the
 //! same request or a new one. The server delivers only the first that it accepted, however
 //! long ago that was and whether or not it has been received since.
@@ -359,11 +362,11 @@
 //! # Usage
 //!
 //! For the user to see, C sends a `UsageRequest` to [`usage::PATH`] with its session token. S
-//! answers `UsageResponse` with the account's storage and how much of what it may send in
-//! letters is used. It only looks: this counts neither as a push nor as a letter. It has a rate
-//! limit of its own.
+//! answers `UsageResponse` with the account's storage and how many of the letters that it may
+//! send in a day are used. It only looks: this counts neither as a push nor as a letter. It has
+//! a rate limit of its own.
 //!
-//! What was sent comes back bit by bit, and not at a certain time. So a client can't say when
+//! Letters come back one after the other, and not at a certain time. So a client can't say when
 //! a new day begins, only that everything is back within the period.
 //!
 //! # Live connection

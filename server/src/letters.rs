@@ -34,7 +34,15 @@
 //!   everyone, is limited too. Past that limit the bundle still comes, as if they had run
 //!   out: with the last-resort prekey, and without a one-time one. So whoever tries to
 //!   use up someone's prekeys can't keep others from writing to them.
-//! - **Bytes**, of one-time prekeys and of letters, are limited as [`crate::space`] says.
+//! - **Letters** are limited by their number, [`LETTERS_BY_ACCOUNT`]. One is taken before the
+//!   letter is delivered, so simultaneous ones can't get past the limit, and given back if it
+//!   wasn't newly queued. So a letter counts once, however large it is, however many Macs it
+//!   goes to and however often the app repeats it. Attempts that deliver nothing are work for
+//!   the server too, and have the much higher limit [`SEND_ATTEMPTS_BY_ACCOUNT`]. There is none
+//!   for a sender and a recipient: the recipient's [mailbox](crate::mailbox) limits what waits
+//!   there from one account.
+//! - **Bytes**, of one-time prekeys and of a network's letters, are limited as [`crate::space`]
+//!   says.
 
 use rolltop_wire::ApiError;
 use rolltop_wire::account::AccountId;
@@ -46,7 +54,7 @@ use worker::wasm_bindgen::JsValue;
 use crate::api::{ApiResult, Failure, Server};
 use crate::db::{CurrentSession, Db, blob, row, rows};
 use crate::mailbox::{Delivery, Ended, Letter, ListedNumbers};
-use crate::rate_limit::{HOUR, Limit};
+use crate::rate_limit::{DAY, HOUR, Limit};
 
 const FIND_BY_ACCOUNT: Limit = Limit::new("find recipient by account", 20, HOUR);
 /// Sign-up tells as much about who has an account, so this allows the same.
@@ -55,9 +63,12 @@ const DEVICES_BY_ACCOUNT: Limit = Limit::new("devices by account", 600, HOUR);
 const BUNDLES_BY_ACCOUNT: Limit = Limit::new("bundles by account", 120, HOUR);
 const BUNDLES_BY_PAIR: Limit = Limit::new("bundles by sender and recipient", 12, HOUR);
 /// Half of what a device can have, so that nobody can use them all up at once.
-const ONE_TIME_BY_RECIPIENT: Limit = Limit::new("one-time prekeys by recipient", 50, 24 * HOUR);
-pub const SEND_BY_ACCOUNT: Limit = Limit::new("send by account", 120, HOUR);
-const SEND_BY_PAIR: Limit = Limit::new("send by sender and recipient", 60, HOUR);
+const ONE_TIME_BY_RECIPIENT: Limit = Limit::new("one-time prekeys by recipient", 50, DAY);
+/// Only letters that were queued. One comes back every 864 seconds.
+pub const LETTERS_BY_ACCOUNT: Limit = Limit::new("letters sent by account", 100, DAY);
+/// Every request to send, whatever becomes of it. That is enough for 100 letters, and for a
+/// Mac that tries 100 more every quarter of an hour because a mailbox is full.
+const SEND_ATTEMPTS_BY_ACCOUNT: Limit = Limit::new("send attempts by account", 600, HOUR);
 
 // ---- This Mac's device ----
 
@@ -306,32 +317,53 @@ pub async fn send(
         return Err(ApiError::InvalidRequest.into());
     }
     server
-        .count(&[
-            (&SEND_BY_ACCOUNT, &session.account_id),
-            (&SEND_BY_PAIR, &pair(&session, &request.to)),
-        ])
+        .count(&[(&SEND_ATTEMPTS_BY_ACCOUNT, &session.account_id)])
         .await?;
     let from_device = server.listed_device(&session).await?;
     let to = request.to;
     let Some(account) = server.db.letter_account(to.as_bytes()).await? else {
         return Ok(SendResponse::NoRecipient);
     };
+    let (id, from) = (request.letter_id, session.account());
     let letter = Letter {
-        id: request.letter_id,
-        from: session.account(),
+        id: id.clone(),
+        from: from.clone(),
         from_device,
         list_version: request.list_version,
         body: request.body,
         keys: request.keys,
     };
     let listed = listed_numbers(&read(&account.device_list)?);
-    let counted = server.count_letter(&session, letter.stored_size()).await?;
-    let delivery = server.mailboxes.deliver(&to, listed, letter).await?;
+    let bytes = letter.stored_size();
+    match server.count_letter(&session, bytes).await {
+        Ok(()) => {}
+        // The Mac may have lost the answer to a letter that was accepted. Without this, it
+        // would say that the letter waits.
+        Err(Failure::Answer(ApiError::RateLimited { .. }))
+            if server.mailboxes.has_accepted(&to, &from, &id).await? =>
+        {
+            return Ok(SendResponse::Accepted);
+        }
+        Err(failure) => return Err(failure),
+    }
+    let delivery = match server.mailboxes.deliver(&to, listed, letter).await {
+        Ok(delivery) => delivery,
+        Err(failure) => {
+            // It can be queued all the same, if only the answer got lost. Then it counts.
+            if !matches!(
+                server.mailboxes.has_accepted(&to, &from, &id).await,
+                Ok(true)
+            ) {
+                server.give_back_letter(&session, bytes).await;
+            }
+            return Err(failure);
+        }
+    };
     if delivery == Delivery::Queued {
         // Not for a repeated letter, so it counts once.
         server.count_sent_letter(&session);
     } else {
-        server.give_back_letter(&session, counted).await;
+        server.give_back_letter(&session, bytes).await;
     }
     match delivery {
         Delivery::Queued | Delivery::Repeated => Ok(SendResponse::Accepted),

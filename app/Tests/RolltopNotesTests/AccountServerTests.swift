@@ -97,14 +97,14 @@ struct AccountServerTests {
         try await account.finishSignUp()
         await model.refresh()
         guard case .known(let new, trouble: nil) = model.state else { return #expect(model.state == nil) }
-        #expect(new.storage.limit == 2_000_000 && new.letterBytes.limit == 12_000_000)
+        #expect(new.storage.limit == 2_000_000 && new.letters.limit == 100)
 
         mac.sync.syncNow()
         try await mac.wait { mac.sync.state == .synced }
         await model.refresh()
         guard case .known(let synced, trouble: nil) = model.state else { return #expect(model.state == nil) }
         #expect(synced.storage.used > 200)
-        #expect(synced.letterBytes.used == 0 && synced.letters.used == 0)
+        #expect(synced.letters.used == 0)
     }
 
     /// The local lock with the real Argon2id, on a Mac that forgets its password.

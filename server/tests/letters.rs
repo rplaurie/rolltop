@@ -1359,89 +1359,152 @@ fn a_queue_has_a_limit() {
     assert_eq!(eve.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
 }
 
-#[test]
-#[ignore = "needs a server; run scripts/test-server.sh"]
-fn sending_is_limited() {
-    let _clock = Clock::hold();
-    let (ada, bob, eve) = (writer(), writer(), writer());
-    // Refused letters count too, and are quicker to test.
-    let mut old = letter_to(&ada);
-    old.list_version = 9;
-    for _ in 0..60 {
-        let answer = eve.mac.send(&old).unwrap();
-        assert!(matches!(answer, SendResponse::DevicesChanged { .. }));
-    }
-    assert_about(wait(eve.mac.send(&old)), 60);
-    // Others can still write to the same account, and this one to others.
-    assert_eq!(bob.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
-    assert_eq!(eve.mac.send(&letter_to(&bob)), Ok(SendResponse::Accepted));
+fn usage_of(who: &Writer) -> Result<UsageResponse, ApiError> {
+    post_as(&who.mac.session, usage::PATH, &UsageRequest {})
+}
+
+/// How many letters the server says that someone has sent.
+fn sent_by(who: &Writer) -> u64 {
+    let letters = usage_of(who).unwrap().letters;
+    assert_eq!(letters.limit, 100);
+    letters.used
 }
 
 #[test]
 #[ignore = "needs a server; run scripts/test-server.sh"]
-fn an_account_sees_how_much_it_has_sent() {
+fn an_account_sends_100_letters_a_day() {
     let clock = Clock::hold();
-    let (ada, eve) = (writer(), writer());
-    let ask = |who: &Writer| -> Result<UsageResponse, ApiError> {
-        post_as(&who.mac.session, usage::PATH, &UsageRequest {})
-    };
-    let sent = |who: &Writer| {
-        let usage = ask(who).unwrap();
-        assert_eq!(
-            (usage.letter_bytes.limit, usage.letters.limit),
-            (12_000_000, 120)
-        );
-        (usage.letter_bytes.used, usage.letters.used)
-    };
-    assert_eq!(sent(&eve), (0, 0));
-    let mut letter = letter_to(&ada);
-    letter.body = body(1_000_000);
-    let bytes = 1_000_000 + KEY as u64;
-    for number in 1..=3 {
-        letter.letter_id = LetterId::from_bytes(random());
-        assert_eq!(eve.mac.send(&letter), Ok(SendResponse::Accepted));
-        // Some may be back already, at 139 bytes and a thirtieth of a letter a second.
-        let (used_bytes, used) = sent(&eve);
-        assert_eq!(used, number);
-        let expected = number * bytes;
-        assert!(
-            (expected - 4000..expected + 500).contains(&used_bytes),
-            "{used_bytes}, not about {expected}"
-        );
+    let (ada, bob, eve) = (writer(), writer(), writer());
+    // All to one person, and many at the same time. None gets past the limit.
+    let answers = at_once(|_| {
+        let send = |_| {
+            let letter = letter_to(&ada);
+            let answer = eve.mac.send(&letter);
+            (letter, answer)
+        };
+        (0..13).map(send).collect::<Vec<_>>()
+    });
+    let (accepted, refused): (Vec<_>, Vec<_>) = (answers.into_iter().flatten())
+        .partition(|(_, answer)| *answer == Ok(SendResponse::Accepted));
+    assert_eq!((accepted.len(), refused.len()), (100, 4));
+    for (_, answer) in refused {
+        assert_about(wait(answer), 864);
     }
-    // Asking uses nothing up, and nobody else is told.
-    let before = sent(&eve);
-    for _ in 0..20 {
-        let now = sent(&eve);
-        assert!(now.0 <= before.0 && now.1 <= before.1);
-    }
-    assert_eq!(sent(&ada), (0, 0));
+    assert_eq!(sent_by(&eve), 100);
 
-    // Refused letters count towards the hour, but not towards the day.
+    // It doesn't matter to whom, or how old the account is. Others can still write.
+    wait(eve.mac.send(&letter_to(&bob)));
+    make_older(&eve.mac.session, 98);
+    wait(eve.mac.send(&letter_to(&bob)));
+    assert_eq!(bob.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
+
+    // A Mac that lost the answer hears that its letter was accepted.
+    for (letter, _) in [&accepted[0], &accepted[99]] {
+        assert_eq!(eve.mac.send(letter), Ok(SendResponse::Accepted));
+    }
+    // But not for someone else's letter with the same id, or for another recipient.
+    let same_id = |to: &Writer| SendRequest {
+        letter_id: accepted[0].0.letter_id.clone(),
+        ..letter_to(to)
+    };
+    wait(eve.mac.send(&same_id(&bob)));
+    assert_eq!(bob.mac.send(&same_id(&ada)), Ok(SendResponse::Accepted));
+    assert_eq!(sent_by(&eve), 100);
+
+    // Ada's Mac takes the letters, and eve's come back one after the other.
+    let received = ada.mac.receive_after(0).unwrap().letters;
+    ada.mac
+        .acknowledge(&received.iter().map(|l| l.id).collect::<Vec<_>>());
+    clock.advance(864);
+    assert_eq!(eve.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
+    wait(eve.mac.send(&letter_to(&ada)));
+    clock.advance(12 * 3600);
+    assert_eq!(sent_by(&eve), 50);
+    clock.advance(12 * 3600);
+    assert_eq!(sent_by(&eve), 0);
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn a_letter_counts_once_and_only_if_it_was_accepted() {
+    let _clock = Clock::hold();
+    let (mut ada, bob, eve) = (writer(), writer(), writer());
+    ada.add_mac(&keys(1));
+    // However large it is, however many Macs it goes to and however often it is repeated.
+    let mut large = letter_to(&ada);
+    large.body = body(LetterBody::MAX_LEN);
+    for (count, letter) in [(1, letter_to(&ada)), (2, large)] {
+        for _ in 0..3 {
+            assert_eq!(eve.mac.send(&letter), Ok(SendResponse::Accepted));
+            assert_eq!(sent_by(&eve), count);
+        }
+    }
+
+    // Not if it couldn't be delivered.
     let mut old = letter_to(&ada);
     old.list_version = 9;
-    eve.mac.send(&old).unwrap();
-    assert_eq!(sent(&eve).1, 4);
-    assert!(sent(&eve).0 <= before.0);
-
-    // It comes back bit by bit: 500 kB in an hour.
-    clock.advance(3600);
-    let (used_bytes, used) = sent(&eve);
-    assert_eq!(used, 0);
-    let expected = 3 * bytes - 500_000;
-    assert!(
-        (expected - 8000..=expected + 500).contains(&used_bytes),
-        "{used_bytes}"
+    let answer = eve.mac.send(&old).unwrap();
+    assert!(matches!(answer, SendResponse::DevicesChanged { .. }));
+    let mut wrong = letter_to(&ada);
+    wrong.keys.pop();
+    assert_eq!(eve.mac.send(&wrong), Err(ApiError::InvalidRequest));
+    let nobody = SendRequest {
+        to: sign_up(new_identity()).session.account_id,
+        ..letter_to(&ada)
+    };
+    assert_eq!(eve.mac.send(&nobody), Ok(SendResponse::NoRecipient));
+    ada.mailbox_sql("UPDATE envelopes SET size = 20000000");
+    assert_eq!(
+        eve.mac.send(&letter_to(&ada)),
+        Ok(SendResponse::MailboxFull)
     );
-    clock.advance(12 * 3600);
-    assert_eq!(sent(&eve), (0, 0));
+    // Nor if the mailbox failed.
+    bob.mailbox_sql("DROP TABLE bodies");
+    assert_eq!(eve.mac.send(&letter_to(&bob)), Err(ApiError::Internal));
+    assert_eq!(sent_by(&eve), 2);
+}
 
-    // More as the account gets older.
-    make_older(&eve.mac.session, 98);
-    assert_eq!(ask(&eve).unwrap().letter_bytes.limit, 110_000_000);
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn attempts_to_send_are_limited() {
+    let _clock = Clock::hold();
+    let (ada, eve) = (writer(), writer());
+    let mut old = letter_to(&ada);
+    old.list_version = 9;
+    // 600 an hour. One is back every 6 seconds, also while this runs.
+    let start = Instant::now();
+    let delivered_nothing = at_once(|_| {
+        let attempt = || match eve.mac.send(&old) {
+            Ok(SendResponse::DevicesChanged { .. }) => true,
+            refused => {
+                assert!(wait(refused) <= 6);
+                false
+            }
+        };
+        (0..).take_while(|_| attempt()).count()
+    });
+    let count = delivered_nothing.into_iter().sum::<usize>();
+    let back = start.elapsed().as_secs() as usize / 6 + 1;
+    assert!((600..=600 + back).contains(&count), "{count}");
+    // None of them was a letter.
+    assert_eq!(sent_by(&eve), 0);
+}
+
+#[test]
+#[ignore = "needs a server; run scripts/test-server.sh"]
+fn asking_what_was_sent_uses_nothing_up() {
+    let _clock = Clock::hold();
+    let (ada, eve) = (writer(), writer());
+    assert_eq!(sent_by(&eve), 0);
+    assert_eq!(eve.mac.send(&letter_to(&ada)), Ok(SendResponse::Accepted));
+    for _ in 0..20 {
+        assert_eq!(sent_by(&eve), 1);
+    }
+    // Nobody else is told.
+    assert_eq!(sent_by(&ada), 0);
 
     // Asking has a limit of its own.
-    let refused = (0..130).find_map(|_| ask(&ada).err());
+    let refused = (0..130).find_map(|_| usage_of(&ada).err());
     assert_about(wait(Err::<(), _>(refused.unwrap())), 30);
     assert_eq!(ada.mac.send(&letter_to(&eve)), Ok(SendResponse::Accepted));
 }
@@ -1465,35 +1528,24 @@ fn new_accounts_send_a_limited_number_of_bytes() {
         letter.body = body(LetterBody::MAX_LEN);
         letter
     };
-    // 12 MB a day for a new account. A letter that isn't queued gives its bytes back.
-    let [first, others @ ..] = &writers[..] else {
-        panic!()
-    };
-    for _ in 0..7 {
-        let letter = large();
-        assert_eq!(first.mac.send(&letter), Ok(SendResponse::Accepted));
-        assert_eq!(first.mac.send(&letter), Ok(SendResponse::Accepted));
-        let mut old = large();
-        old.list_version = 9;
-        let answer = first.mac.send(&old).unwrap();
-        assert!(matches!(answer, SendResponse::DevicesChanged { .. }));
-    }
-    assert_eq!(first.mac.send(&large()), Ok(SendResponse::Accepted));
-    wait(first.mac.send(&large()));
-
-    // 50 MB for all new accounts of a network. 12 are gone.
+    // 50 MB for all new accounts of a network. A letter that isn't queued gives its bytes back.
     let mut sent = 0;
     let refused = loop {
-        match others[sent / 8].mac.send(&large()) {
-            Ok(answer) => assert_eq!(answer, SendResponse::Accepted),
-            refused => break refused,
+        let mac = &writers[sent / 8].mac;
+        let mut old = large();
+        old.list_version = 9;
+        if let Err(refused) = mac.send(&old) {
+            break Err::<(), _>(refused);
         }
+        let letter = large();
+        assert_eq!(mac.send(&letter), Ok(SendResponse::Accepted));
+        assert_eq!(mac.send(&letter), Ok(SendResponse::Accepted));
         sent += 1;
     };
-    assert_eq!(sent, 38_000_000 / (LetterBody::MAX_LEN + 2 * KEY));
+    assert_eq!(sent, 50_000_000 / (LetterBody::MAX_LEN + 2 * KEY));
     wait(refused);
     // An account that is older than 98 days isn't held up.
-    let last = &others[3];
+    let last = &writers[4];
     make_older(&last.mac.session, 98);
     assert_eq!(last.mac.send(&large()), Ok(SendResponse::Accepted));
 }

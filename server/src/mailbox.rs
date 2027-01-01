@@ -24,8 +24,8 @@
 //! `bodies`.
 //!
 //! What waits for a device is what it has to download, so the limits count the body for each
-//! device, although it is stored once. What a sender can send in a day counts it once; see
-//! [`crate::space`].
+//! device, although it is stored once. What a network can send in a day counts it once; see
+//! [`crate::space`]. How many letters an account can send is in [`crate::letters`].
 //!
 //! An accepted letter leaves a hash of its sender and id, for good: whenever the same letter
 //! comes again, nothing is delivered. The hash takes some 50 bytes and shows neither
@@ -132,6 +132,10 @@ enum Command {
         listed: ListedNumbers,
         letter: Letter,
     },
+    HasAccepted {
+        from: AccountId,
+        id: LetterId,
+    },
     Receive {
         device: u8,
         after: u64,
@@ -184,6 +188,17 @@ impl Mailboxes {
         letter: Letter,
     ) -> ApiResult<Delivery> {
         self.call(to, &Command::Deliver { listed, letter }).await
+    }
+
+    /// Whether this letter has ever been queued. Only for its sender to know.
+    pub async fn has_accepted(
+        &self,
+        to: &AccountId,
+        from: &AccountId,
+        id: &LetterId,
+    ) -> ApiResult<bool> {
+        let (from, id) = (from.clone(), id.clone());
+        self.call(to, &Command::HasAccepted { from, id }).await
     }
 
     pub async fn receive(
@@ -366,6 +381,9 @@ impl DurableObject for Mailbox {
             Command::Deliver { listed, letter } => {
                 Response::from_json(&self.deliver(&listed, &letter).await?)
             }
+            Command::HasAccepted { from, id } => {
+                Response::from_json(&self.has_accepted(&letter_hash(&from, &id))?)
+            }
             Command::Receive { device, after } => {
                 Response::from_json(&self.receive(device, after)?)
             }
@@ -463,15 +481,20 @@ impl Mailbox {
             .transpose()
     }
 
+    /// Takes a [`letter_hash`].
+    fn has_accepted(&self, hash: &[u8]) -> Result<bool> {
+        let accepted = self.sql(
+            "SELECT 1 FROM accepted_letters WHERE hash = ?",
+            vec![hash.to_vec().into()],
+        )?;
+        Ok(accepted.raw().next().is_some())
+    }
+
     /// Queues a letter for every device, if nothing speaks against it. Call it in a
     /// transaction.
     fn queue(&self, letter: &Letter) -> Result<Delivery> {
         let hash = letter_hash(&letter.from, &letter.id);
-        let accepted = self.sql(
-            "SELECT 1 FROM accepted_letters WHERE hash = ?",
-            vec![hash.clone().into()],
-        )?;
-        if accepted.raw().next().is_some() {
+        if self.has_accepted(&hash)? {
             return Ok(Delivery::Repeated);
         }
 

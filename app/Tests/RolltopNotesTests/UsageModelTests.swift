@@ -115,17 +115,15 @@ import Testing
         #expect(UsageLine.storage(usage(serverIsFull: true)).note.hasPrefix("Rolltop’s server is full"))
     }
 
-    @Test func lettersShowTheLimitThatIsNearerToFull() {
-        let day = UsageLine.letters(usage(letterBytes: 6_000_000, letters: 20))
-        #expect(day.amount == "6 MB of 24 MB sent today")
-        #expect(day.note == "Room for more comes back bit by bit, within a day.")
-        #expect(day.share == 0.25 && !day.isLow)
-        let hour = UsageLine.letters(usage(letterBytes: 6_000_000, letters: 60))
-        #expect(hour.amount == "60 of 120 letters sent this hour")
-        #expect(hour.note == "Room for more comes back bit by bit, within an hour.")
-        #expect(UsageLine.letters(usage(letterBytes: 0)).amount == "0 bytes of 24 MB sent today")
-        #expect(UsageLine.letters(usage(letterBytes: 22_000_000)).note.hasPrefix("This is almost used up."))
-        let full = UsageLine.letters(usage(letters: 120))
-        #expect(full.isLow && full.note.hasPrefix("You can’t send more right now."))
+    @Test func lettersInWords() {
+        let line = UsageLine.letters(usage(letters: 12))
+        #expect(line.amount == "12 of 100 letters sent today")
+        #expect(line.note == "Room for more comes back bit by bit, within a day.")
+        #expect(line.share == 0.12 && !line.isLow)
+        #expect(!UsageLine.letters(usage(letters: 89)).isLow)
+        let almost = UsageLine.letters(usage(letters: 90))
+        #expect(almost.isLow && almost.note.hasPrefix("This is almost used up."))
+        let full = UsageLine.letters(usage(letters: 100))
+        #expect(full.isLow && full.share == 1 && full.note.hasPrefix("You can’t send more right now."))
     }
 }

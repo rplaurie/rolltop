@@ -214,6 +214,9 @@ mod tests {
         assert_ne!(key, counter_key(&secrets, 20_818, &[1; 16]));
         assert_ne!(key, counter_key(&secrets, 20_817, &[2; 16]));
         // Nor is it that of a limit, which would link the two.
-        assert_ne!(key, secrets.rate_limit_key("send by account", &[1; 16]));
+        assert_ne!(
+            key,
+            secrets.rate_limit_key("letters sent by account", &[1; 16])
+        );
     }
 }

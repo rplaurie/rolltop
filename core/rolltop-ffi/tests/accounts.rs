@@ -310,11 +310,7 @@ fn the_server_says_how_much_is_used() {
     assert_eq!((new.storage.used, new.storage.limit), (0, 2_000_000));
     let growth = new.storage_growth.unwrap();
     assert_eq!((growth.per_day, growth.up_to), (1_000_000, 100_000_000));
-    assert_eq!((new.letter_bytes.used, new.letters.used), (0, 0));
-    assert_eq!(
-        (new.letter_bytes.limit, new.letters.limit),
-        (12_000_000, 120)
-    );
+    assert_eq!((new.letters.used, new.letters.limit), (0, 100));
 
     app.sign_out(&session).unwrap();
     assert_eq!(usage(&session), Err(AccountError::SessionEnded));

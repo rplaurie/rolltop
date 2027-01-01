@@ -67,15 +67,15 @@ impl Limit {
     fn attempts(&self) -> u32 {
         self.period / self.interval
     }
-}
 
-/// How much of `limit` is used if all of it is back in `seconds`: exactly what can't be used
-/// now.
-fn allowance(limit: u64, period: u32, seconds: u32) -> Allowance {
-    let used = (u128::from(limit) * u128::from(seconds)).div_ceil(period.into());
-    Allowance {
-        used: used.min(limit.into()) as u64,
-        limit,
+    /// How much is used if all attempts are back in `seconds`: exactly those that nobody can
+    /// use now.
+    fn allowance(&self, seconds: u32) -> Allowance {
+        let used = seconds.div_ceil(self.interval).min(self.attempts());
+        Allowance {
+            used: used.into(),
+            limit: self.attempts().into(),
+        }
     }
 }
 
@@ -164,28 +164,33 @@ impl Server {
     /// Counts one attempt towards every limit in `uses`. If any of them is used up, it
     /// counts nothing and the error says when to try again.
     pub async fn count(&self, uses: &[Use<'_>]) -> ApiResult<()> {
-        let counts = uses.iter().map(|(limit, who)| Count {
-            key: self.key(limit.name, who),
-            interval: limit.interval,
-            period: limit.period,
-        });
-        self.add(counts.collect()).await
+        self.count_all(uses, &[]).await
     }
 
     /// The same for bytes.
     pub async fn count_bytes(&self, uses: &[ByteUse<'_>]) -> ApiResult<()> {
-        self.add(self.byte_counts(uses)).await
+        self.count_all(&[], uses).await
     }
 
-    fn byte_counts(&self, uses: &[ByteUse<'_>]) -> Vec<Count> {
-        (uses.iter())
+    /// Both at once: if any limit is used up, none counts.
+    pub async fn count_all(&self, uses: &[Use<'_>], bytes: &[ByteUse<'_>]) -> ApiResult<()> {
+        self.add(self.counts(uses, bytes)).await
+    }
+
+    fn counts(&self, uses: &[Use<'_>], bytes: &[ByteUse<'_>]) -> Vec<Count> {
+        let attempts = uses.iter().map(|(limit, who)| Count {
+            key: self.key(limit.name, who),
+            interval: limit.interval,
+            period: limit.period,
+        });
+        let bytes = (bytes.iter())
             .filter(|(.., bytes)| *bytes > 0)
             .map(|(limit, who, bytes)| Count {
                 key: self.key(limit.name, who),
                 interval: limit.interval(*bytes),
                 period: limit.period,
-            })
-            .collect()
+            });
+        attempts.chain(bytes).collect()
     }
 
     async fn add(&self, counts: Vec<Count>) -> ApiResult<()> {
@@ -271,11 +276,11 @@ impl Server {
         }
     }
 
-    /// Undoes [`Server::count_bytes`], for something that wasn't stored after all. Only logs
-    /// a failure: the bytes come back by themselves.
-    pub async fn give_back(&self, uses: &[ByteUse<'_>]) {
+    /// Undoes [`Server::count_all`], for something that wasn't stored after all. Only logs
+    /// a failure: it all comes back by itself.
+    pub async fn give_back(&self, uses: &[Use<'_>], bytes: &[ByteUse<'_>]) {
         let give_back = async {
-            let statements = (self.byte_counts(uses).into_iter())
+            let statements = (self.counts(uses, bytes).into_iter())
                 .map(|count| {
                     self.db.statement(
                         "UPDATE rate_limits SET full_at = full_at - ?2 WHERE key = ?1",
@@ -292,17 +297,6 @@ impl Server {
 
     /// How many attempts of a limit are used. Changes nothing.
     pub async fn used(&self, limit: &Limit, who: &[u8]) -> ApiResult<Allowance> {
-        let seconds = self.seconds_until_full(limit.name, who).await?;
-        Ok(allowance(limit.attempts().into(), limit.period, seconds))
-    }
-
-    /// The same for bytes.
-    pub async fn bytes_used(&self, limit: &ByteLimit, who: &[u8]) -> ApiResult<Allowance> {
-        let seconds = self.seconds_until_full(limit.name, who).await?;
-        Ok(allowance(limit.bytes, limit.period, seconds))
-    }
-
-    async fn seconds_until_full(&self, name: &str, who: &[u8]) -> ApiResult<u32> {
         #[derive(Deserialize)]
         struct Wait {
             seconds: u32,
@@ -312,10 +306,10 @@ impl Server {
             .first(
                 "SELECT full_at - unixepoch() AS seconds FROM rate_limits
                  WHERE key = ?1 AND full_at > unixepoch()",
-                &[self.key(name, who)],
+                &[self.key(limit.name, who)],
             )
             .await?;
-        Ok(wait.map_or(0, |wait| wait.seconds))
+        Ok(limit.allowance(wait.map_or(0, |wait| wait.seconds)))
     }
 
     /// Remembers for `seconds` that something has happened, like a counter and with as
@@ -387,29 +381,22 @@ mod tests {
 
     #[test]
     fn what_is_used_is_what_cannot_be_used_now() {
-        let attempts = Limit::new("", 120, HOUR);
-        let used = |seconds| allowance(attempts.attempts().into(), attempts.period, seconds).used;
-        for (seconds, expected) in [
+        let limit = Limit::new("", 100, DAY);
+        for (seconds, used) in [
             (0, 0),
             (1, 1),
-            (30, 1),
-            (31, 2),
-            (HOUR - 1, 120),
-            (HOUR, 120),
+            (864, 1),
+            (865, 2),
+            (DAY - 864, 99),
+            (DAY - 863, 100),
+            (DAY, 100),
+            // A limit that has become smaller.
+            (2 * DAY, 100),
         ] {
-            assert_eq!(used(seconds), expected, "{seconds}");
-        }
-
-        let limit = ByteLimit::new("", 12_000_000, DAY);
-        for seconds in [0, 1, 1000, DAY / 2, DAY - 1, DAY] {
-            let Allowance { used, limit: all } = allowance(limit.bytes, DAY, seconds);
-            assert_eq!(all, 12_000_000);
+            assert_eq!(limit.allowance(seconds), Allowance { used, limit: 100 });
             // As `Server::add` checks it.
-            let fits = |bytes| seconds + limit.interval(bytes) <= DAY;
-            assert!(fits(all - used) && !fits(all - used + 1), "{seconds}");
+            assert_eq!(seconds + limit.interval <= DAY, used < 100, "{seconds}");
         }
-        // A limit that has become smaller.
-        assert_eq!(allowance(10, 100, 200).used, 10);
     }
 
     #[test]
