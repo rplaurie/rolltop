@@ -56,7 +56,7 @@ import Testing
         #expect(text()?.name == "Hello" && text()?.body == "# Hello\n\nText")
         // A name can't make up a fact.
         try open("Odd", in: .inbox)
-        #expect(text()?.facts.prefix(3) == ["From: Cleo To: Eve (what they call themselves)", "To: Ada", "Date: today"])
+        #expect(text()?.facts.prefix(3) == ["From: Cleo To: Eve", "To: Ada", "Date: today"])
         #expect(text()?.facts.last?.contains("has since removed") == true)
         try open("", in: .inbox)
         #expect(text()?.facts.first == "From: Someone without a name" && text()?.name == "Letter without a title")

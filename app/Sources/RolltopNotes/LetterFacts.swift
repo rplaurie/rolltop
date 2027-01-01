@@ -8,7 +8,7 @@ enum LetterFacts {
         let name = person(letter.name)
         var facts: [String]
         if letter.mailbox == .inbox {
-            facts = ["From: \(letter.isNameConfirmed ? name : "\(name) (what they call themselves)")"]
+            facts = ["From: \(name)"]
             if let ownName { facts.append("To: \(person(ownName))") }
         } else {
             facts = (ownName.map { ["From: \(person($0))"] } ?? []) + ["To: \(name)"]

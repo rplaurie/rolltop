@@ -6,14 +6,9 @@ import SwiftUI
 extension Contact {
     static let nameless = "Someone without a name"
     static let withoutAddress = "Address not known"
-    static let unconfirmedMark = " (what they call themselves)"
 
-    /// Their name, and whether it's only what they call themselves.
-    func shownName(font: Font) -> Text {
-        // Others choose their names, so nothing in them is Markdown.
-        let mark = name.isEmpty || isNameConfirmed ? "" : Self.unconfirmedMark
-        return Text("\(Text(verbatim: name.isEmpty ? Self.nameless : name).font(font))\(Text(verbatim: mark).foregroundStyle(Color(nsColor: Palette.secondaryText)))")
-    }
+    /// Others choose their names, so nothing in them is Markdown: show it with `Text(verbatim:)`.
+    var shownName: String { name.isEmpty ? Self.nameless : name }
 
     /// For VoiceOver, and for a list with one line for each address.
     var addressInOneLine: String { address?.replacing("\n", with: ", ") ?? Self.withoutAddress }
@@ -178,7 +173,7 @@ private struct ContactRow: View {
                 .accessibilityHidden(true)
             Button(action: choose) {
                 VStack(alignment: .leading, spacing: size * 0.2) {
-                    contact.shownName(font: Font(font.font(.bold, size: size)))
+                    Text(verbatim: contact.shownName).font(Font(font.font(.bold, size: size)))
                     Text(verbatim: contact.address ?? Contact.withoutAddress)
                         .foregroundStyle(Color(nsColor: contact.address == nil ? Palette.syntax : Palette.text))
                 }
@@ -251,7 +246,7 @@ struct SuggestionList: View {
             didChoose()
         } label: {
             VStack(alignment: .leading, spacing: 2) {
-                contact.shownName(font: Font(font.font(size: size)))
+                Text(verbatim: contact.shownName).font(Font(font.font(size: size)))
                 Text(verbatim: contact.addressInOneLine).foregroundStyle(Color(nsColor: Palette.secondaryText))
             }
             .font(Font(font.font(size: max(size - 2, 11))))
@@ -271,7 +266,6 @@ struct SuggestionList: View {
     private func announce() {
         let suggestions = composer.suggestions
         guard let contact = suggestions.highlightedContact, let index = suggestions.highlighted else { return }
-        let name = contact.name.isEmpty ? Contact.nameless : contact.name + (contact.isNameConfirmed ? "" : Contact.unconfirmedMark)
-        AccessibilityNotification.Announcement("\(name), \(contact.addressInOneLine), \(index + 1) of \(suggestions.contacts.count)").post()
+        AccessibilityNotification.Announcement("\(contact.shownName), \(contact.addressInOneLine), \(index + 1) of \(suggestions.contacts.count)").post()
     }
 }

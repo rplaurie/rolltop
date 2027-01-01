@@ -37,7 +37,7 @@ struct LetterPane: View {
                 Text(NoteDates().description(of: open.row))
             }
             if case .letter(let letter) = open.row, letter.mailbox == .inbox, !letter.isNameConfirmed {
-                Text("That’s what they call themselves. You haven’t written to them with their name and address yet.")
+                Text("You haven’t written to them with their name and address yet.")
                     .fixedSize(horizontal: false, vertical: true)
                     .font(Font(style.typeface.font(size: max(size * 0.7, 10))))
                     .foregroundStyle(Color(nsColor: Palette.syntax))

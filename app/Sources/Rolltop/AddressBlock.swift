@@ -121,9 +121,6 @@ struct AddressBlock: View {
             .alignmentGuide(.firstTextBaseline) { _ in baseline }
             .contactMark(composer.isInContacts, after: composer.shownAddress.isEmpty ? placeholder : composer.shownAddress, style: style)
             failure(.address)
-            if !composer.isRecipientNameConfirmed {
-                PaperNote("The name is what they call themselves.", font: settings.font, size: size)
-            }
         }
     }
 
@@ -155,9 +152,8 @@ struct AddressBlock: View {
     /// Whoever wrote the letter that this one answers.
     private var recipientName: some View {
         let name = composer.recipientName
-        let mark = name.isEmpty || composer.isRecipientNameConfirmed ? "" : Contact.unconfirmedMark
         // Others choose their names, so nothing in them is Markdown.
-        return Text("\(Text(verbatim: name.isEmpty ? "Whoever wrote the letter" : name))\(Text(verbatim: mark).foregroundStyle(Color(nsColor: Palette.syntax)))")
+        return Text(verbatim: name.isEmpty ? "Whoever wrote the letter" : name)
             .font(Font(style.typeface.font(size: style.textSize)))
             .fixedSize(horizontal: false, vertical: true)
             .textSelection(.enabled)

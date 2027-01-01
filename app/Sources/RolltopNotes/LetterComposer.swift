@@ -548,12 +548,6 @@ public final class LetterComposer {
         }
     }
 
-    /// Whether that is a name the user has written to, and not only what someone calls themselves.
-    public var isRecipientNameConfirmed: Bool {
-        if recipient == .sender, case .reply(let letter) = source { return letter.isNameConfirmed }
-        return recipientContact?.isNameConfirmed ?? true
-    }
-
     /// The contact that the letter goes to. Nil for a name and address that were typed.
     private var recipientContact: Contact? {
         let id: UUID? = switch recipient {

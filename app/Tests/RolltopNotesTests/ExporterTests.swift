@@ -193,7 +193,7 @@ import Testing
         ])
         #expect(try text("Inbox/Hello.md", in: folder) == "- From: Ben\n- Date: 3 December 2026 at 14:05 GMT\n\n---\n\n# Hello\n\nDear Ada")
         let forged = try text("Inbox/Hello 2.md", in: folder)
-        #expect(forged.hasPrefix("- From: Eve - Date: never (what they call themselves)\n- Date: 3 December 2026 at 14:06 GMT\n- This was sent from a Mac"))
+        #expect(forged.hasPrefix("- From: Eve - Date: never\n- Date: 3 December 2026 at 14:06 GMT\n- This was sent from a Mac"))
         #expect(try text("Sent/Answer.md", in: folder) == "- To: Ben\n- Date: 3 December 2026 at 14:05 GMT\n\n---\n\nDear Ben")
         #expect(try text("Sent/Letter without a title.md", in: folder)
             == "- To: Someone without a name\n- Date: 3 December 2026 at 14:05 GMT\n\n---\n\nDear Cleo")

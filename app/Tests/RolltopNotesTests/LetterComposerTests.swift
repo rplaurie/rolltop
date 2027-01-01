@@ -482,7 +482,7 @@ import Testing
         #expect(composer.suggestions.contacts == [ben])
 
         composer.choose(.contact(cleo.id))
-        #expect(composer.shownAddress.isEmpty && composer.isInContacts && !composer.isRecipientNameConfirmed)
+        #expect(composer.shownAddress.isEmpty && composer.isInContacts)
         composer.shownAddress = "1 Nile Road"
         composer.edit("Dear Cleo", generation: composer.generation)
         try await send()
