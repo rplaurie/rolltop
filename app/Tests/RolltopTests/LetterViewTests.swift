@@ -677,6 +677,29 @@ import Testing
         try await mac.wait { editor.frame.height < height - 20 }
     }
 
+    @Test func aFirstLetterHasAnIconAfterTheName() async throws {
+        let window = try await openMailbox()
+        defer { window.close() }
+        func image() throws -> Data {
+            let view = window.contentView!
+            let bitmap = try #require(view.bitmapImageRepForCachingDisplay(in: view.bounds))
+            view.cacheDisplay(in: view.bounds, to: bitmap)
+            return try #require(bitmap.representation(using: .png, properties: [:]))
+        }
+        func image(isFirst: Bool) async throws -> Data {
+            vault.mail[0].entry.isFirstFromSender = isFirst
+            notes.takeInLetters()
+            try await window.settle()
+            return try image()
+        }
+        for isOpen in [false, true] {
+            if isOpen { notes.mailbox.open(notes.mailbox.rows[0].id) }
+            let without = try await image(isFirst: false)
+            #expect(try await image(isFirst: true) != without)
+            #expect(try await image(isFirst: false) == without)
+        }
+    }
+
     @Test func withoutAnAccountTheLetterOffersOne() async throws {
         _ = try composeNote()
         let window = try await openMainWindow()

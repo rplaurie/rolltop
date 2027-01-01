@@ -18,7 +18,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use uuid::Uuid;
 use zeroize::Zeroizing;
 
-use crate::mail::{NewContact, NewLetter};
+use crate::mail::{Mailbox, NewContact, NewLetter};
 use crate::{Result, Vault, VaultError};
 
 pub(crate) const SCHEMA: &str = "CREATE TABLE IF NOT EXISTS local_items (
@@ -227,12 +227,15 @@ impl Vault {
                     .execute(params![id])?,
             };
         }
+        let received = (commit.letter.as_ref())
+            .filter(|letter| letter.mailbox == Mailbox::Inbox)
+            .map(|letter| letter.id(&self.key));
         let letter = match commit.letter {
             Some(letter) => letter.store(&tx, &self.key)?,
             None => None,
         };
         let contact = match commit.contact {
-            Some(contact) => self.mail.store_contact(&tx, &self.key, contact)?,
+            Some(contact) => self.mail.store_contact(&tx, &self.key, contact, received)?,
             None => None,
         };
         if let Some(left) = &mut self.commits_left {

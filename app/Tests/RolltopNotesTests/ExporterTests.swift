@@ -177,7 +177,7 @@ import Testing
         let date = Date(timeIntervalSince1970: 1_796_306_700) // 2026-12-03 14:05 UTC
         vault.mail = [
             letter("Hello", body: "# Hello\n\nDear Ada", date: date),
-            letter("Hello", from: "Eve\n- Date: never", isNameConfirmed: false, fromRemovedMac: true, date: date + 60),
+            letter("Hello", from: "Eve\n- Date: never", fromRemovedMac: true, date: date + 60),
             letter("Answer", in: .sent, body: "Dear Ben", date: date),
             letter("", from: "", in: .sent, body: "Dear Cleo", date: date),
         ]

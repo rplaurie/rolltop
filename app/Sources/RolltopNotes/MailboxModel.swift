@@ -67,6 +67,12 @@ public final class MailboxModel {
             return false
         }
 
+        /// Whether the user had neither got a letter from them nor sent them one before.
+        public var isFirstFromSender: Bool {
+            if case .letter(let letter) = self { return letter.isFirstFromSender }
+            return false
+        }
+
         /// Whether it can be deleted, or taken back if it hasn't been sent.
         public var canDelete: Bool {
             if case .waiting(let letter) = self { return !letter.mayBeSent }
@@ -154,7 +160,7 @@ public final class MailboxModel {
     func reload(_ changes: VaultChanges = .everything) {
         guard changes.letters || changes.drafts || changes.contacts else { return }
         do {
-            // The names on letters and drafts, and the warning about them, come from the contacts.
+            // The names on letters and drafts, and which letter is someone's first, come from the contacts.
             if changes.letters || changes.contacts {
                 update(\.inbox, to: try vault.letters(mailbox: .inbox))
                 update(\.sent, to: try vault.letters(mailbox: .sent))

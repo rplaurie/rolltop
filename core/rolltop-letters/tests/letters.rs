@@ -88,6 +88,8 @@ fn a_letter_and_a_reply() {
     for desk in [&b1, &b2, &b1] {
         desk.sync(&online);
         assert_eq!(desk.inbox(), ["Hello"]);
+        let contact = desk.mac.app(|v| Ok(v.contacts().remove(0)));
+        assert_eq!(contact.first_letter, Some(id));
     }
     assert_eq!(online.borrow().records.len(), 2, "a letter and a contact");
     assert_eq!(mail.borrow().waiting(), 0, "all acknowledged");
@@ -113,6 +115,7 @@ fn a_letter_and_a_reply() {
     // Ada typed Ben's name and address herself, and Ben didn't type hers.
     let bens = a.mac.app(|v| Ok(v.contacts().remove(0)));
     assert!(bens.is_name_confirmed);
+    assert_eq!(bens.first_letter, None, "Ada wrote first");
     assert_eq!(bens.address.as_deref(), Some(ADDRESS));
     let adas = b2.mac.app(|v| Ok(v.contacts().remove(0)));
     assert!(!adas.is_name_confirmed && adas.address.is_none());

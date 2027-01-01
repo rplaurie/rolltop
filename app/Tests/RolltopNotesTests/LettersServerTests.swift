@@ -64,7 +64,7 @@ struct LettersServerTests {
         try await ben.wait { ben.letters.unreadCount == 1 }
         bensNotes.selectSidebar(.inbox)
         let arrived = try #require(bensNotes.mailbox.rows.first)
-        #expect(arrived.name == "Ada \(id)")
+        #expect(arrived.name == "Ada \(id)" && arrived.isFirstFromSender)
         bensNotes.mailbox.open(arrived.id)
         #expect(bensNotes.mailbox.openLetter?.body == "# Hello\n\nDear **Ben**")
         #expect(ben.letters.unreadCount == 0)
@@ -91,7 +91,7 @@ struct LettersServerTests {
         // Ada wrote to Ben's name and address, so Ben is a contact under what she typed.
         try await ada.wait { ada.letters.unreadCount == 1 }
         adasNotes.selectSidebar(.inbox)
-        #expect(adasNotes.mailbox.rows.map(\.title) == ["Re: Hello"])
+        #expect(adasNotes.mailbox.rows.map(\.title) == ["Re: Hello"] && !adasNotes.mailbox.rows[0].isFirstFromSender)
         #expect(adasNotes.mailbox.contacts.map(\.name) == ["Ben \(id)"])
         #expect(adasNotes.mailbox.contacts.map(\.address) == ["221B Baker Street, London"])
         adasNotes.selectSidebar(.sent)

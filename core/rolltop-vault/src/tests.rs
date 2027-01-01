@@ -1022,6 +1022,35 @@ fn a_contact_gets_the_better_name() {
 }
 
 #[test]
+fn a_contact_knows_the_first_letter_only_if_they_wrote_first() {
+    let (_dir, path, mut vault) = new_vault();
+    let commit = |source: &str, mailbox| Commit {
+        letter: Some(NewLetter {
+            mailbox,
+            ..letter(source)
+        }),
+        contact: Some(contact(2, "Ada", mailbox == Mailbox::Sent)),
+        ..Commit::default()
+    };
+    let first = |vault: &Vault| vault.contacts().remove(0).first_letter;
+    let id = vault.commit(commit("a", Mailbox::Inbox)).unwrap().letter;
+    vault.commit(commit("b", Mailbox::Inbox)).unwrap();
+    vault.commit(commit("c", Mailbox::Sent)).unwrap();
+    assert!(id.is_some());
+    assert_eq!(first(&vault), id);
+    // The next letter isn't the first one when that is gone.
+    vault.delete_letter(id.unwrap()).unwrap();
+    vault.commit(commit("d", Mailbox::Inbox)).unwrap();
+    drop(vault);
+    assert_eq!(first(&Vault::open(&path, key()).unwrap()), id);
+
+    let (_dir, _path, mut vault) = new_vault();
+    vault.commit(commit("a", Mailbox::Sent)).unwrap();
+    vault.commit(commit("b", Mailbox::Inbox)).unwrap();
+    assert_eq!(first(&vault), None);
+}
+
+#[test]
 fn a_contact_keeps_the_first_address() {
     let (_dir, path, mut vault) = new_vault();
     let with_address = |address: &str| NewContact {
@@ -1235,6 +1264,7 @@ fn a_damaged_contact_does_not_stop_a_letter() {
     vault.commit(commit("b")).unwrap();
     assert!(vault.unreadable_records().is_empty());
     assert_eq!(vault.contacts()[0].name, "Ada Lovelace");
+    assert_eq!(vault.contacts()[0].first_letter, None);
     drop(vault);
     let vault = Vault::open(&path, key()).unwrap();
     assert_eq!(vault.letters(Mailbox::Inbox).len(), 2);

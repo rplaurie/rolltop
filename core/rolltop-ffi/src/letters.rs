@@ -36,10 +36,9 @@ pub struct LetterEntry {
     /// Who wrote it, or for Sent, who got it. If the server has found them by a name and address,
     /// it is that name, whatever the letter says. Can be empty.
     pub name: String,
-    /// Whether the server has found them by `name` and an address: the user has written to them,
-    /// or has got a letter with both (see `check_addresses`). If not, it is only what the letter
-    /// says.
-    pub is_name_confirmed: bool,
+    /// Whether this is the first letter that the user got from them, without having sent them
+    /// one before. Always false in Sent.
+    pub is_first_from_sender: bool,
     /// Empty if the letter has none.
     pub title: String,
     /// How the text starts, on one line and without marks, if there is no title.
@@ -66,7 +65,9 @@ pub struct Contact {
     pub id: Uuid,
     /// Can be empty.
     pub name: String,
-    /// See `LetterEntry`.
+    /// Whether the server has found them by `name` and an address: the user has written to them,
+    /// or has got a letter with both (see `check_addresses`). If not, it is only what a letter
+    /// says.
     pub is_name_confirmed: bool,
     /// The address that the user wrote to them with, on one or more lines. If they never did, the
     /// one from a letter, once `check_addresses` has found that it is theirs. Nil if neither is
@@ -88,16 +89,16 @@ impl From<mail::Contact> for Contact {
 
 fn entry(vault: &vault::Vault, letter: mail::LetterEntry) -> LetterEntry {
     let contact = vault.contact_of(&letter.account);
-    let is_name_confirmed = contact.as_ref().is_some_and(|c| c.is_name_confirmed);
+    let first_letter = contact.as_ref().and_then(|contact| contact.first_letter);
     let name = match contact {
-        Some(contact) if is_name_confirmed || letter.name.is_empty() => contact.name,
+        Some(contact) if contact.is_name_confirmed || letter.name.is_empty() => contact.name,
         _ => letter.name,
     };
     LetterEntry {
         id: letter.id,
         mailbox: letter.mailbox,
         name,
-        is_name_confirmed,
+        is_first_from_sender: first_letter == Some(letter.id),
         title: letter.title,
         preview: letter.preview,
         date: letter.date,

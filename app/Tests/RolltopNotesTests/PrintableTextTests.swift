@@ -15,7 +15,7 @@ import Testing
         mac = try TestMac()
         vault = TestVault(try #require(mac.app.vault))
         vault.mail = [
-            letter("Hello", from: "Ben"), letter("Odd", from: "Cleo\nTo: Eve", isNameConfirmed: false, fromRemovedMac: true),
+            letter("Hello", from: "Ben"), letter("Odd", from: "Cleo\nTo: Eve", fromRemovedMac: true),
             letter("Back", from: "Ben", in: .sent), letter("", from: "", body: "Dear *Ada*"),
         ]
         notes = NotesModel(vault: vault, defaults: mac.defaults)

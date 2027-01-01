@@ -33,7 +33,10 @@ struct LetterPane: View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 16) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(person(open.row) ?? "").foregroundStyle(Color(nsColor: Palette.text))
+                    HStack(alignment: .firstTextBaseline, spacing: size * 0.4) {
+                        Text(person(open.row) ?? "").foregroundStyle(Color(nsColor: Palette.text))
+                        if open.row.isFirstFromSender { FirstLetterMark(size: size * 0.85) }
+                    }
                     if let address = open.writersAddress {
                         // Others choose their addresses, so nothing in them is Markdown.
                         Text(verbatim: address)
@@ -43,12 +46,6 @@ struct LetterPane: View {
                 }
                 Spacer(minLength: 0)
                 Text(NoteDates().description(of: open.row))
-            }
-            if case .letter(let letter) = open.row, letter.mailbox == .inbox, !letter.isNameConfirmed {
-                Text("You haven’t written to them with their name and address yet.")
-                    .fixedSize(horizontal: false, vertical: true)
-                    .font(Font(style.typeface.font(size: max(size * 0.7, 10))))
-                    .foregroundStyle(Color(nsColor: Palette.syntax))
             }
             ForEach(remarks, id: \.self) { remark in
                 Text(remark)
@@ -82,5 +79,19 @@ struct LetterPane: View {
         case .letter, .draft: []
         case .waiting(let letter): [parts.letters.status(of: letter)]
         }
+    }
+}
+
+/// Stands after the name of someone who has never written before, and whom the user hadn't written to.
+struct FirstLetterMark: View {
+    static let meaning = "This is your first letter from this sender"
+    let size: CGFloat
+
+    var body: some View {
+        Image(systemName: "info.circle")
+            .font(.system(size: size))
+            .foregroundStyle(Color(nsColor: Palette.secondaryText))
+            .help(Self.meaning)
+            .accessibilityLabel(Self.meaning)
     }
 }

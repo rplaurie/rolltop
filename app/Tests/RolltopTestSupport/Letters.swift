@@ -17,12 +17,12 @@ private func preview(_ title: String, _ body: String) -> String { title.isEmpty 
 
 func letter(
     _ title: String, from name: String = "Ben", in mailbox: LetterMailbox = .inbox, body: String? = nil, isRead: Bool = false,
-    isNameConfirmed: Bool = true, fromRemovedMac: Bool = false, date: Date = .now
+    isFirstFromSender: Bool = false, fromRemovedMac: Bool = false, date: Date = .now
 ) -> Letter {
     let body = body ?? "# \(title)\n\nText"
     return Letter(
         entry: LetterEntry(
-            id: UUID(), mailbox: mailbox, name: name, isNameConfirmed: isNameConfirmed, title: title,
+            id: UUID(), mailbox: mailbox, name: name, isFirstFromSender: isFirstFromSender, title: title,
             preview: preview(title, body), date: date, isRead: isRead || mailbox == .sent, fromRemovedMac: fromRemovedMac
         ),
         body: body

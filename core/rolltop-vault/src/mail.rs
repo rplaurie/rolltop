@@ -31,6 +31,8 @@
 //! - **The address** is the one that led to the account with that name. One that the user typed
 //!   takes the place of one from a letter, and never the other way round. It is missing until
 //!   there is either.
+//! - **The first letter** is the one that made the contact, if the user hadn't written to them
+//!   before. If another Mac made the contact without one, the user had.
 
 use std::collections::HashMap;
 use std::time::SystemTime;
@@ -98,6 +100,9 @@ pub struct Contact {
     pub address: Option<String>,
     /// Whether that is from a letter, and not from the user.
     pub is_address_from_letter: bool,
+    /// The letter in the Inbox that made them a contact. `None` if the user wrote to them first,
+    /// and for contacts from before this was kept. The letter may have been deleted.
+    pub first_letter: Option<Uuid>,
     /// The account key that the user trusts.
     pub key: PublicKey,
 }
@@ -149,6 +154,8 @@ pub(crate) struct ContactPart {
     address: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     is_address_from_letter: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    first_letter: Option<Uuid>,
     key: PublicKey,
     /// How often the user has accepted another key.
     #[serde(default)]
@@ -188,6 +195,9 @@ pub(crate) fn merge_contacts(ours: &Payload, theirs: &Payload) -> Payload {
         ) {
             merged_part.address.clone_from(&ours_part.address);
             merged_part.is_address_from_letter = ours_part.is_address_from_letter;
+        }
+        if ours_part.first_letter.is_none() {
+            merged_part.first_letter = None;
         }
         if ours_part.key_changes > merged_part.key_changes {
             merged_part.key_changes = ours_part.key_changes;
@@ -236,16 +246,20 @@ fn is_same_name(a: &str, b: &str) -> bool {
 }
 
 impl NewLetter {
-    /// Returns `None` if the vault has the letter, or had it.
-    pub(crate) fn store(self, tx: &Transaction<'_>, key: &RecordKey) -> Result<Option<Stored>> {
+    pub(crate) fn id(&self, key: &RecordKey) -> Uuid {
         let mailbox: &[u8] = match self.mailbox {
             Mailbox::Inbox => b"received letter",
             Mailbox::Sent => b"sent letter",
         };
-        let id = uuid(derive_record_id(
+        uuid(derive_record_id(
             key,
             &[mailbox, self.account.as_bytes(), &self.source],
-        ));
+        ))
+    }
+
+    /// Returns `None` if the vault has the letter, or had it.
+    pub(crate) fn store(self, tx: &Transaction<'_>, key: &RecordKey) -> Result<Option<Stored>> {
+        let id = self.id(key);
         if sync::own_version(tx, id)?.is_some() {
             return Ok(None);
         }
@@ -302,6 +316,7 @@ impl Mail {
                 is_name_confirmed: contact.is_name_confirmed,
                 address: contact.address.clone(),
                 is_address_from_letter: contact.is_address_from_letter,
+                first_letter: contact.first_letter,
                 key: contact.key.clone(),
             };
             self.contacts.insert(id, (contact, version));
@@ -344,14 +359,24 @@ impl Mail {
         }
     }
 
-    /// Returns `None` if nothing changed.
+    /// `received` is the letter from them that comes with it, if one does. Returns `None` if
+    /// nothing changed.
     pub fn store_contact(
         &self,
         tx: &Transaction<'_>,
         key: &RecordKey,
         new: NewContact,
+        received: Option<Uuid>,
     ) -> Result<Option<Stored>> {
         let id = contact_id(key, &new.account);
+        // Not from memory, where a damaged contact isn't. This replaces it.
+        let previous: Option<i64> = tx
+            .query_row(
+                "SELECT version FROM records WHERE id = ?1",
+                params![id.as_bytes()],
+                |row| row.get(0),
+            )
+            .optional()?;
         let known = self.contacts.get(&id);
         let mut payload = match known {
             None => {
@@ -360,6 +385,8 @@ impl Mail {
                     is_name_confirmed: new.is_name_confirmed,
                     address: new.address,
                     is_address_from_letter: new.is_address_from_letter,
+                    // A damaged contact doesn't say who wrote first.
+                    first_letter: received.filter(|_| previous.is_none()),
                     key: new.key,
                     key_changes: 0,
                 };
@@ -398,14 +425,6 @@ impl Mail {
                 payload
             }
         };
-        // Not from memory, where a damaged contact isn't. This replaces it.
-        let previous: Option<i64> = tx
-            .query_row(
-                "SELECT version FROM records WHERE id = ?1",
-                params![id.as_bytes()],
-                |row| row.get(0),
-            )
-            .optional()?;
         let previous = previous.and_then(|version| version.try_into().ok());
         let version = write_in(tx, key, id, previous, &mut payload)?;
         Ok(Some((id, payload, version)))

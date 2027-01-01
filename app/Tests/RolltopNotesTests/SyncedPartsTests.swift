@@ -22,7 +22,7 @@ import Testing
     init() throws {
         directory = try TemporaryDirectory()
         vault = TestVault(try Vault.open(path: directory.url.appending(path: "vault").path, key: Data(repeating: 1, count: 32)))
-        vault.mail = [letter("Hello", isNameConfirmed: false), letter("Mine", from: "Cleo", in: .sent)]
+        vault.mail = [letter("Hello", isFirstFromSender: true), letter("Mine", from: "Cleo", in: .sent)]
         notes = NotesModel(vault: vault, scheduler: scheduler, defaults: settings.defaults)
         notes.sort(by: .title)
         mailbox.onSync = { [news] in news.count += 1 }
@@ -130,19 +130,19 @@ import Testing
 
     // MARK: Contacts
 
-    /// Only the contact has changed, but its name and the warning are on the letter too.
+    /// Only the contact has changed, but its name, and whether they wrote first, are on the letter too.
     @Test func aContactGetsItsNameAndTheOpenLetterShowsIt() throws {
         notes.selectSidebar(.inbox)
         mailbox.open(mailbox.rows[0].id)
         sync(VaultChanges(contacts: true)) {
             vault.people = [Contact(id: lettersContact, name: "Ben Jonson", isNameConfirmed: true)]
             vault.mail[0].entry.name = "Ben Jonson"
-            vault.mail[0].entry.isNameConfirmed = true
+            vault.mail[0].entry.isFirstFromSender = false
         }
         #expect(mailbox.contacts.map(\.name) == ["Ben Jonson"])
         #expect(mailbox.rows.map(\.name) == ["Ben Jonson"])
         guard case .letter(let open)? = mailbox.openLetter?.row else { Issue.record("The letter closed"); return }
-        #expect(open.name == "Ben Jonson" && open.isNameConfirmed)
+        #expect(open.name == "Ben Jonson" && !open.isFirstFromSender)
         #expect(news.count == 1)
     }
 

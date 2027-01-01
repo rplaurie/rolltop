@@ -197,6 +197,20 @@ fn a_typed_address_wins_over_one_from_a_letter() {
     }
 }
 
+/// The user wrote to them on one Mac, and the answer reaches the other before that syncs.
+#[test]
+fn an_answer_is_not_a_first_letter() {
+    for written_first in [true, false] {
+        let (server, a, b) = two_macs();
+        add_contact(&a, contact(9, "Ada Lovelace", true, 1));
+        let id = b.app(|v| Ok(receive(v, 1)));
+        assert_eq!(mail(&b).1[0].first_letter, id);
+        let order = if written_first { [&a, &b] } else { [&b, &a] };
+        settle(&order, &server);
+        assert_eq!(mail(&b).1[0].first_letter, None);
+    }
+}
+
 #[test]
 fn an_accepted_key_a_confirmed_name_and_an_address_reach_the_other_mac() {
     let (server, a, b) = two_macs();

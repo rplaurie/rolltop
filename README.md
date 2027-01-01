@@ -564,6 +564,8 @@ Everyone the user has written to or got a letter from is a contact. While the us
 
 A contact has the address that the user typed when they first wrote to them, encrypted in the vault like everything else. The server only gets a hash of it with the name. For people who have only written to the user, it's [the one in their letter](#the-writers-address), once Rolltop has checked it. An address that the user typed is never replaced by one from a letter. It's “not known” if it isn't checked yet or isn't true, if the letter came from an older version, and for contacts from before Rolltop kept it. Letters reach them without it. Typing it once, in its place, adds it when that letter is sent.
 
+The first letter from someone whom the user hasn't sent one before has a small info icon after the name, in the Inbox and above the open letter. Its tooltip says “This is your first letter from this sender”. The contact remembers which letter that was, so the icon doesn't move to the next one if it is deleted. Contacts from before Rolltop kept this have none.
+
 - **Send** (⌘↩) sends the letter at once. If something is missing, it says what and puts the cursor there. Then the letter closes and is in Sent, where one that is still waiting shows why. If nobody has the name and address, a notice says so, whatever the user is doing by then, and opens the letter again to correct them.
 - **Save Draft** (⌘S) puts it in Drafts. Going elsewhere, locking or quitting does the same with a changed letter.
 - **Discard** (⇧⌘⌫) deletes it with its draft, and asks first if the user has typed something.

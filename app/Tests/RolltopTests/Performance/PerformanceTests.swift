@@ -224,7 +224,7 @@ struct PerformanceTests {
             let isSent = i % 5 < 2, title = i % 3 == 0 ? "" : "Letter \(i)"
             return letter(
                 title, from: "Person \(i % 300)", in: isSent ? .sent : .inbox, body: "Dear Ada, this is letter \(i). It rained again.",
-                isRead: i % 2 == 0, date: .now.addingTimeInterval(-3600 * Double(i))
+                isRead: i % 2 == 0, isFirstFromSender: !isSent && i % 10 < 2, date: .now.addingTimeInterval(-3600 * Double(i))
             )
         }
     }

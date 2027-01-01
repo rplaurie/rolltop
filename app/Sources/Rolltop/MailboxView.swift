@@ -206,7 +206,12 @@ private struct LetterRow: View {
             }
             HStack(spacing: 16) {
                 if original != nil { ConflictLabel(whatWasEdited: "draft") }
-                if let person = person(row) { Text(person).lineLimit(1) }
+                if let person = person(row) {
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(person).lineLimit(1)
+                        if row.isFirstFromSender { FirstLetterMark(size: 11) }
+                    }
+                }
                 Text(NoteDates(now: now).description(of: row)).lineLimit(1)
             }
             .font(Font(font.font(size: 12.5)))

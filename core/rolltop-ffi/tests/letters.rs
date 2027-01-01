@@ -208,8 +208,8 @@ fn two_people_write_to_each_other() {
     }
     let entry = ben.vault.letters(LetterMailbox::Inbox).unwrap().remove(0);
     assert_eq!(
-        (&*entry.name, entry.is_name_confirmed),
-        ("Letters Ada", false)
+        (&*entry.name, entry.is_first_from_sender),
+        ("Letters Ada", true)
     );
 
     // Her letter says her address. Ben's app believes it once the server has found her there.
@@ -244,6 +244,9 @@ fn two_people_write_to_each_other() {
     assert_eq!(ben2.list(LetterMailbox::Sent), [read("Re: Hello")]);
     ada.exchange();
     assert_eq!(ada.inbox(), [unread("Re: Hello")]);
+    // Ada wrote first.
+    let answer = ada.vault.letters(LetterMailbox::Inbox).unwrap().remove(0);
+    assert!(!answer.is_first_from_sender);
     let contact = &ada.vault.contacts().unwrap()[0];
     assert_eq!(
         (&*contact.name, contact.is_name_confirmed),

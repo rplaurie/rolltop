@@ -563,7 +563,7 @@ mod tests {
             vault.commit(Commit {
                 contact: Some(NewContact {
                     account: ben.clone(),
-                    name: "Ben".into(),
+                    name: "Ben Jonson".into(),
                     is_name_confirmed: true,
                     address: None,
                     is_address_from_letter: false,
@@ -575,7 +575,7 @@ mod tests {
         expect(&mut other, CONTACTS);
         // The name is on the letter too.
         let shown = &here.letters(Mailbox::Inbox).unwrap()[0];
-        assert!(shown.is_name_confirmed);
+        assert_eq!(shown.name, "Ben Jonson");
 
         // Only the key that the user trusts, which no list shows.
         let contact = there.contacts().unwrap()[0].id;
